@@ -49,7 +49,17 @@ class SignRequestActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_sign_request)
+        padForSystemBars()
+        renderRequest(intent)
+    }
 
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        renderRequest(intent)
+    }
+
+    private fun renderRequest(incoming: Intent?) {
         val amountView: TextView = findViewById(R.id.sr_amount)
         val addressView: TextView = findViewById(R.id.sr_address)
         val originView: TextView = findViewById(R.id.sr_origin)
@@ -57,13 +67,23 @@ class SignRequestActivity : AppCompatActivity() {
         val warnView: TextView = findViewById(R.id.sr_warn)
         val continueButton: Button = findViewById(R.id.sr_continue)
         val cancelButton: Button = findViewById(R.id.sr_cancel)
+        val setup: Button = findViewById(R.id.sr_setup)
+        val store: TextView = findViewById(R.id.sr_store)
+
+        // Reset view visibility for singleTop reuse (onNewIntent).
+        continueButton.visibility = View.VISIBLE
+        setup.visibility = View.GONE
+        store.visibility = View.GONE
+        noteView.visibility = View.GONE
+        originView.text = ""
+        warnView.setText(R.string.sr_warn)
 
         cancelButton.setOnClickListener { finish() }
 
         // The raw URI. `intent.dataString` rather than any extra: extras are
         // whatever the caller felt like sending, while the data URI is the one
         // thing the intent-filter actually matched on.
-        val raw = intent?.dataString
+        val raw = incoming?.dataString
         val target = PaymentUri.parse(raw)
 
         // A request that cannot be parsed resolves NOTHING. It is not treated
@@ -79,50 +99,46 @@ class SignRequestActivity : AppCompatActivity() {
         }
 
         // NO WALLET, NO SEND SCREEN.
-        //
-        // Reported from a real phone 2026-09-10: a fresh install with no wallet
-        // set up still walked through to Send, which cannot send anything and
-        // does not explain why. Offering a payment screen to someone who has no
-        // key is worse than refusing -- it looks like the payment failed rather
-        // than like the wallet was never set up.
-        //
-        // Checked BEFORE the request is displayed, so nobody reads an address
-        // and an amount and forms an intention they cannot act on.
-        if (!SeedStore(this).exists()) {
+        // Checked against confirmed wallet state (not only the phrase file), so
+        // an interrupted setup does not walk through to an unconfigured Send.
+        val prefs = Prefs(this)
+        val hasWallet = SeedStore(this).exists() &&
+            (prefs.seedWalletName != null || prefs.payoutAddress != null)
+        if (!hasWallet) {
             amountView.text = getString(R.string.sr_no_wallet_amount)
             addressView.text = target.address
             warnView.setText(R.string.sr_no_wallet)
             continueButton.visibility = View.GONE
 
-            // The useful action, offered first: this app IS installed -- it
-            // could not be drawing this screen otherwise -- so what is missing
-            // is a wallet, not the app. Setting one up is the thing that turns
-            // "cannot be paid" into "can".
-            val setup: Button = findViewById(R.id.sr_setup)
             setup.visibility = View.VISIBLE
             setup.setOnClickListener {
                 startActivity(Intent(this, MainActivity::class.java))
                 finish()
             }
 
-            // And the store link underneath, for the case the button cannot
-            // help with: an old sideloaded build, or one that came from
-            // somewhere other than Play. market:// first so it lands in the
-            // Play app; the https URL is the fallback when Play is absent,
-            // which is the whole point of having both.
-            val store: TextView = findViewById(R.id.sr_store)
             store.visibility = View.VISIBLE
             store.setOnClickListener {
                 val id = "am.pc.pcoinwallet"
                 try {
                     startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$id")))
-                } catch (e: Exception) {
-                    startActivity(Intent(Intent.ACTION_VIEW,
-                        Uri.parse("https://play.google.com/store/apps/details?id=$id")))
+                } catch (_: Exception) {
+                    try {
+                        startActivity(
+                            Intent(
+                                Intent.ACTION_VIEW,
+                                Uri.parse("https://play.google.com/store/apps/details?id=$id"),
+                            )
+                        )
+                    } catch (_: Exception) {
+                        // No Play Store or browser installed; leave screen intact.
+                    }
                 }
             }
             return
         }
+
+        // Start warming up the local node right away on cold launch so Send is ready.
+        MinerService.prepare(this)
 
         originView.text = describeOrigin()
 
@@ -142,17 +158,6 @@ class SignRequestActivity : AppCompatActivity() {
         }
 
         continueButton.setOnClickListener {
-            // Hands the request over through the same internal factory the
-            // address book uses. The amount travels with it as a starting
-            // value.
-            //
-            // It used to be deliberately dropped, on the reasoning that a
-            // number someone typed themselves is one they have read. That
-            // traded a real cost for a small gain: this screen already shows
-            // the amount in the largest type on it, so it HAS been read, and
-            // making people retype it mostly produces typos. The protection
-            // that matters is unchanged -- the send screen still validates it,
-            // still shows the fee, and still requires the unlock.
             startActivity(SendActivity.intentFor(this, target.address, target.amountSat ?: 0L))
             finish()
         }

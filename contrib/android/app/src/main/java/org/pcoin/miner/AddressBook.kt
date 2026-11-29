@@ -293,14 +293,20 @@ object AddressBook {
         var skipped = 0
         for (e in imported) {
             val name = cleanName(e.name)
-            if (e.address.isBlank() || name.isEmpty()) { skipped++; continue }
+            val addr = e.address.trim()
+            if (addr.isEmpty() || addr.any { it.isWhitespace() } ||
+                name.isEmpty() || name.length > MAX_NAME
+            ) {
+                skipped++
+                continue
+            }
             if (!keys.add(e.key)) { known++; continue }
             if (!names.add(name.lowercase()) || out.size >= MAX_ENTRIES) {
                 keys.remove(e.key)
                 skipped++
                 continue
             }
-            out.add(e.copy(name = name))
+            out.add(e.copy(address = addr, name = name))
             added++
         }
         return ImportResult(out, added, known, skipped)

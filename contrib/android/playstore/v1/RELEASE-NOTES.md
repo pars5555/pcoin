@@ -1,5 +1,17 @@
 # PCoin Wallet — release notes
 
+## 0.2.21 (versionCode 24) — submitted 2026-11-24
+
+Play copy (en-US):
+
+```
+Stability, Android 16, and payment-flow fixes:
+- Fixes a background service crash and hang when returning to the app or stopping the node.
+- Fixes chainstate saving when swiping the app out of Recents, plus live warmup progress.
+- Full Android 16 support: predictive back guards during setup/sending, edge-to-edge padding on payment-request and QR scanner screens, and large-screen orientation support.
+- Fixes unlock/send edge cases, history refresh and pagination, and address book updates.
+```
+
 ## 0.2.14 (versionCode 17) — submitted 2026-09-06
 
 Play copy (en-US):

@@ -9,7 +9,10 @@ import android.util.Base64
 import android.util.Log
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
+import java.security.InvalidKeyException
 import java.security.KeyStore
+import java.security.ProviderException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -114,9 +117,20 @@ class SeedStore(context: Context) {
     fun beginWrite(requireDeviceLock: Boolean = true): PendingWrite {
         val gated = requireDeviceLock && SeedGate.deviceLockAvailable(appContext)
         val alias = if (gated) ALIAS_GATED else ALIAS_UNGATED
-        val key = getOrCreateKey(alias, gated)
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, key)
+        try {
+            val key = getOrCreateKey(alias, gated)
+            cipher.init(Cipher.ENCRYPT_MODE, key)
+        } catch (e: InvalidKeyException) {
+            // If no phrase is stored yet, an invalidated leftover key from an
+            // abandoned earlier setup attempt is safe to replace; otherwise
+            // rethrow so an existing blob's key is never deleted.
+            if (blobFile.isFile) throw e
+            Log.w(TAG, "stale unused keystore key ($alias); regenerating: ${e.javaClass.simpleName}")
+            deleteKey(alias)
+            val fresh = getOrCreateKey(alias, gated)
+            cipher.init(Cipher.ENCRYPT_MODE, fresh)
+        }
         return PendingWrite(cipher, gated)
     }
 
@@ -185,9 +199,16 @@ class SeedStore(context: Context) {
             .toString()
 
         val tmp = File(dir, "$BLOB_NAME.tmp")
-        tmp.writeText(json)
+        val bytes = json.toByteArray(Charsets.UTF_8)
+        FileOutputStream(tmp).use { out ->
+            out.write(bytes)
+            out.fd.sync()
+        }
         if (!tmp.renameTo(blobFile)) {
-            blobFile.writeText(json)
+            FileOutputStream(blobFile).use { out ->
+                out.write(bytes)
+                out.fd.sync()
+            }
             tmp.delete()
         }
     }
@@ -279,11 +300,21 @@ class SeedStore(context: Context) {
         }
     }
 
+    private fun deleteKey(alias: String) {
+        try {
+            val ks = keyStore()
+            if (ks.containsAlias(alias)) ks.deleteEntry(alias)
+        } catch (t: Throwable) {
+            Log.w(TAG, "keystore delete failed: ${t.javaClass.simpleName}")
+        }
+    }
+
     private fun isStrongBoxFailure(t: Throwable): Boolean {
         var e: Throwable? = t
         while (e != null) {
             if (e.javaClass.simpleName.contains("StrongBox", ignoreCase = true)) return true
             if (e.message?.contains("StrongBox", ignoreCase = true) == true) return true
+            if (e is ProviderException) return true
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
                 e is StrongBoxUnavailableException
             ) return true

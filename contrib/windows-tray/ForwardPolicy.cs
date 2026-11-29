@@ -288,8 +288,10 @@ namespace PCoinTray
         /** Sum of the VETTED candidate set - not getbalances.trusted. */
         public long SweepableSat;
         public int CandidateCount;
-        /** Value of the single candidate a probe would spend. 0 when there is none. */
+        /** Sum of the candidate(s) a probe would spend. 0 when none cover a probe. */
         public long ProbeCandidateSat;
+        /** Number of inputs the probe would spend. Defaults to 1 for single-UTXO callers. */
+        public int ProbeCandidateCount = 1;
     }
 
     class ForwardDecision
@@ -916,6 +918,50 @@ namespace PCoinTray
             return t;
         }
 
+        /**
+         * Selects the deterministic input set for the 1 PCN test payment.
+         *
+         * Prefers the first single UTXO that covers PROBE_SAT plus the 1-input
+         * fee ceiling so solo miners keep using one input. When no single UTXO
+         * is large enough (e.g. pool payouts under 1 PCN each), accumulates
+         * vetted UTXOs in deterministic (txid, vout) order up to
+         * MAX_INPUTS_PER_SWEEP until their sum covers PROBE_SAT plus the
+         * N-input fee ceiling, skipping dust inputs whose value cannot even
+         * cover their own marginal fee-ceiling increase.
+         *
+         * Returns an empty list when all candidates combined cannot fund the
+         * probe. Because candidates are deterministically ordered, two racing
+         * evaluations pick the exact same inputs and conflict rather than both
+         * pay.
+         */
+        public static List<Utxo> SelectProbeInputs(List<Utxo> candidates)
+        {
+            var picked = new List<Utxo>();
+            if (candidates == null || candidates.Count == 0) return picked;
+
+            long singleNeed = PROBE_SAT + MaxFeeSat(1);
+            foreach (var u in candidates)
+            {
+                if (u.AmountSat >= singleNeed)
+                {
+                    picked.Add(u);
+                    return picked;
+                }
+            }
+
+            long marginalCeiling = MaxFeeSat(2) - MaxFeeSat(1);
+            long sum = 0;
+            foreach (var u in candidates)
+            {
+                if (u.AmountSat <= marginalCeiling) continue;
+                picked.Add(u);
+                sum += u.AmountSat;
+                if (sum >= PROBE_SAT + MaxFeeSat(picked.Count)) return picked;
+                if (picked.Count >= MAX_INPUTS_PER_SWEEP) break;
+            }
+            return new List<Utxo>();
+        }
+
         // ------------------------------------------------------------ the decision
 
         /**
@@ -954,7 +1000,10 @@ namespace PCoinTray
                 case ForwardState.PROBING_SENT:
                     return Blocked(ForwardBlock.PROBE_AWAITING_ACK);
                 case ForwardState.PROBING_PENDING:
-                    return (c.CandidateCount >= 1 && c.ProbeCandidateSat >= PROBE_SAT + MaxFeeSat(1))
+                    return (c.CandidateCount >= 1 &&
+                            c.ProbeCandidateCount >= 1 &&
+                            c.ProbeCandidateCount <= MAX_INPUTS_PER_SWEEP &&
+                            c.ProbeCandidateSat >= PROBE_SAT + MaxFeeSat(c.ProbeCandidateCount))
                         ? new ForwardDecision(ForwardAction.PROBE, ForwardBlock.NONE)
                         : Blocked(ForwardBlock.NOTHING_MATURE);
                 case ForwardState.ARMED:
@@ -1044,8 +1093,11 @@ namespace PCoinTray
         public static string VerifyProbe(DecodedTx decoded, List<Utxo> planned, string destination,
                                          string expectedScriptHex, string expectedTxid)
         {
-            if (decoded.Outputs.Count != 2)
-                return "a: expected exactly 2 outputs, got " + decoded.Outputs.Count.ToString(CultureInfo.InvariantCulture);
+            // Core folds sub-dust change into the fee, so an exact-sum probe
+            // can legitimately come back with one output; more than two never
+            // can. Any missing real change is still caught by the fee ceiling.
+            if (decoded.Outputs.Count < 1 || decoded.Outputs.Count > 2)
+                return "a: expected 1 or 2 outputs, got " + decoded.Outputs.Count.ToString(CultureInfo.InvariantCulture);
             int paidIndex = -1;
             for (int i = 0; i < decoded.Outputs.Count; i++)
             {
@@ -1057,14 +1109,19 @@ namespace PCoinTray
                 return "b: test payment is not exactly " + PROBE_SAT.ToString(CultureInfo.InvariantCulture) + " sat";
             if (!ScriptMatches(paid.ScriptHex, expectedScriptHex))
                 return "c: output script does not match the destination's own script";
-            var change = decoded.Outputs[1 - paidIndex];
-            if (!change.IsMine) return "c: change does not belong to this wallet";
-            if (!change.IsChange) return "c: change is not on a change descriptor";
+            long changeSat = 0L;
+            if (decoded.Outputs.Count == 2)
+            {
+                var change = decoded.Outputs[1 - paidIndex];
+                if (!change.IsMine) return "c: change does not belong to this wallet";
+                if (!change.IsChange) return "c: change is not on a change descriptor";
+                changeSat = change.ValueSat;
+            }
             string inputsComplaint = InputsMatch(decoded, planned);
             if (inputsComplaint != null) return inputsComplaint;
 
             long inValue = PlannedValue(planned);
-            long fee = inValue - paid.ValueSat - change.ValueSat;
+            long fee = inValue - paid.ValueSat - changeSat;
             long ceiling = MaxFeeSat(planned.Count);
             if (fee <= 0) return "e: fee is not positive";
             if (fee > ceiling)

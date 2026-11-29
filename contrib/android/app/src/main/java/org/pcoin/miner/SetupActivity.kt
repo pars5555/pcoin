@@ -19,6 +19,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import org.pcoin.miner.wallet.Bip39
 import org.pcoin.miner.wallet.DescriptorInstaller
@@ -209,6 +210,15 @@ class SetupActivity : AppCompatActivity() {
         // interrupted between the two. Offer to finish it rather than the create
         // /restore choice: generating a second phrase here is how the first one
         // used to get silently overwritten.
+        onBackPressedDispatcher.addCallback(
+            this,
+            object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    handleBackNavigation()
+                }
+            },
+        )
+
         showStep(if (setupIncomplete()) stepResume else stepChoice)
     }
 
@@ -229,12 +239,9 @@ class SetupActivity : AppCompatActivity() {
         super.onActivityResult(requestCode, resultCode, data)
     }
 
-    override fun onPause() {
-        super.onPause()
-        gate.cancel()
-    }
-
     override fun onDestroy() {
+        ui.removeCallbacksAndMessages(null)
+        gate.cancel()
         clearPhrase()
         super.onDestroy()
     }
@@ -244,8 +251,7 @@ class SetupActivity : AppCompatActivity() {
      * built. Interrupting the activity mid-import would leave the node holding
      * a wallet the app has not yet recorded a payout address for.
      */
-    @Suppress("DEPRECATION", "MissingSuperCall")
-    override fun onBackPressed() {
+    private fun handleBackNavigation() {
         if (unusable) {
             finish()
             return
@@ -256,8 +262,7 @@ class SetupActivity : AppCompatActivity() {
             return
         }
         if (stepChoice.visibility == View.VISIBLE || stepResume.visibility == View.VISIBLE) {
-            @Suppress("DEPRECATION")
-            super.onBackPressed()
+            finish()
             return
         }
         clearPhrase()
@@ -706,7 +711,10 @@ class SetupActivity : AppCompatActivity() {
      * so progress is reported throughout.
      */
     private fun installWallet(restored: Boolean, storedWithDeviceLock: Boolean) {
-        val words = phrase ?: return
+        // Defensive copy: clearPhrase() in onDestroy() blanks `this.phrase` in
+        // place, and sharing the backing CharArray across threads can race with
+        // derivation if the activity is destroyed while awaitNode() is waiting.
+        val words = phrase?.copyOf() ?: return
         showProgress(getString(R.string.progress_waiting_node))
 
         thread(name = "pcoin-wallet-setup", isDaemon = false) {
@@ -714,6 +722,10 @@ class SetupActivity : AppCompatActivity() {
             val installer = DescriptorInstaller(rpc)
             var scanPoller: Thread? = null
             try {
+                val wordList = String(words).trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+                require(bip39.validate(wordList) is Bip39.Validation.Ok) {
+                    "recovery phrase failed validation before key derivation"
+                }
                 awaitNode(rpc)
 
                 val keys = PcoinDerivation.accountKeys(bip39, words, NETWORK)
@@ -731,7 +743,7 @@ class SetupActivity : AppCompatActivity() {
                         keys = keys,
                         walletName = Prefs.SEED_WALLET,
                         rescanFromTimeSec = fromTime,
-                        onProgress = { phase -> ui.post { showProgress(phase) } },
+                        onProgress = { phase -> ui.post { if (!isFinishing && !isDestroyed) showProgress(phase) } },
                     )
 
                     // Record the pre-phrase wallet FIRST. migrateLegacyWalletRecord
@@ -744,11 +756,12 @@ class SetupActivity : AppCompatActivity() {
 
                     // Persisted only after the node's own view of the address
                     // has been checked against the locally derived one.
+                    prefs.payoutIsExternal = false
                     prefs.seedWalletName = result.walletName
                     prefs.payoutWallet = result.walletName
                     prefs.payoutAddress = result.payoutAddress
 
-                    ui.post { setupSucceeded(result, storedWithDeviceLock) }
+                    ui.post { if (!isFinishing && !isDestroyed) setupSucceeded(result, storedWithDeviceLock) }
                 } finally {
                     keys.wipe()
                 }
@@ -757,14 +770,15 @@ class SetupActivity : AppCompatActivity() {
                 // descriptor, xprv included, back in its message.
                 val safe = Redact.text(t)
                 Log.w(TAG, "wallet setup failed: $safe")
-                ui.post { failSetup(safe.ifBlank { t.javaClass.simpleName }) }
+                ui.post { if (!isFinishing && !isDestroyed) failSetup(safe.ifBlank { t.javaClass.simpleName }) }
             } finally {
+                words.fill(' ')
                 scanPoller?.interrupt()
                 // clearPhrase touches EditTexts, so it has to run on the main
                 // thread -- doing it here would throw CalledFromWrongThread and
                 // leave the phrase in memory, which is the opposite of the
                 // intent.
-                ui.post { clearPhrase() }
+                ui.post { if (!isFinishing && !isDestroyed) clearPhrase() }
             }
         }
     }
@@ -930,11 +944,13 @@ class SetupActivity : AppCompatActivity() {
      * has.
      */
     private fun submitAddress() {
+        if (working) return
         val typed = addressInput.text.toString().trim()
         if (typed.isEmpty()) {
             addressStatus.text = getString(R.string.address_empty)
             return
         }
+        working = true
         addressButton.isEnabled = false
         addressStatus.text = getString(R.string.address_checking)
 
@@ -963,6 +979,8 @@ class SetupActivity : AppCompatActivity() {
 
             val addr = canonical
             ui.post {
+                working = false
+                if (isFinishing || isDestroyed) return@post
                 addressButton.isEnabled = true
                 when {
                     !reachable -> addressStatus.text = getString(R.string.address_unreachable)

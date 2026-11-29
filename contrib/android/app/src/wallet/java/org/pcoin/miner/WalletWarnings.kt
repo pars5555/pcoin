@@ -83,7 +83,6 @@ object WalletWarnings {
     // ------------------------------------------------------------- the checks
 
     private fun batteryExempt(context: Context): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
         val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
         return try {
             pm.isIgnoringBatteryOptimizations(context.packageName)
@@ -153,13 +152,10 @@ object WalletWarnings {
     fun fix(activity: Activity, warning: Warning) {
         when (warning.id) {
             Warning.Id.BATTERY -> {
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
-                if (!start(activity, Intent(
-                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                        Uri.parse("package:${activity.packageName}"),
-                    ))
-                ) {
-                    start(activity, Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                // Open the system battery settings without requesting the Play-restricted
+                // REQUEST_IGNORE_BATTERY_OPTIMIZATIONS permission directly.
+                if (!start(activity, Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))) {
+                    appDetails(activity)
                 }
             }
 

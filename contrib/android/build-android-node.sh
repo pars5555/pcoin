@@ -36,6 +36,7 @@ cmake -B build \
   -DBUILD_GUI=OFF -DENABLE_WALLET=ON -DBUILD_TESTS=OFF -DBUILD_BENCH=OFF \
   -DBUILD_FUZZ_BINARY=OFF -DWITH_ZMQ=OFF -DENABLE_IPC=OFF \
   -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_EXE_LINKER_FLAGS='-Wl,-z,max-page-size=16384' \
   >/root/and-cm.log 2>&1 || { echo "CMAKE FAILED"; tail -30 /root/and-cm.log; exit 1; }
 echo "configured"
 

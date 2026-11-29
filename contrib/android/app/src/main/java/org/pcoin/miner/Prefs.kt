@@ -221,7 +221,7 @@ class Prefs(context: Context) {
      * user can observe. Safe to call on every launch.
      */
     fun migrateLegacyWalletRecord() {
-        if (payoutAddress != null && seedWalletName == null && !hasLegacyWallet) {
+        if (payoutAddress != null && seedWalletName == null && !hasLegacyWallet && !payoutIsExternal) {
             hasLegacyWallet = true
             payoutWallet = LEGACY_WALLET
         }

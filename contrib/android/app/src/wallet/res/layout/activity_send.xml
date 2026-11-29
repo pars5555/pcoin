@@ -10,6 +10,7 @@
   Plain framework views only.
 -->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@color/canvas"
@@ -106,7 +107,7 @@
                     android:padding="13dp"
                     android:scaleType="fitCenter"
                     android:src="@drawable/ic_qr"
-                    android:tint="@color/brand" />
+                    app:tint="@color/brand" />
             </LinearLayout>
 
             <!-- Says whether this address has a name in the address book.

@@ -84,10 +84,16 @@ class BackupActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
-        gate.cancel()
         // Hidden on the way out, not on the way back in: the phrase must not
         // survive in a view hierarchy that the system may snapshot.
+        // Do NOT cancel `gate` here: the system device-credential (PIN/pattern)
+        // dialog pauses this activity while the user types their PIN.
         hidePhrase(getString(R.string.backup_hidden_paused))
+    }
+
+    override fun onDestroy() {
+        gate.cancel()
+        super.onDestroy()
     }
 
     private fun reveal() {

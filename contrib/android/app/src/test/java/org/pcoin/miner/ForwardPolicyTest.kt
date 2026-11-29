@@ -385,6 +385,46 @@ class ForwardPolicyTest {
             )
         )
         assertNotNull(ForwardPolicy.verifyProbe(wrongAmount, onePlanned, destination, destScript, "tx"))
+
+        val threeOutputs = good.copy(
+            outputs = good.outputs + DecodedOut("pc1qextra", "0014cc", 1L)
+        )
+        assertNotNull(ForwardPolicy.verifyProbe(threeOutputs, onePlanned, destination, destScript, "tx"))
+
+        // Dropping real change on a 50 PCN UTXO turns 49 PCN into fee and is
+        // caught by the fee ceiling.
+        val droppedChange = good.copy(outputs = listOf(good.outputs[0]))
+        assertNotNull(ForwardPolicy.verifyProbe(droppedChange, onePlanned, destination, destScript, "tx"))
+    }
+
+    @Test
+    fun aMultiInputProbePassesWithChangeOrDustFoldedSingleOutput() {
+        val poolPlanned = listOf(
+            utxo("p000", vout = 0, sat = 46_000_000L),
+            utxo("p001", vout = 0, sat = 46_000_000L),
+            utxo("p002", vout = 0, sat = 46_000_000L),
+        )
+        val withChange = DecodedTx(
+            "tx",
+            poolPlanned.map { it.outpoint },
+            listOf(
+                DecodedOut(destination, destScript, ForwardPolicy.PROBE_SAT),
+                DecodedOut("pc1qourchange", "0014bb", 37_999_723L, isMine = true, isChange = true),
+            ),
+        )
+        assertNull(ForwardPolicy.verifyProbe(withChange, poolPlanned, destination, destScript, "tx"))
+
+        // Core folds sub-dust change into the fee when inputs total just over 1 PCN.
+        val exactPlanned = listOf(
+            utxo("aa", vout = 0, sat = 50_000_250L, generated = false),
+            utxo("bb", vout = 0, sat = 50_000_250L, generated = false),
+        )
+        val singleOut = DecodedTx(
+            "tx",
+            exactPlanned.map { it.outpoint },
+            listOf(DecodedOut(destination, destScript, ForwardPolicy.PROBE_SAT)),
+        )
+        assertNull(ForwardPolicy.verifyProbe(singleOut, exactPlanned, destination, destScript, "tx"))
     }
 
     // -------------------------------------------------------------- resolution
@@ -652,6 +692,65 @@ class ForwardPolicyTest {
         val c = healthy(state = ForwardState.PROBING_PENDING, candidateCount = 1)
             .copy(probeCandidateSat = ForwardPolicy.PROBE_SAT)
         assertEquals(ForwardBlock.NOTHING_MATURE, ForwardPolicy.decide(c).block)
+    }
+
+    @Test
+    fun aMultiUtxoPoolProbeDecidesAgainstTheNInputFeeCeiling() {
+        val enough = healthy(
+            state = ForwardState.PROBING_PENDING,
+            sweepableSat = 2_300_000_000L,
+            candidateCount = 50,
+        ).copy(
+            probeCandidateCount = 3,
+            probeCandidateSat = ForwardPolicy.PROBE_SAT + ForwardPolicy.maxFeeSat(3),
+        )
+        assertEquals(ForwardAction.PROBE, ForwardPolicy.decide(enough).action)
+
+        val oneShort = enough.copy(probeCandidateSat = ForwardPolicy.PROBE_SAT + ForwardPolicy.maxFeeSat(3) - 1)
+        assertEquals(ForwardBlock.NOTHING_MATURE, ForwardPolicy.decide(oneShort).block)
+
+        val noneSelected = enough.copy(probeCandidateCount = 0, probeCandidateSat = 0L)
+        assertEquals(ForwardBlock.NOTHING_MATURE, ForwardPolicy.decide(noneSelected).block)
+    }
+
+    @Test
+    fun selectProbeInputsHandlesSoloMixedAndPoolMiners() {
+        // Solo miner: picks first single UTXO large enough (stays 1-input).
+        val solo = listOf(utxo("aaaa", sat = 5_000_000_000L), utxo("bbbb", sat = 5_000_000_000L))
+        assertEquals(listOf("aaaa"), ForwardPolicy.selectProbeInputs(solo).map { it.txid })
+
+        // Mixed UTXOs where candidates[0] is < 1 PCN: prefers the first single
+        // UTXO large enough instead of deadlocking or adding extra inputs.
+        val mixed = listOf(
+            utxo("aaaa", sat = 30_000_000L, generated = false),
+            utxo("bbbb", sat = 5_000_000_000L),
+        )
+        assertEquals(listOf("bbbb"), ForwardPolicy.selectProbeInputs(mixed).map { it.txid })
+
+        // Pool miner with ~23 PCN across 50 small 0.46 PCN UTXOs: deterministically
+        // combines the first 3 inputs (1.38 PCN >= 1 PCN + maxFeeSat(3)).
+        val pool = (0 until 50).map { utxo("p%03d".format(it), sat = 46_000_000L) }
+        assertEquals(listOf("p000", "p001", "p002"), ForwardPolicy.selectProbeInputs(pool).map { it.txid })
+
+        // Dust inputs <= marginal fee ceiling (680 sat) are skipped so they
+        // cannot block otherwise-sufficient pool payouts.
+        val dusty = listOf(
+            utxo("0000", sat = 500L, generated = false),
+            utxo("1111", sat = 50_000_900L, generated = false),
+            utxo("2222", sat = 50_000_900L, generated = false),
+        )
+        assertEquals(listOf("1111", "2222"), ForwardPolicy.selectProbeInputs(dusty).map { it.txid })
+
+        // Exact 1 PCN across two UTXOs leaves no fee headroom -> empty.
+        val tooSmall = listOf(
+            utxo("aaaa", sat = 50_000_000L, generated = false),
+            utxo("bbbb", sat = 50_000_000L, generated = false),
+        )
+        assertTrue(ForwardPolicy.selectProbeInputs(tooSmall).isEmpty())
+
+        // Respects MAX_INPUTS_PER_SWEEP even on an uncapped candidate list.
+        val tinyMany = (0 until 250).map { utxo("m%03d".format(it), sat = 500_000L, generated = false) }
+        assertTrue(ForwardPolicy.selectProbeInputs(tinyMany).isEmpty())
     }
 
     @Test

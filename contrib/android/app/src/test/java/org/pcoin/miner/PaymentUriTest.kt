@@ -111,4 +111,11 @@ class PaymentUriTest {
             assertNull("must refuse: $bad", PaymentUri.parse("pcoin:$bad?amount=7.25"))
         }
     }
+
+    @Test
+    fun `address with non-ASCII unicode homoglyph is refused`() {
+        // Cyrillic 'с' (U+0441) looks identical to Latin 'c' in monospace.
+        val spoofed = "p\u04411qnfk7xenwzxx7h4mx88g004crlx0m2zcjg3nq4j"
+        assertNull(PaymentUri.parse("pcoin:$spoofed?amount=1"))
+    }
 }

@@ -1,6 +1,7 @@
 package org.pcoin.miner
 
 import android.content.Context
+import android.os.Build
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
@@ -53,7 +54,7 @@ class NodeController(context: Context) {
 
     /** True while the spawned process is alive (always true when attached). */
     val nodeAlive: Boolean
-        get() = process?.let { it.isAlive } ?: attachedToExistingNode
+        get() = process?.let { it.isAliveCompat() } ?: attachedToExistingNode
 
     // ---------------------------------------------------------------- config
 
@@ -178,14 +179,14 @@ class NodeController(context: Context) {
         // SIGTERM first, and only escalate: bitcoind flushes its chainstate on
         // SIGTERM, while a SIGKILL mid-flush is exactly what leaves a datadir
         // demanding -reindex on the next launch.
-        process?.takeIf { it.isAlive }?.let { stale ->
+        process?.takeIf { it.isAliveCompat() }?.let { stale ->
             Log.w(TAG, "reaping stale bitcoind before respawn")
             try {
                 stale.destroy() // SIGTERM
-                if (!stale.waitFor(STALE_TERM_WAIT_MS, TimeUnit.MILLISECONDS)) {
+                if (!stale.waitForCompat(STALE_TERM_WAIT_MS, TimeUnit.MILLISECONDS)) {
                     Log.w(TAG, "stale bitcoind ignored SIGTERM; forcing")
-                    stale.destroyForcibly()
-                    stale.waitFor(10, TimeUnit.SECONDS)
+                    stale.destroyForciblyCompat()
+                    stale.waitForCompat(10, TimeUnit.SECONDS)
                 }
             } catch (e: InterruptedException) {
                 Thread.currentThread().interrupt()
@@ -371,7 +372,7 @@ class NodeController(context: Context) {
         var lastMessage = "waiting for RPC"
         while (System.currentTimeMillis() < deadline) {
             val p = process
-            if (p != null && !p.isAlive) {
+            if (p != null && !p.isAliveCompat()) {
                 val why = lastErrorLine() ?: "exit code ${p.exitValue()}"
                 throw NodeStartException("bitcoind stopped during startup: $why")
             }
@@ -449,8 +450,11 @@ class NodeController(context: Context) {
             wanted.add(Prefs.LEGACY_WALLET)
         }
         // The payout wallet is whatever the persisted record says, even if
-        // neither flag above named it.
-        prefs.payoutAddress?.let { wanted.add(prefs.payoutWallet) }
+        // neither flag above named it -- except when payouts go to an external
+        // address that has no local wallet.
+        if (!prefs.payoutIsExternal && prefs.payoutAddress != null) {
+            wanted.add(prefs.payoutWallet)
+        }
 
         val loaded = LinkedHashSet<String>()
         for (name in wanted) {
@@ -505,6 +509,7 @@ class NodeController(context: Context) {
      *   question could not be answered at all.
      */
     fun payoutAddressStillOwned(): Boolean? {
+        if (prefs.payoutIsExternal) return null
         val address = prefs.payoutAddress ?: return null
         val wallet = prefs.payoutWallet
         return try {
@@ -826,7 +831,7 @@ class NodeController(context: Context) {
             var count = 0
             for (i in 0 until (list?.length() ?: 0)) {
                 val tx = list?.optJSONObject(i) ?: continue
-                if (tx.optInt("confirmations", 1) > 0) continue
+                if (tx.optInt("confirmations", 1) != 0) continue
                 if (tx.optBoolean("abandoned", false)) continue
                 val amount = tx.optDouble("amount", 0.0)
                 if (amount > 0) total += amount
@@ -907,13 +912,13 @@ class NodeController(context: Context) {
             return
         }
         try {
-            if (!p.waitFor(SHUTDOWN_WAIT_MS, TimeUnit.MILLISECONDS)) {
+            if (!p.waitForCompat(SHUTDOWN_WAIT_MS, TimeUnit.MILLISECONDS)) {
                 Log.w(TAG, "bitcoind did not exit in ${SHUTDOWN_WAIT_MS / 1000}s; forcing")
-                p.destroyForcibly()
-                p.waitFor(5, TimeUnit.SECONDS)
+                p.destroyForciblyCompat()
+                p.waitForCompat(5, TimeUnit.SECONDS)
             }
         } catch (e: InterruptedException) {
-            p.destroyForcibly()
+            p.destroyForciblyCompat()
             Thread.currentThread().interrupt()
         }
         process = null
@@ -956,9 +961,16 @@ class NodeController(context: Context) {
         Log.w(TAG, "stop RPC did not take; sending SIGTERM to bitcoind pid $pid")
         android.os.Process.sendSignal(pid, SIGTERM)
         waitForPortClosed(ATTACHED_STOP_WAIT_MS)
-        if (rpc.isPortOpen(400) && File("/proc/$pid/cmdline").exists()) {
-            Log.w(TAG, "bitcoind pid $pid ignored SIGTERM; killing")
-            android.os.Process.killProcess(pid)
+        if (rpc.isPortOpen(400)) {
+            val stillCmdline = try {
+                File("/proc/$pid/cmdline").readText()
+            } catch (e: IOException) {
+                ""
+            }
+            if (stillCmdline.contains(ourBinary)) {
+                Log.w(TAG, "bitcoind pid $pid ignored SIGTERM; killing")
+                android.os.Process.killProcess(pid)
+            }
         }
         prefs.nodePid = 0
     }
@@ -984,8 +996,42 @@ class NodeController(context: Context) {
      * and throwing the handle away would forfeit our only way to force-kill it.
      */
     fun markAttached() {
-        if (process?.isAlive != true) process = null
+        if (process?.isAliveCompat() != true) process = null
         attachedToExistingNode = true
+    }
+
+    /** API 24-25 compatibility helpers (Process.isAlive/waitFor(timeout)/destroyForcibly require API 26). */
+    private fun Process.isAliveCompat(): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            isAlive
+        } else {
+            try {
+                exitValue()
+                false
+            } catch (_: IllegalThreadStateException) {
+                true
+            }
+        }
+
+    private fun Process.waitForCompat(timeout: Long, unit: TimeUnit): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            return waitFor(timeout, unit)
+        }
+        val deadline = System.currentTimeMillis() + unit.toMillis(timeout)
+        while (true) {
+            if (!isAliveCompat()) return true
+            val rem = deadline - System.currentTimeMillis()
+            if (rem <= 0L) return false
+            Thread.sleep(minOf(100L, rem))
+        }
+    }
+
+    private fun Process.destroyForciblyCompat() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            destroyForcibly()
+        } else {
+            destroy()
+        }
     }
 
     companion object {

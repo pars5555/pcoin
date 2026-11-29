@@ -197,8 +197,10 @@ data class ForwardConditions(
     /** Sum of the VETTED candidate set -- not getbalances.trusted. */
     val sweepableSat: Long,
     val candidateCount: Int,
-    /** Value of the single candidate a probe would spend. 0 when there is none. */
+    /** Sum of the candidate(s) a probe would spend. 0 when none cover a probe. */
     val probeCandidateSat: Long,
+    /** Number of inputs the probe would spend. */
+    val probeCandidateCount: Int = 1,
 )
 
 object ForwardPolicy {
@@ -492,6 +494,42 @@ object ForwardPolicy {
 
     fun totalSat(utxos: List<Utxo>): Long = utxos.sumOf { it.amountSat }
 
+    /**
+     * Selects the deterministic input set for the 1 PCN test payment.
+     *
+     * Prefers the first single UTXO that covers [PROBE_SAT] plus the 1-input
+     * fee ceiling so solo miners keep using one input. When no single UTXO is
+     * large enough (e.g. pool payouts under 1 PCN each), accumulates vetted
+     * UTXOs in deterministic (txid, vout) order up to [MAX_INPUTS_PER_SWEEP]
+     * until their sum covers [PROBE_SAT] plus the N-input fee ceiling,
+     * skipping dust inputs whose value cannot even cover their own marginal
+     * fee-ceiling increase.
+     *
+     * Returns an empty list when all candidates combined cannot fund the
+     * probe. Because candidates are deterministically ordered, two racing
+     * evaluations pick the exact same inputs and conflict rather than both
+     * pay.
+     */
+    fun selectProbeInputs(candidates: List<Utxo>): List<Utxo> {
+        if (candidates.isEmpty()) return emptyList()
+
+        val singleNeed = PROBE_SAT + maxFeeSat(1)
+        val single = candidates.firstOrNull { it.amountSat >= singleNeed }
+        if (single != null) return listOf(single)
+
+        val marginalCeiling = maxFeeSat(2) - maxFeeSat(1)
+        val picked = ArrayList<Utxo>()
+        var sum = 0L
+        for (u in candidates) {
+            if (u.amountSat <= marginalCeiling) continue
+            picked.add(u)
+            sum += u.amountSat
+            if (sum >= PROBE_SAT + maxFeeSat(picked.size)) return picked
+            if (picked.size >= MAX_INPUTS_PER_SWEEP) break
+        }
+        return emptyList()
+    }
+
     // ------------------------------------------------------------ the decision
 
     /**
@@ -527,7 +565,10 @@ object ForwardPolicy {
         return when (c.forwardState) {
             ForwardState.PROBING_SENT -> blocked(ForwardBlock.PROBE_AWAITING_ACK)
             ForwardState.PROBING_PENDING ->
-                if (c.candidateCount >= 1 && c.probeCandidateSat >= PROBE_SAT + maxFeeSat(1)) {
+                if (c.candidateCount >= 1 &&
+                    c.probeCandidateCount in 1..MAX_INPUTS_PER_SWEEP &&
+                    c.probeCandidateSat >= PROBE_SAT + maxFeeSat(c.probeCandidateCount)
+                ) {
                     ForwardDecision(ForwardAction.PROBE, ForwardBlock.NONE)
                 } else {
                     blocked(ForwardBlock.NOTHING_MATURE)
@@ -619,7 +660,12 @@ object ForwardPolicy {
         expectedScriptHex: String,
         expectedTxid: String,
     ): String? {
-        if (decoded.outputs.size != 2) return "a: expected exactly 2 outputs, got ${decoded.outputs.size}"
+        // Core folds sub-dust change into the fee, so an exact-sum probe can
+        // legitimately come back with one output; more than two never can. Any
+        // missing real change is still caught by the fee ceiling.
+        if (decoded.outputs.size !in 1..2) {
+            return "a: expected 1 or 2 outputs, got ${decoded.outputs.size}"
+        }
         val paidIndex = decoded.outputs.indexOfFirst { it.address == destination }
         if (paidIndex < 0) return "b: no output pays the destination"
         val paid = decoded.outputs[paidIndex]
@@ -627,15 +673,20 @@ object ForwardPolicy {
         if (!scriptMatches(paid.scriptHex, expectedScriptHex)) {
             return "c: output script does not match the destination's own script"
         }
-        val change = decoded.outputs[1 - paidIndex]
-        if (!change.isMine) return "c: change does not belong to this wallet"
-        if (!change.isChange) return "c: change is not on a change descriptor"
+        val changeSat = if (decoded.outputs.size == 2) {
+            val change = decoded.outputs[1 - paidIndex]
+            if (!change.isMine) return "c: change does not belong to this wallet"
+            if (!change.isChange) return "c: change is not on a change descriptor"
+            change.valueSat
+        } else {
+            0L
+        }
         val plannedSet = planned.map { it.outpoint }.toSet()
         if (decoded.inputs.size != plannedSet.size || decoded.inputs.toSet() != plannedSet) {
             return "d: inputs are not the ones selected"
         }
         val inValue = planned.sumOf { it.amountSat }
-        val fee = inValue - paid.valueSat - change.valueSat
+        val fee = inValue - paid.valueSat - changeSat
         val ceiling = maxFeeSat(planned.size)
         if (fee <= 0) return "e: fee is not positive"
         if (fee > ceiling) return "e: fee $fee sat exceeds the $ceiling sat ceiling"
@@ -874,7 +925,7 @@ object ForwardPolicy {
     }
 
     fun shortAddress(address: String): String =
-        if (address.length <= 12) address else address.take(6) + "â€¦" + address.takeLast(6)
+        if (address.length <= 12) address else address.take(6) + "\u2026" + address.takeLast(6)
 
     // ---------------------------------------------------------------- estimate
 

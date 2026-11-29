@@ -176,12 +176,17 @@ class HistoryActivity : AppCompatActivity() {
         load()
     }
 
-    /** Reload from the top: forget every page and ask again. */
+    override fun onResume() {
+        super.onResume()
+        if (loaded.isNotEmpty()) {
+            bookEntries = book.load()
+            applyFilters()
+        }
+    }
+
+    /** Reload from the top: keep current rows visible until the refresh succeeds. */
     private fun load() {
         if (busy) return
-        loaded.clear()
-        pages = 0
-        reachedEnd = false
         fetchPage(replace = true)
     }
 
@@ -199,7 +204,7 @@ class HistoryActivity : AppCompatActivity() {
         if (!replace) status.text = getString(R.string.history_loading_more, loaded.size)
 
         val wallet = prefs.payoutWallet
-        val skip = pages * HISTORY_LIMIT
+        val skip = if (replace) 0 else pages * HISTORY_LIMIT
         Thread {
             var page: ForwardEngine.HistoryPage? = null
             var err: String? = null
@@ -212,6 +217,7 @@ class HistoryActivity : AppCompatActivity() {
             val got = page
             ui.post {
                 busy = false
+                if (isFinishing || isDestroyed) return@post
                 refresh.isEnabled = true
                 refresh.alpha = 1f
                 refresh.text = getString(R.string.history_refresh)
@@ -220,10 +226,15 @@ class HistoryActivity : AppCompatActivity() {
                     status.text = getString(R.string.history_failed, err.orEmpty())
                     return@post
                 }
-                pages++
-                // The NODE's row count decides the end, not the filtered one.
-                if (got.rawCount == 0) reachedEnd = true
-                if (replace) loaded.clear()
+                if (replace) {
+                    loaded.clear()
+                    details.clear()
+                    pages = 1
+                    reachedEnd = got.rawCount < HISTORY_LIMIT
+                } else {
+                    pages++
+                    if (got.rawCount < HISTORY_LIMIT) reachedEnd = true
+                }
                 loaded.addAll(got.entries)
                 render(loaded)
             }
@@ -354,7 +365,11 @@ class HistoryActivity : AppCompatActivity() {
 
             // The sign is a direction, not arithmetic: it is drawn from the kind
             // rather than from the amount, which is already a magnitude.
-            val sign = if (e.kind == ForwardEngine.HistoryEntry.Kind.SENT) "-" else "+"
+            val sign = when (e.kind) {
+                ForwardEngine.HistoryEntry.Kind.SENT -> "-"
+                ForwardEngine.HistoryEntry.Kind.CONFLICTED -> ""
+                else -> "+"
+            }
             amount.text = sign + Fmt.coinsSat(e.amountSat)
             amount.setTextColor(
                 when (e.kind) {
@@ -422,6 +437,7 @@ class HistoryActivity : AppCompatActivity() {
             val d = got
             ui.post {
                 fetching.remove(e.txid)
+                if (isFinishing || isDestroyed) return@post
                 if (d == null) {
                     status.text = getString(R.string.history_more_failed, err.orEmpty())
                     return@post

@@ -360,6 +360,86 @@ namespace PCoinTray
                     c.ForwardState = ForwardState.PROBING_PENDING;
                     c.ProbeCandidateSat = ForwardPolicy.PROBE_SAT + ForwardPolicy.MaxFeeSat(1) - 1;
                 })));
+            // Pool miners accumulate sub-1-PCN payouts across multiple UTXOs;
+            // Decide must use the N-input fee ceiling for multi-UTXO probes.
+            ok &= Check(log, "decide: multi-UTXO probe covering N-input fee ceiling", "PROBE",
+                Action(Conditions(delegate(ForwardConditions c)
+                {
+                    c.ForwardState = ForwardState.PROBING_PENDING;
+                    c.CandidateCount = 50;
+                    c.SweepableSat = 2300000000L;
+                    c.ProbeCandidateCount = 3;
+                    c.ProbeCandidateSat = ForwardPolicy.PROBE_SAT + ForwardPolicy.MaxFeeSat(3);
+                })));
+            ok &= Check(log, "decide: multi-UTXO probe one satoshi short of N-input ceiling", "NOTHING_MATURE",
+                Block(Conditions(delegate(ForwardConditions c)
+                {
+                    c.ForwardState = ForwardState.PROBING_PENDING;
+                    c.CandidateCount = 50;
+                    c.SweepableSat = 2300000000L;
+                    c.ProbeCandidateCount = 3;
+                    c.ProbeCandidateSat = ForwardPolicy.PROBE_SAT + ForwardPolicy.MaxFeeSat(3) - 1;
+                })));
+            ok &= Check(log, "decide: probing with zero selected probe inputs", "NOTHING_MATURE",
+                Block(Conditions(delegate(ForwardConditions c)
+                {
+                    c.ForwardState = ForwardState.PROBING_PENDING;
+                    c.CandidateCount = 5;
+                    c.SweepableSat = 90000000L;
+                    c.ProbeCandidateCount = 0;
+                    c.ProbeCandidateSat = 0L;
+                })));
+
+            // ---- selectProbeInputs -------------------------------------
+            // Solo miner: picks first single UTXO large enough (stays 1-input).
+            var soloUtxos = new List<Utxo>
+            {
+                Utxo("aaaa", 0, 5000000000L, 200, true, true, true),
+                Utxo("bbbb", 0, 5000000000L, 200, true, true, true),
+            };
+            ok &= Check(log, "selectProbeInputs: solo picks first big UTXO", "aaaa:0",
+                Join(ForwardPolicy.SelectProbeInputs(soloUtxos)));
+            // Mixed UTXOs where candidates[0] is sub-1-PCN: prefers the later
+            // single UTXO that covers the probe rather than deadlocking or
+            // dragging in extra inputs.
+            var mixedUtxos = new List<Utxo>
+            {
+                Utxo("aaaa", 0, 30000000L, 200, true, true, false),
+                Utxo("bbbb", 0, 5000000000L, 200, true, true, true),
+            };
+            ok &= Check(log, "selectProbeInputs: mixed picks first >= 1 PCN+fee UTXO", "bbbb:0",
+                Join(ForwardPolicy.SelectProbeInputs(mixedUtxos)));
+            // Pool miner with ~23 PCN across 50 small 0.46 PCN UTXOs: combines
+            // the first 3 deterministically (1.38 PCN >= 1 PCN + MaxFeeSat(3)).
+            var poolUtxos = new List<Utxo>();
+            for (int i = 0; i < 50; i++)
+                poolUtxos.Add(Utxo("p" + i.ToString("000"), 0, 46000000L, 200, true, true, true));
+            ok &= Check(log, "selectProbeInputs: pool miner combines 3 UTXOs", "p000:0,p001:0,p002:0",
+                Join(ForwardPolicy.SelectProbeInputs(poolUtxos)));
+            // Dust inputs whose value <= marginal fee ceiling (680 sat) are
+            // skipped so they cannot block otherwise-sufficient pool UTXOs.
+            var dustyPool = new List<Utxo>
+            {
+                Utxo("0000", 0, 500L, 200, true, true, false),
+                Utxo("1111", 0, 50000900L, 200, true, true, false),
+                Utxo("2222", 0, 50000900L, 200, true, true, false),
+            };
+            ok &= Check(log, "selectProbeInputs: skips sub-marginal dust", "1111:0,2222:0",
+                Join(ForwardPolicy.SelectProbeInputs(dustyPool)));
+            // Exact 1 PCN across two UTXOs leaves no fee headroom -> empty.
+            var tooSmallPool = new List<Utxo>
+            {
+                Utxo("aaaa", 0, 50000000L, 200, true, true, false),
+                Utxo("bbbb", 0, 50000000L, 200, true, true, false),
+            };
+            ok &= Check(log, "selectProbeInputs: exact 1 PCN without fee headroom returns empty", "0",
+                ForwardPolicy.SelectProbeInputs(tooSmallPool).Count.ToString());
+            // Respects MAX_INPUTS_PER_SWEEP even if called on an uncapped list.
+            var tinyMany = new List<Utxo>();
+            for (int i = 0; i < 250; i++)
+                tinyMany.Add(Utxo("m" + i.ToString("000"), 0, 500000L, 200, true, true, false));
+            ok &= Check(log, "selectProbeInputs: respects MAX_INPUTS_PER_SWEEP cap", "0",
+                ForwardPolicy.SelectProbeInputs(tinyMany).Count.ToString());
 
             // ---- verifySweep: a .. g ------------------------------------
             var planned = new List<Utxo> { Utxo("aa", 0, 5000000000L, 500, true, true, true) };
@@ -400,8 +480,46 @@ namespace PCoinTray
             // ---- verifyProbe --------------------------------------------
             ok &= Check(log, "verifyProbe: a good probe passes", "(null)",
                 Or(ForwardPolicy.VerifyProbe(Probe(100000000L, 4899999890L, true, true), planned, DEST, DEST_SPK, "TX")));
-            ok &= Check(log, "verifyProbe (a): only one output", "a",
+            var threeOutProbe = Probe(100000000L, 4899999890L, true, true);
+            threeOutProbe.Outputs.Add(new DecodedOut { Address = "pc1qextra", ScriptHex = "0014beef", ValueSat = 1 });
+            ok &= Check(log, "verifyProbe (a): three outputs", "a",
+                Letter(ForwardPolicy.VerifyProbe(threeOutProbe, planned, DEST, DEST_SPK, "TX")));
+            // Dropping real change on a 50 PCN UTXO turns 49 PCN into fee and
+            // is caught immediately by the fee ceiling.
+            ok &= Check(log, "verifyProbe (e): one output dropping 49 PCN change", "e",
                 Letter(ForwardPolicy.VerifyProbe(Sweep(100000000L), planned, DEST, DEST_SPK, "TX")));
+            // When inputs total just over 1 PCN, Core legitimately folds
+            // sub-dust change into the fee and emits a single output.
+            var exactProbePlanned = new List<Utxo>
+            {
+                Utxo("aa", 0, 50000250L, 200, true, true, false),
+                Utxo("bb", 0, 50000250L, 200, true, true, false),
+            };
+            var exactProbeTx = new DecodedTx { Txid = "TX" };
+            exactProbeTx.Inputs.Add(new Outpoint("aa", 0));
+            exactProbeTx.Inputs.Add(new Outpoint("bb", 0));
+            exactProbeTx.Outputs.Add(new DecodedOut { Address = DEST, ScriptHex = DEST_SPK, ValueSat = 100000000L });
+            ok &= Check(log, "verifyProbe: dust-folded 1-output multi-input probe passes", "(null)",
+                Or(ForwardPolicy.VerifyProbe(exactProbeTx, exactProbePlanned, DEST, DEST_SPK, "TX")));
+            // Standard 3-input pool probe with change back to us passes.
+            var multiPlanned = new List<Utxo>
+            {
+                Utxo("p000", 0, 46000000L, 200, true, true, true),
+                Utxo("p001", 0, 46000000L, 200, true, true, true),
+                Utxo("p002", 0, 46000000L, 200, true, true, true),
+            };
+            var multiProbeTx = new DecodedTx { Txid = "TX" };
+            multiProbeTx.Inputs.Add(new Outpoint("p000", 0));
+            multiProbeTx.Inputs.Add(new Outpoint("p001", 0));
+            multiProbeTx.Inputs.Add(new Outpoint("p002", 0));
+            multiProbeTx.Outputs.Add(new DecodedOut { Address = DEST, ScriptHex = DEST_SPK, ValueSat = 100000000L });
+            multiProbeTx.Outputs.Add(new DecodedOut
+            {
+                Address = "pc1qchange", ScriptHex = "0014cafe", ValueSat = 37999723L,
+                IsMine = true, IsChange = true
+            });
+            ok &= Check(log, "verifyProbe: 3-input pool probe with change passes", "(null)",
+                Or(ForwardPolicy.VerifyProbe(multiProbeTx, multiPlanned, DEST, DEST_SPK, "TX")));
             ok &= Check(log, "verifyProbe (b): not exactly 1 PCN", "b",
                 Letter(ForwardPolicy.VerifyProbe(Probe(100000001L, 4899999889L, true, true), planned, DEST, DEST_SPK, "TX")));
             // Without this a mis-built transaction could quietly send 49 PCN of

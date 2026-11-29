@@ -63,6 +63,7 @@ class AddressBookActivity : AppCompatActivity() {
      * by the next successful read and never consulted to decide anything.
      */
     private var recent: List<String> = emptyList()
+    private var recentLoaded = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -90,10 +91,10 @@ class AddressBookActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         // Covers coming back from a send that named an address: the name
-        // appears above, and the address stops being offered below. Both are
-        // recomputed from what is stored, so neither can disagree with it.
+        // appears above, and the address stops being offered below. Only redraw
+        // recent if a load actually completed, so loading/error states stay visible.
         renderSaved()
-        renderRecent(recent)
+        if (recentLoaded) renderRecent(recent)
     }
 
     // -------------------------------------------------------------- saved list
@@ -183,7 +184,7 @@ class AddressBookActivity : AppCompatActivity() {
                 renderSaved()
                 // The address rejoins the lower list, because it is once again
                 // an address this wallet has paid and has no name for.
-                renderRecent(recent)
+                if (recentLoaded) renderRecent(recent)
             }
             .show()
     }
@@ -213,12 +214,16 @@ class AddressBookActivity : AppCompatActivity() {
             val got = list
             ui.post {
                 loadingRecent = false
+                if (isFinishing || isDestroyed) return@post
                 if (got == null) {
                     // Not "nothing to name": the question was never answered.
                     recentStatus.text = getString(R.string.book_recent_failed, err.orEmpty())
                     recentStatus.visibility = View.VISIBLE
                 } else {
-                    renderRecent(AddressBook.unnamedRecipients(got, store.load()))
+                    // Keep all paid recipients (unfiltered) so removing a name
+                    // immediately restores it into the unnamed list.
+                    recentLoaded = true
+                    renderRecent(AddressBook.unnamedRecipients(got, emptyList()))
                 }
             }
         }.start()
@@ -259,7 +264,15 @@ class AddressBookActivity : AppCompatActivity() {
             .addCategory(Intent.CATEGORY_OPENABLE)
             .setType("application/json")
             .putExtra(Intent.EXTRA_TITLE, EXPORT_FILENAME)
-        startActivityForResult(intent, REQUEST_EXPORT)
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQUEST_EXPORT)
+        } catch (e: Exception) {
+            AlertDialog.Builder(this)
+                .setMessage(getString(R.string.book_export_failed, e.message ?: e.javaClass.simpleName))
+                .setPositiveButton(R.string.book_cancel, null)
+                .show()
+        }
     }
 
     private fun startImport() {
@@ -269,7 +282,15 @@ class AddressBookActivity : AppCompatActivity() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE)
             .setType("*/*")
-        startActivityForResult(intent, REQUEST_IMPORT)
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQUEST_IMPORT)
+        } catch (e: Exception) {
+            AlertDialog.Builder(this)
+                .setMessage(getString(R.string.book_import_failed, e.javaClass.simpleName))
+                .setPositiveButton(R.string.book_cancel, null)
+                .show()
+        }
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {

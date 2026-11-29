@@ -224,6 +224,9 @@ class RpcClient(private val dataDir: File, val port: Int = DEFAULT_RPC_PORT) {
             val eo = err as? JSONObject
             val code = eo?.optInt("code", 0) ?: 0
             val msg = eo?.optString("message") ?: err.toString()
+            // RPC_IN_WARMUP (-28): bitcoind returns HTTP 500 with code -28 during
+            // block-index load, reindex, and startup warmup.
+            if (code == -28) throw NotReady(msg.ifBlank { "RPC warming up" }, warmup = true)
             throw RpcError(code, "$method: $msg")
         }
         val result = obj.opt("result")

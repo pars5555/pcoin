@@ -52,9 +52,13 @@ class MinerService : Service() {
     private lateinit var forward: ForwardEngine
 
     private var wakeLock: PowerManager.WakeLock? = null
+    private val wakeLockSync = Any()
 
     @Volatile
     private var alive = false
+
+    @Volatile
+    private var nodeStartedOrAttached = false
 
     @Volatile
     private var userWantsMining = true
@@ -131,9 +135,11 @@ class MinerService : Service() {
      * When the chainstate was last written to disk by us, or 0 for never.
      * See [NodeController.flushChainstate] for why this is our job at all.
      */
+    @Volatile
     private var lastFlushMs = 0L
 
     /** True once we have flushed at least once since this node came up. */
+    @Volatile
     private var flushedSinceSync = false
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -161,8 +167,10 @@ class MinerService : Service() {
             stopSelf()
             return
         }
-        acquireWakeLock()
-        registerPowerReceiver()
+        if (BuildConfig.MINING) {
+            acquireWakeLock()
+            registerPowerReceiver()
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -170,6 +178,13 @@ class MinerService : Service() {
             // onCreate already asked to stop. Returning START_STICKY here would
             // have Android relaunch us into the identical refusal, which is the
             // crash loop this guard exists to break.
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        // Satisfy startForegroundService()'s per-start foreground contract on
+        // Android 12-16 (fixes ForegroundServiceDidNotStartInTimeException when
+        // prepare() is delivered to a service already created or restarting).
+        if (!goForeground(buildNotification(MinerState.snapshot))) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -245,6 +260,7 @@ class MinerService : Service() {
     private fun startWorker() {
         if (worker?.isAlive == true) return
         alive = true
+        serviceRunning = true
         val t = thread(start = false, name = "pcoin-miner-control", isDaemon = false) {
             try {
                 workerLoop()
@@ -258,7 +274,10 @@ class MinerService : Service() {
 
     @Synchronized
     private fun clearWorker(self: Thread) {
-        if (worker === self) worker = null
+        if (worker === self) {
+            worker = null
+            serviceRunning = false
+        }
     }
 
     /**
@@ -310,38 +329,45 @@ class MinerService : Service() {
      * has learned is on disk before anything else can happen to the process.
      */
     override fun onTaskRemoved(rootIntent: Intent?) {
-        try {
-            if (node.nodeAlive && !MinerState.snapshot.initialBlockDownload) {
-                if (node.flushChainstate()) {
-                    lastFlushMs = System.currentTimeMillis()
-                    flushedSinceSync = true
-                    Log.i(TAG, "task removed; chainstate flushed")
+        // Dispatch off the main thread: node.flushChainstate() makes a loopback
+        // HTTP RPC call, which throws NetworkOnMainThreadException synchronously
+        // if invoked directly in onTaskRemoved().
+        if (node.nodeAlive && !MinerState.snapshot.initialBlockDownload) {
+            thread(name = "pcoin-task-flush", isDaemon = false) {
+                try {
+                    if (node.flushChainstate()) {
+                        lastFlushMs = System.currentTimeMillis()
+                        flushedSinceSync = true
+                        Log.i(TAG, "task removed; chainstate flushed")
+                    }
+                } catch (t: Throwable) {
+                    Log.w(TAG, "task-removed flush failed: ${t.message}")
                 }
             }
-        } catch (t: Throwable) {
-            Log.w(TAG, "task-removed flush failed: ${t.message}")
         }
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
         alive = false
+        serviceRunning = false
         liveEngine = null
         MinerState.markStopped()
         worker?.interrupt()
 
-        // bitcoind must be asked to stop cleanly: it flushes the chainstate on
-        // shutdown, and a kill mid-flush costs a long reindex next launch. Do it
-        // off the main thread so onDestroy cannot ANR, but join briefly so the
-        // request is definitely sent before the process can be reclaimed.
-        val stopper = thread(name = "pcoin-shutdown", isDaemon = false) {
-            try {
-                node.shutdown()
-            } catch (t: Throwable) {
-                Log.w(TAG, "shutdown error: ${t.message}")
+        // Only stop bitcoind if this service instance actually spawned or attached
+        // to it: a refused foreground start or no-op ACTION_SET_PERCENT never owned
+        // a node and must not block onDestroy or kill an unrelated node.
+        if (!foregroundRefused && nodeStartedOrAttached) {
+            val stopper = thread(name = "pcoin-shutdown", isDaemon = false) {
+                try {
+                    node.shutdown()
+                } catch (t: Throwable) {
+                    Log.w(TAG, "shutdown error: ${t.message}")
+                }
             }
+            stopper.join(DESTROY_JOIN_MS)
         }
-        stopper.join(DESTROY_JOIN_MS)
 
         unregisterPowerReceiver()
         releaseWakeLock()
@@ -445,6 +471,7 @@ class MinerService : Service() {
                 // Re-attach: spawning a second one would mean two RandomX
                 // caches and two miners contending for the same cores.
                 node.markAttached()
+                nodeStartedOrAttached = true
                 setStarting("re-attaching to running node")
             }
             NodeController.Probe.FOREIGN -> throw NodeController.NodeStartException(
@@ -458,6 +485,7 @@ class MinerService : Service() {
                     if (node.reindexArmed) "rebuilding the block database" else "launching node"
                 )
                 node.spawn()
+                nodeStartedOrAttached = true
             }
         }
 
@@ -934,12 +962,15 @@ class MinerService : Service() {
         val mgr = getSystemService(NotificationManager::class.java) ?: return
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "PCoin mining",
-            // LOW: always visible, never makes a sound. This notification is
-            // present for the entire mining session.
+            if (BuildConfig.MINING) "PCoin mining" else "PCoin Wallet node",
+            // LOW: always visible, never makes a sound.
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "Shows that the phone is mining PCoin, and its hash rate."
+            description = if (BuildConfig.MINING) {
+                "Shows that the phone is mining PCoin, and its hash rate."
+            } else {
+                "Shows that the PCoin full node is syncing and running."
+            }
             setShowBadge(false)
         }
         mgr.createNotificationChannel(channel)
@@ -1136,28 +1167,35 @@ class MinerService : Service() {
      * with no mining to show for it. So it follows the charger.
      */
     private fun updateWakeLock(charging: Boolean) {
+        if (!BuildConfig.MINING) return
         if (charging) acquireWakeLock() else releaseWakeLock()
     }
 
     private fun acquireWakeLock() {
-        if (wakeLock?.isHeld == true) return
-        val pm = getSystemService(PowerManager::class.java) ?: return
-        val lock = wakeLock ?: pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "pcoin:miner").apply {
-            setReferenceCounted(false)
-        }
-        wakeLock = lock
-        try {
-            lock.acquire()
-        } catch (t: Throwable) {
-            Log.w(TAG, "wakelock acquire: ${t.message}")
+        if (!BuildConfig.MINING) return
+        synchronized(wakeLockSync) {
+            if (!alive) return
+            if (wakeLock?.isHeld == true) return
+            val pm = getSystemService(PowerManager::class.java) ?: return
+            val lock = wakeLock ?: pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "pcoin:miner").apply {
+                setReferenceCounted(false)
+            }
+            wakeLock = lock
+            try {
+                lock.acquire()
+            } catch (t: Throwable) {
+                Log.w(TAG, "wakelock acquire: ${t.message}")
+            }
         }
     }
 
     private fun releaseWakeLock() {
-        try {
-            wakeLock?.takeIf { it.isHeld }?.release()
-        } catch (t: Throwable) {
-            Log.w(TAG, "wakelock release: ${t.message}")
+        synchronized(wakeLockSync) {
+            try {
+                wakeLock?.takeIf { it.isHeld }?.release()
+            } catch (t: Throwable) {
+                Log.w(TAG, "wakelock release: ${t.message}")
+            }
         }
     }
 
@@ -1188,6 +1226,9 @@ class MinerService : Service() {
         @Volatile
         private var liveEngine: ForwardEngine? = null
 
+        @Volatile
+        private var serviceRunning: Boolean = false
+
         fun engine(): ForwardEngine? = liveEngine
 
         const val ACTION_START = "org.pcoin.miner.action.START"
@@ -1216,7 +1257,7 @@ class MinerService : Service() {
         private const val STOP_MINING_TIMEOUT_MS = 15_000
 
         private const val RETRY_DELAY_MS = 20_000L
-        private const val DESTROY_JOIN_MS = 8_000L
+        private const val DESTROY_JOIN_MS = 500L
 
         /** Consecutive failed bring-ups before the service gives up entirely. */
         private const val MAX_BRINGUP_FAILURES = 5
@@ -1248,8 +1289,12 @@ class MinerService : Service() {
         fun stop(context: Context) = send(context, Intent(context, MinerService::class.java).setAction(ACTION_STOP))
 
         /** Bring the node up for wallet setup, without switching mining on. */
-        fun prepare(context: Context) =
+        fun prepare(context: Context) {
+            // Avoid redundant startForegroundService() calls on every Activity
+            // onResume() when the foreground service and worker are already up.
+            if (serviceRunning && liveEngine != null) return
             send(context, Intent(context, MinerService::class.java).setAction(ACTION_PREPARE))
+        }
 
         fun setPercent(context: Context, percent: Int) = send(
             context,

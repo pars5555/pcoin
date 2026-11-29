@@ -100,8 +100,11 @@ android {
             // miner ONLY, on instruction; `legacy` compiles this same source
             // set, so bump it before building it or its 0.4.5-legacy number
             // will name two different binaries.
-            versionCode = 10
-            versionName = "0.4.6"
+            // 0.4.7: multi-UTXO 1 PCN test-payment probe for pool miners (plus
+            // shared 0.2.21 stability/Android 16 hardening). Pool payouts under
+            // 1 PCN each previously deadlocked auto-forwarding at PROBING_PENDING.
+            versionCode = 11
+            versionName = "0.4.7"
 
             buildConfigField("boolean", "MINING", "true")
             // The miner keeps 9443. This half of the change is a provable no-op
@@ -133,8 +136,8 @@ android {
             // as a downgrade. The three phones report 0.2.0; nothing in that era
             // went past versionCode 2, so 10 clears it with room and stays well
             // clear of the miner flavour's own numbering.
-            versionCode = 17
-            versionName = "0.4.6-legacy"
+            versionCode = 18
+            versionName = "0.4.7-legacy"
 
             buildConfigField("boolean", "MINING", "true")
             buildConfigField("int", "RPC_PORT", "9443")
@@ -275,8 +278,18 @@ android {
             //
             // 21 is spent: 0.2.18 is published and live, and an upload consumes
             // a version code whether or not it is ever released.
-            versionCode = 23
-            versionName = "0.2.20"
+            // 0.2.21 (vc 24): hardening + Play Console compliance release.
+            //   - Wallet manifest overrides PROPERTY_SPECIAL_USE_FGS_SUBTYPE
+            //     (no mining wording), removes REQUEST_IGNORE_BATTERY_OPTIMIZATIONS
+            //     and dead ForwardActivity, and drops ScanActivity portrait lock
+            //     for Android 16 large-screen support.
+            //   - Android 16 predictive-back migration (SetupActivity, SendActivity),
+            //     API 24-25 Process compat (fixes all 11 NewApi lint errors),
+            //     off-main-thread onTaskRemoved chainstate flush, RPC -28 warmup
+            //     detection, BiometricPrompt/KeyLost send lockout fix, SetupActivity
+            //     phrase copy guard, and History/AddressBook/SignRequest fixes.
+            versionCode = 24
+            versionName = "0.2.21"
 
             buildConfigField("boolean", "MINING", "false")
             // The ONLY genuine collision between the two apps. bitcoind is

@@ -75,6 +75,7 @@ class ScanActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_scan)
+        padForSystemBars()
         previewView = findViewById(R.id.scan_preview)
         status = findViewById(R.id.scan_status)
         torchButton = findViewById(R.id.scan_torch)
@@ -113,6 +114,7 @@ class ScanActivity : AppCompatActivity() {
         analysisExecutor = executor
         val future = ProcessCameraProvider.getInstance(this)
         future.addListener({
+            if (isFinishing || isDestroyed) return@addListener
             val p = try {
                 future.get()
             } catch (t: Throwable) {

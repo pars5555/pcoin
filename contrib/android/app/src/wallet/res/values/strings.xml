@@ -153,7 +153,7 @@
     <string name="send_done">Done</string>
 
     <string name="send_err_no_address">Enter the address you want to pay.</string>
-    <string name="send_err_amount_empty">Enter an amount, or tap All.</string>
+    <string name="send_err_amount_empty">Enter an amount, or tap MAX.</string>
     <string name="send_err_amount_bad">That is not an amount. Use digits and a dot, like 1.5</string>
     <string name="send_err_amount_decimals">PCoin has 8 decimal places. That is more.</string>
     <string name="send_err_amount_zero">Enter an amount greater than zero.</string>

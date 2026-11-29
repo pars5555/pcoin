@@ -87,13 +87,16 @@ class ForwardEngine(context: Context, private val node: NodeController) {
      */
     private val busy = AtomicBoolean(false)
 
+    /** Count of interactive user send operations holding wallet locks. */
+    private val userSendActive = java.util.concurrent.atomic.AtomicInteger(0)
+
     /**
-     * True while a worker is holding wallet locks inside the node.
+     * True while a worker or interactive send is holding wallet locks inside the node.
      *
      * Read by [MinerService] so that a stats poll starved of cs_wallet by this
      * feature is not counted as evidence that the NODE has stopped answering.
      */
-    fun isEvaluating(): Boolean = busy.get()
+    fun isEvaluating(): Boolean = busy.get() || userSendActive.get() > 0
 
     /**
      * Serialises everything that talks to the wallet.
@@ -192,18 +195,9 @@ class ForwardEngine(context: Context, private val node: NodeController) {
     ) {
         try {
             if (!reconciled || reconcileRequested) {
-                // A bring-up whose reconciliation failed retries here rather
-                // than leaving forwarding dead until the next node restart.
-                //
-                // reconcileRequested is set when forwarding is first armed. The
-                // bring-up reconciliation short-circuits for an install that has
-                // never forwarded, and "prefs wiped, wallet DB survived" looks
-                // exactly like that install -- so adoption and stale-lock
-                // release have to be re-run at the moment an address appears,
-                // which is the first moment they could matter.
+                reconcileRequested = false
                 reconcile(loadedWallets)
                 reconciled = true
-                reconcileRequested = false
             }
             evaluate(stats, loadedWallets, alive)
             prefs.forwardConsecutiveFailures = 0
@@ -322,7 +316,7 @@ class ForwardEngine(context: Context, private val node: NodeController) {
             // costs one wasted resolve pass, while failing to adopt something
             // still in flight is what lets a second sweep get built over coins
             // that are already committed.
-            if (tx.optInt("confirmations", 0) > 0) continue
+            if (tx.optInt("confirmations", 0) != 0) continue
             if (tx.optBoolean("abandoned", false)) continue
             val txid = tx.optString("txid").takeIf { it.isNotBlank() } ?: continue
 
@@ -473,6 +467,7 @@ class ForwardEngine(context: Context, private val node: NodeController) {
             !(facts.isWitness && facts.witnessVersion > 1)
 
         val candidates = if (walletLoaded && destinationValid) vettedCandidates(wallet) else emptyList()
+        val probeInputs = ForwardPolicy.selectProbeInputs(candidates)
 
         val conditions = ForwardConditions(
             alive = alive,
@@ -489,7 +484,8 @@ class ForwardEngine(context: Context, private val node: NodeController) {
             destinationValid = destinationValid,
             sweepableSat = ForwardPolicy.totalSat(candidates),
             candidateCount = candidates.size,
-            probeCandidateSat = candidates.firstOrNull()?.amountSat ?: 0L,
+            probeCandidateSat = ForwardPolicy.totalSat(probeInputs),
+            probeCandidateCount = probeInputs.size,
         )
 
         val decision = ForwardPolicy.decide(conditions)
@@ -507,7 +503,7 @@ class ForwardEngine(context: Context, private val node: NodeController) {
             ForwardAction.SWEEP ->
                 buildAndSend(SweepKind.SWEEP, candidates, destination, facts!!, wallet, state)
             ForwardAction.PROBE ->
-                buildAndSend(SweepKind.PROBE, candidates.take(1), destination, facts!!, wallet, state)
+                buildAndSend(SweepKind.PROBE, probeInputs, destination, facts!!, wallet, state)
             ForwardAction.NONE -> Unit
         }
     }
@@ -1298,6 +1294,24 @@ class ForwardEngine(context: Context, private val node: NodeController) {
         wallet: String,
         tier: ForwardPolicy.FeeTier,
     ): Prepared {
+        userSendActive.incrementAndGet()
+        try {
+            return synchronized(workLock) {
+                prepareSendLocked(destination, amountSat, sendMax, wallet, tier)
+            }
+        } finally {
+            userSendActive.decrementAndGet()
+        }
+    }
+
+    @Throws(SendRefused::class, IOException::class)
+    private fun prepareSendLocked(
+        destination: String,
+        amountSat: Long,
+        sendMax: Boolean,
+        wallet: String,
+        tier: ForwardPolicy.FeeTier,
+    ): Prepared {
         if (!sendMax && Amounts.isDust(amountSat)) {
             throw SendRefused("That amount is too small to send.")
         }
@@ -1348,7 +1362,11 @@ class ForwardEngine(context: Context, private val node: NodeController) {
                 // Already spent or unknown: cannot compute a fee we can defend.
                 throw SendRefused("Could not read one of the coins being spent. Nothing was sent.")
             }
-            inValue += toSat(prev.optDouble("value", -1.0))
+            val value = if (prev.has("value")) prev.optDouble("value", -1.0) else -1.0
+            if (value.isNaN() || value < 0.0) {
+                throw SendRefused("Could not read the value of a coin being spent. Nothing was sent.")
+            }
+            inValue += toSat(value)
         }
 
         val why = ForwardPolicy.verifyUserSend(
@@ -1398,6 +1416,18 @@ class ForwardEngine(context: Context, private val node: NodeController) {
      */
     @Throws(SendRefused::class, IOException::class)
     fun broadcastPrepared(p: Prepared): String {
+        userSendActive.incrementAndGet()
+        try {
+            return synchronized(workLock) {
+                broadcastPreparedLocked(p)
+            }
+        } finally {
+            userSendActive.decrementAndGet()
+        }
+    }
+
+    @Throws(SendRefused::class, IOException::class)
+    private fun broadcastPreparedLocked(p: Prepared): String {
         // The cap matches the tier the transaction was BUILT at; a floor cap
         // here would refuse the Fast/Very fast transactions it just vetted.
         testAccept(p.hex, p.tier.broadcastMaxFeeRatePcnKvb)?.let { reason ->
@@ -1835,6 +1865,7 @@ class ForwardEngine(context: Context, private val node: NodeController) {
      * mature" never notify at all -- they are ordinary states shown in-app.
      */
     private fun createChannel() {
+        if (!BuildConfig.MINING) return
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val mgr = appContext.getSystemService(NotificationManager::class.java) ?: return
         val channel = NotificationChannel(

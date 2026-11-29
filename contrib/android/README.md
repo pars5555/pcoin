@@ -121,6 +121,25 @@ The debug certificate must report SHA-256 `de1fd650…`. A different digest mean
 the pinned keystore was not used, and installing that build over an existing one
 will fail.
 
+## Google Play publishing (`wallet` flavour)
+
+Only the `wallet` flavour (`am.pc.pcoinwallet`) is published on Google Play. For
+all updates, store listing edits, and track submissions, use the **Google Play
+Developer Publishing API (`androidpublisher/v3`)** rather than driving Play
+Console in a browser:
+
+1. Authenticate with an off-repo Google Play service-account JSON key scoped to
+   `https://www.googleapis.com/auth/androidpublisher` (never commit, copy into
+   the repo, or print the key).
+2. Run the standard edit transaction:
+   `edits.insert` → `edits.bundles.upload` (and `edits.deobfuscationfiles.upload`
+   for R8 mapping files when enabled) → `edits.tracks.update` →
+   `edits.validate` → `edits.commit`.
+3. Play Console web UI is only required once when creating a brand-new app from
+   scratch (initial App Content / Data Safety declarations); subsequent releases
+   use the API. See [`playstore/v1/DEPLOY.md`](playstore/v1/DEPLOY.md) for the
+   full build and signing verification steps.
+
 ## Layout
 
 | Path | What it is |

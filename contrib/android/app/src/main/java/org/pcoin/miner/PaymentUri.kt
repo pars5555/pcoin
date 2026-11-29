@@ -78,7 +78,7 @@ object PaymentUri {
         // Nothing could have been LOST -- a node rejects such an address -- but
         // this screen exists so a person can read the true destination, and it
         // must not display a doctored one as legitimate.
-        if (address.any { !it.isLetterOrDigit() }) return null
+        if (address.any { c -> c !in 'a'..'z' && c !in 'A'..'Z' && c !in '0'..'9' }) return null
 
         return Target(address, amountFrom(query))
     }

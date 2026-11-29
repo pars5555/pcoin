@@ -3,14 +3,16 @@
 | Permission | Why | Declared where |
 |---|---|---|
 | `INTERNET` | The bundled full node connects to PCoin peers | `src/main` |
-| `ACCESS_NETWORK_STATE` | Node waits for connectivity before syncing | `src/main` |
 | `FOREGROUND_SERVICE` | The node runs as a foreground service | `src/main` |
 | `FOREGROUND_SERVICE_SPECIAL_USE` | API 34+; a blockchain node is not "data sync" | `src/main` |
 | `FOREGROUND_SERVICE_DATA_SYNC` | API 29–33 fallback | `src/main` |
 | `POST_NOTIFICATIONS` | Android 13+ requires it to show the node notification | `src/main` |
-| `WAKE_LOCK` | Keeps validation running with the screen off | `src/main` |
+| `WAKE_LOCK` | Shared manifest declaration (only acquired in the miner flavour) | `src/main` |
+| `RECEIVE_BOOT_COMPLETED` | Brings the local node back after reboot or app upgrade | `src/main` |
+| `USE_BIOMETRIC` | Device lock / biometric confirmation before revealing the phrase or sending | `src/main` |
 | `CAMERA` | QR scanning on the send screen | **`src/wallet` only** |
 
+`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` is explicitly removed from the wallet flavour (`tools:node="remove"` in `src/wallet/AndroidManifest.xml`).
 `CAMERA` is wallet-flavour only and `uses-feature ... required="false"`, so a
 device with no camera still installs — it just cannot scan.
 

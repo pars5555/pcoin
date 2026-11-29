@@ -8,6 +8,7 @@
   constant and an ETA would be a confident guess.
 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:layout_marginTop="10dp"
@@ -129,7 +130,7 @@
                 android:contentDescription="@string/history_copy_txid"
                 android:padding="10dp"
                 android:src="@drawable/ic_copy"
-                android:tint="@color/brand" />
+                app:tint="@color/brand" />
         </LinearLayout>
 
         <!-- Counterparty addresses, each with its own pay button, added in code

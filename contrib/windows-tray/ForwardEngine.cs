@@ -719,6 +719,7 @@ namespace PCoinTray
 
             List<Utxo> candidates = (walletLoaded && destinationValid)
                 ? VettedCandidates(wallet) : new List<Utxo>();
+            List<Utxo> probeInputs = ForwardPolicy.SelectProbeInputs(candidates);
 
             var conditions = new ForwardConditions
             {
@@ -736,7 +737,8 @@ namespace PCoinTray
                 DestinationValid = destinationValid,
                 SweepableSat = ForwardPolicy.TotalSat(candidates),
                 CandidateCount = candidates.Count,
-                ProbeCandidateSat = candidates.Count > 0 ? candidates[0].AmountSat : 0L,
+                ProbeCandidateSat = ForwardPolicy.TotalSat(probeInputs),
+                ProbeCandidateCount = probeInputs.Count,
             };
 
             ForwardDecision decision = ForwardPolicy.Decide(conditions);
@@ -756,9 +758,7 @@ namespace PCoinTray
             }
             else if (decision.Action == ForwardAction.PROBE)
             {
-                var one = new List<Utxo>();
-                if (candidates.Count > 0) one.Add(candidates[0]);
-                BuildAndSend(SweepKind.PROBE, one, destination, facts, wallet, state);
+                BuildAndSend(SweepKind.PROBE, probeInputs, destination, facts, wallet, state);
             }
         }
 

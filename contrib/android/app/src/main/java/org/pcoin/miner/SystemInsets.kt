@@ -36,7 +36,9 @@ fun Activity.padForSystemBars() {
         // whichever is currently larger at the bottom, which is exactly right:
         // when the keyboard is up it already covers the navigation bar.
         val pad = insets.getInsets(
-            WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime()
+            WindowInsetsCompat.Type.systemBars() or
+                WindowInsetsCompat.Type.ime() or
+                WindowInsetsCompat.Type.displayCutout()
         )
         v.setPadding(pad.left, pad.top, pad.right, pad.bottom)
         WindowInsetsCompat.CONSUMED

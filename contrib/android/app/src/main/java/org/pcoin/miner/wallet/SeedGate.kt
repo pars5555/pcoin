@@ -139,6 +139,72 @@ class SeedGate(private val activity: Activity) {
         promptWithCrypto(title, subtitle, cipher, callback)
     }
 
+    /**
+     * Prompt for device unlock without binding a Keystore CryptoObject.
+     *
+     * Used only as a fallback when a real screen lock exists on the device,
+     * the operation does not need to decrypt the backup phrase (sending or
+     * changing forwarding), and the backup phrase's Keystore key is either
+     * ungated or was invalidated by a prior lock reset. Better than crashing
+     * or permanently locking the user out of spending their own coins.
+     */
+    fun authorizeDeviceLockOnly(
+        title: String,
+        subtitle: String,
+        callback: Callback,
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            pendingPrepare = null
+            confirmCredential(title, subtitle, callback)
+            return
+        }
+        promptWithoutCrypto(title, subtitle, callback)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.R)
+    private fun promptWithoutCrypto(
+        title: String,
+        subtitle: String,
+        callback: Callback,
+    ) {
+        val signal = CancellationSignal()
+        cancellationSignal = signal
+        try {
+            val prompt = BiometricPrompt.Builder(activity)
+                .setTitle(title)
+                .setSubtitle(subtitle)
+                .apply {
+                    setAllowedAuthenticators(
+                        android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                            android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                    )
+                    setConfirmationRequired(true)
+                }
+                .build()
+
+            prompt.authenticate(
+                signal,
+                activity.mainExecutor,
+                object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                        cancellationSignal = null
+                        callback.onAuthenticated()
+                    }
+
+                    override fun onAuthenticationError(code: Int, message: CharSequence?) {
+                        cancellationSignal = null
+                        val cancelled = code == BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED ||
+                            code == BiometricPrompt.BIOMETRIC_ERROR_CANCELED
+                        callback.onFailed(message?.toString().orEmpty(), cancelled)
+                    }
+                },
+            )
+        } catch (t: Throwable) {
+            cancellationSignal = null
+            callback.onFailed(Redact.text(t), false)
+        }
+    }
+
     @RequiresApi(Build.VERSION_CODES.R)
     private fun promptWithCrypto(
         title: String,
@@ -148,56 +214,71 @@ class SeedGate(private val activity: Activity) {
     ) {
         val signal = CancellationSignal()
         cancellationSignal = signal
-        val prompt = BiometricPrompt.Builder(activity)
-            .setTitle(title)
-            .setSubtitle(subtitle)
-            .apply {
-                // Device credential must be allowed, so a phone with no
-                // enrolled biometric (or a dead sensor) is not a lockout. Note
-                // that setNegativeButton must NOT be combined with
-                // DEVICE_CREDENTIAL -- the platform throws if both are set.
-                setAllowedAuthenticators(
-                    android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                        android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL
-                )
-                setConfirmationRequired(false)
-            }
-            .build()
-
-        prompt.authenticate(
-            BiometricPrompt.CryptoObject(cipher),
-            signal,
-            activity.mainExecutor,
-            object : BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    cancellationSignal = null
-                    callback.onAuthenticated()
+        try {
+            val prompt = BiometricPrompt.Builder(activity)
+                .setTitle(title)
+                .setSubtitle(subtitle)
+                .apply {
+                    // Device credential must be allowed, so a phone with no
+                    // enrolled biometric (or a dead sensor) is not a lockout. Note
+                    // that setNegativeButton must NOT be combined with
+                    // DEVICE_CREDENTIAL -- the platform throws if both are set.
+                    setAllowedAuthenticators(
+                        android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                            android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                    )
+                    setConfirmationRequired(true)
                 }
+                .build()
 
-                override fun onAuthenticationError(code: Int, message: CharSequence?) {
-                    cancellationSignal = null
-                    // There is no negative-button case to handle: setting a
-                    // negative button alongside DEVICE_CREDENTIAL is rejected by
-                    // the platform, so this prompt does not have one.
-                    val cancelled = code == BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED ||
-                        code == BiometricPrompt.BIOMETRIC_ERROR_CANCELED
-                    callback.onFailed(message?.toString().orEmpty(), cancelled)
-                }
-            },
-        )
+            prompt.authenticate(
+                BiometricPrompt.CryptoObject(cipher),
+                signal,
+                activity.mainExecutor,
+                object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                        cancellationSignal = null
+                        callback.onAuthenticated()
+                    }
+
+                    override fun onAuthenticationError(code: Int, message: CharSequence?) {
+                        cancellationSignal = null
+                        // There is no negative-button case to handle: setting a
+                        // negative button alongside DEVICE_CREDENTIAL is rejected by
+                        // the platform, so this prompt does not have one.
+                        val cancelled = code == BiometricPrompt.BIOMETRIC_ERROR_USER_CANCELED ||
+                            code == BiometricPrompt.BIOMETRIC_ERROR_CANCELED
+                        callback.onFailed(message?.toString().orEmpty(), cancelled)
+                    }
+                },
+            )
+        } catch (t: Throwable) {
+            cancellationSignal = null
+            callback.onFailed(Redact.text(t), false)
+        }
     }
 
     private fun confirmCredential(title: String, subtitle: String, callback: Callback) {
         val km = activity.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
         @Suppress("DEPRECATION")
-        val intent = km?.createConfirmDeviceCredentialIntent(title, subtitle)
+        val intent = try {
+            km?.createConfirmDeviceCredentialIntent(title, subtitle)
+        } catch (t: Throwable) {
+            null
+        }
         if (intent == null) {
             callback.onFailed("this device cannot confirm a screen lock", false)
             return
         }
         pendingCallback = callback
-        @Suppress("DEPRECATION")
-        activity.startActivityForResult(intent, REQUEST_CONFIRM_CREDENTIAL)
+        try {
+            @Suppress("DEPRECATION")
+            activity.startActivityForResult(intent, REQUEST_CONFIRM_CREDENTIAL)
+        } catch (t: Throwable) {
+            pendingCallback = null
+            pendingPrepare = null
+            callback.onFailed(Redact.text(t), false)
+        }
     }
 
     /**

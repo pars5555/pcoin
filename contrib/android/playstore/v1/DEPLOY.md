@@ -69,6 +69,16 @@ uninstall. An uninstall destroys the wallet in app-private storage.
 
 ## Submission
 
-Follow `SUBMISSION.md`. Screenshots are captured from the Z Flip 5 with
-`adb shell screencap`, cropped to 1080x2140 and balance-blurred (see
-`STORE-LISTING.md`).
+For all updates, track changes, and store listing edits, prefer the **Google Play
+Developer Publishing API (`androidpublisher/v3`)** using an off-repo service
+account JSON key (scope `https://www.googleapis.com/auth/androidpublisher`; never
+commit or print key material):
+
+`edits.insert` → `edits.bundles.upload` (+ `edits.deobfuscationfiles.upload` if
+R8 mapping is produced) → `edits.tracks.update` → `edits.validate` →
+`edits.commit`.
+
+Play Console web UI (see `SUBMISSION.md`) is only required once for first-time
+app creation and initial App Content / Data Safety declarations. Screenshots are
+captured from the Z Flip 5 with `adb shell screencap`, cropped to 1080x2140 and
+balance-blurred (see `STORE-LISTING.md`).

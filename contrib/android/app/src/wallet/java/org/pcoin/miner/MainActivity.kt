@@ -216,7 +216,9 @@ class MainActivity : AppCompatActivity() {
         applyWarnCount(WalletWarnings.count(this))
         // App-hibernation status resolves asynchronously; redraw when it lands.
         WalletWarnings.refreshUnusedAppStatus(this) {
-            warnBanner.post { applyWarnCount(WalletWarnings.count(this)) }
+            warnBanner.post {
+                if (!isFinishing && !isDestroyed) applyWarnCount(WalletWarnings.count(this))
+            }
         }
     }
 
@@ -273,10 +275,8 @@ class MainActivity : AppCompatActivity() {
         val known = caughtUp && s.balanceConfirmed >= 0.0
 
         if (known) {
-            // The node's read timestamp, NOT `now`. Assigning `now` here stamped
-            // "Updated just now" on every 2 s redraw, so a node that stopped
-            // answering an hour ago still had its last figure labelled as fresh
-            // -- the exact opposite of what this field is documented to mean.
+            // A newer reading from the node supersedes any earlier refresh timeout.
+            if (s.chainReadAtMs > lastGoodReadAtMs) showingFailure = false
             lastGoodReadAtMs = s.chainReadAtMs
             balanceAmount.text = Fmt.coins(s.balanceConfirmed)
         } else {

@@ -18,6 +18,7 @@ import android.content.Context
 import android.content.Intent
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import org.pcoin.miner.wallet.SeedGate
 import org.pcoin.miner.wallet.SeedStore
@@ -109,6 +110,17 @@ class SendActivity : AppCompatActivity() {
     private var feeTier = ForwardPolicy.FeeTier.NORMAL
     private var prepared: ForwardEngine.Prepared? = null
     private var busy = false
+    private var unlockInFlight = false
+
+    private val availableRefresh = object : Runnable {
+        override fun run() {
+            if (isFinishing || isDestroyed) return
+            renderAvailable()
+            if (!MinerState.snapshot.balanceIsTrustworthy) {
+                ui.postDelayed(this, AVAILABLE_REFRESH_MS)
+            }
+        }
+    }
 
     /**
      * The destination of the payment shown on the result card.
@@ -231,7 +243,10 @@ class SendActivity : AppCompatActivity() {
         }
         saveButton.setOnClickListener { saveName() }
 
-        maxButton.setOnClickListener { toggleMax() }
+        maxButton.setOnClickListener {
+            if (busy) return@setOnClickListener
+            toggleMax()
+        }
         feeNormalButton.setOnClickListener { setFeeTier(ForwardPolicy.FeeTier.NORMAL) }
         feeFastButton.setOnClickListener { setFeeTier(ForwardPolicy.FeeTier.FAST) }
         feeVeryFastButton.setOnClickListener { setFeeTier(ForwardPolicy.FeeTier.VERY_FAST) }
@@ -252,7 +267,7 @@ class SendActivity : AppCompatActivity() {
         // already-sent detection in broadcastPrepared -- which keys on the exact
         // prepared transaction -- can never fire for the first one.
         backButton.setOnClickListener {
-            if (busy) {
+            if (busy || unlockInFlight) {
                 Toast.makeText(this, R.string.send_busy_back, Toast.LENGTH_SHORT).show()
             } else {
                 showCompose()
@@ -260,21 +275,41 @@ class SendActivity : AppCompatActivity() {
         }
         doneButton.setOnClickListener { finish() }
 
+        onBackPressedDispatcher.addCallback(
+            this,
+            object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    if (busy || unlockInFlight) {
+                        Toast.makeText(this@SendActivity, R.string.send_busy_back, Toast.LENGTH_SHORT).show()
+                        return
+                    }
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                }
+            },
+        )
+
+        // Ensure the node service is running even when cold-launched from a
+        // pcoin: payment link via SignRequestActivity.
+        MinerService.prepare(this)
+
         seedStore = SeedStore(this)
         gate = SeedGate(this)
+        refreshGateState()
+
+        renderAvailable()
+        renderGateNotice()
+        reloadBook()
+    }
+
+    private fun refreshGateState() {
+        lockCheckFailed = null
         gateAvailable = try {
-            // Both halves are required. A device lock with no Keystore-backed
-            // key behind it gives a prompt that gates nothing, and this screen
-            // says so rather than showing one.
             SeedGate.deviceLockAvailable(this) && seedStore.exists()
         } catch (e: SeedGate.LockCheckFailed) {
             lockCheckFailed = e.message
             false
         }
-
-        renderAvailable()
-        renderGateNotice()
-        reloadBook()
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -310,20 +345,43 @@ class SendActivity : AppCompatActivity() {
         // prompt is up, and it is false on the result card. Refusing whenever
         // the compose step is not the thing on screen covers both, and stops a
         // new address quietly throwing away a review the user is reading.
-        if (busy) return
+        if (busy || unlockInFlight) return
         if (reviewCard.visibility == View.VISIBLE || resultCard.visibility == View.VISIBLE) return
         val address = intent?.getStringExtra(EXTRA_ADDRESS)?.trim().orEmpty()
         if (address.isEmpty()) return
         showCompose()
+        if (sendMax) toggleMax()
         fillAddress(address)
+        val sat = intent?.getLongExtra(EXTRA_AMOUNT_SAT, 0L) ?: 0L
+        if (sat > 0L) {
+            amountField.setText(Amounts.toPlainString(sat))
+        }
     }
 
     override fun onResume() {
         super.onResume()
+        MinerService.prepare(this)
+        refreshGateState()
+        renderGateNotice()
         renderAvailable()
+        if (!MinerState.snapshot.balanceIsTrustworthy) {
+            ui.removeCallbacks(availableRefresh)
+            ui.postDelayed(availableRefresh, AVAILABLE_REFRESH_MS)
+        }
         // The book can have changed while this screen was in the background --
         // a name added from the address book, or removed there.
         reloadBook()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        ui.removeCallbacks(availableRefresh)
+    }
+
+    override fun onDestroy() {
+        ui.removeCallbacksAndMessages(null)
+        gate.cancel()
+        super.onDestroy()
     }
 
     // -------------------------------------------------------------- the book
@@ -386,7 +444,10 @@ class SendActivity : AppCompatActivity() {
             val v = inflater.inflate(R.layout.row_book_pick, bookRows, false)
             v.findViewById<TextView>(R.id.pick_name).text = e.name
             v.findViewById<TextView>(R.id.pick_address).text = e.address
-            v.setOnClickListener { fillAddress(e.address) }
+            v.setOnClickListener {
+                if (busy) return@setOnClickListener
+                fillAddress(e.address)
+            }
             bookRows.addView(v)
         }
 
@@ -455,23 +516,6 @@ class SendActivity : AppCompatActivity() {
         }
         gateNotice.text = text.orEmpty()
         gateNotice.visibility = if (text == null) View.GONE else View.VISIBLE
-    }
-
-    /**
-     * Back is refused while a broadcast is in flight.
-     *
-     * The transaction may already be on the network by the time the press
-     * lands; leaving now means the only place the txid was going to appear is
-     * gone. It is a second or two of being unable to leave, against not knowing
-     * whether your money moved.
-     */
-    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
-    override fun onBackPressed() {
-        if (busy) {
-            Toast.makeText(this, R.string.send_busy_back, Toast.LENGTH_SHORT).show()
-            return
-        }
-        super.onBackPressed()
     }
 
     private fun renderAvailable() {
@@ -566,14 +610,15 @@ class SendActivity : AppCompatActivity() {
         reviewButton.text = getString(R.string.send_preparing)
 
         val wallet = prefs.payoutWallet
-        // Captured before the thread starts, like `wallet`: the background
-        // build must use the tier that was selected when Review was pressed.
+        // Captured before the thread starts: the background build must use
+        // the exact tier and sendMax state selected when Review was pressed.
         val tier = feeTier
+        val isMax = sendMax
         Thread {
             var built: ForwardEngine.Prepared? = null
             var err: String? = null
             try {
-                built = MinerService.engine()?.prepareSend(addr, amountSat, sendMax, wallet, tier)
+                built = MinerService.engine()?.prepareSend(addr, amountSat, isMax, wallet, tier)
                     ?: throw ForwardEngine.SendRefused("The wallet service is not running yet.")
             } catch (e: Exception) {
                 err = e.message ?: e.javaClass.simpleName
@@ -581,6 +626,7 @@ class SendActivity : AppCompatActivity() {
             val f = built
             ui.post {
                 busy = false
+                if (isFinishing || isDestroyed) return@post
                 reviewButton.isEnabled = true
                 reviewButton.alpha = 1f
                 reviewButton.text = getString(R.string.send_review)
@@ -651,7 +697,7 @@ class SendActivity : AppCompatActivity() {
      * where coins go and actually sending them deserve the same treatment.
      */
     private fun onConfirm() {
-        if (prepared == null || busy) return
+        if (prepared == null || busy || unlockInFlight) return
 
         lockCheckFailed?.let {
             reviewError.text = getString(R.string.send_lock_unknown, it)
@@ -663,28 +709,80 @@ class SendActivity : AppCompatActivity() {
             return
         }
 
+        unlockInFlight = true
+        confirmButton.isEnabled = false
+        backButton.isEnabled = false
         reviewError.visibility = View.GONE
+
+        val cb = object : SeedGate.Callback {
+            override fun onAuthenticated() {
+                unlockInFlight = false
+                confirmButton.isEnabled = true
+                backButton.isEnabled = true
+                broadcast()
+            }
+
+            override fun onFailed(reason: String, cancelled: Boolean) {
+                unlockInFlight = false
+                confirmButton.isEnabled = true
+                backButton.isEnabled = true
+                if (!cancelled && (reason.contains("KeyLost", ignoreCase = true) ||
+                        reason.contains("no longer", ignoreCase = true))
+                ) {
+                    // Backup phrase's Keystore key was invalidated (e.g. lock reset),
+                    // but the phone still has a screen lock and the node still holds
+                    // spend keys. Fall back to device-lock prompt rather than
+                    // permanently locking the user out of sending their coins.
+                    unlockInFlight = true
+                    confirmButton.isEnabled = false
+                    backButton.isEnabled = false
+                    gate.authorizeDeviceLockOnly(
+                        title = getString(R.string.send_gate_title),
+                        subtitle = getString(R.string.send_gate_subtitle),
+                        callback = object : SeedGate.Callback {
+                            override fun onAuthenticated() {
+                                unlockInFlight = false
+                                confirmButton.isEnabled = true
+                                backButton.isEnabled = true
+                                broadcast()
+                            }
+
+                            override fun onFailed(r2: String, c2: Boolean) {
+                                unlockInFlight = false
+                                confirmButton.isEnabled = true
+                                backButton.isEnabled = true
+                                reviewError.setText(
+                                    if (c2) R.string.send_gate_cancelled else R.string.send_gate_failed
+                                )
+                                reviewError.visibility = View.VISIBLE
+                            }
+                        },
+                    )
+                    return
+                }
+                reviewError.setText(
+                    if (cancelled) R.string.send_gate_cancelled else R.string.send_gate_failed
+                )
+                reviewError.visibility = View.VISIBLE
+            }
+        }
+
+        val gatedMeta = seedStore.meta()?.deviceLockProtected == true
+        if (!gatedMeta) {
+            gate.authorizeDeviceLockOnly(
+                title = getString(R.string.send_gate_title),
+                subtitle = getString(R.string.send_gate_subtitle),
+                callback = cb,
+            )
+            return
+        }
+
         gate.authorize(
             title = getString(R.string.send_gate_title),
             subtitle = getString(R.string.send_gate_subtitle),
             gated = true,
-            // beginRead() inside the lambda, not before: on API 24..29 the
-            // Cipher.init inside it is what throws UserNotAuthenticatedException
-            // and SeedGate re-runs prepare after the unlock. Nothing is
-            // decrypted -- the phrase is not needed to send, the node holds the
-            // keys. This is the Keystore being used purely as an authorisation
-            // token, which is exactly what ForwardActivity does.
             prepare = { seedStore.beginRead().cipher },
-            callback = object : SeedGate.Callback {
-                override fun onAuthenticated() = broadcast()
-
-                override fun onFailed(reason: String, cancelled: Boolean) {
-                    reviewError.setText(
-                        if (cancelled) R.string.send_gate_cancelled else R.string.send_gate_failed
-                    )
-                    reviewError.visibility = View.VISIBLE
-                }
-            },
+            callback = cb,
         )
     }
 
@@ -719,6 +817,7 @@ class SendActivity : AppCompatActivity() {
             val t = txid
             ui.post {
                 busy = false
+                if (isFinishing || isDestroyed) return@post
                 confirmButton.isEnabled = true
                 confirmButton.alpha = 1f
                 confirmButton.text = getString(R.string.send_confirm)
@@ -839,6 +938,8 @@ class SendActivity : AppCompatActivity() {
         /** Roughly four rows. Deep enough to be worth scrolling, shallow enough
          *  to leave the amount box and the review button on screen. */
         private const val BOOK_MAX_HEIGHT_DP = 248
+
+        private const val AVAILABLE_REFRESH_MS = 2_000L
 
         /**
          * Open Send with an address already filled in.

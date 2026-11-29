@@ -130,9 +130,9 @@ class ForwardActivity : AppCompatActivity() {
         super.onActivityResult(requestCode, resultCode, data)
     }
 
-    override fun onPause() {
-        super.onPause()
+    override fun onDestroy() {
         gate.cancel()
+        super.onDestroy()
     }
 
     // ------------------------------------------------------------------ render
@@ -431,9 +431,15 @@ class ForwardActivity : AppCompatActivity() {
      * far worse than asking.
      */
     private fun clearStuckRecord() {
+        lockCheckFailed?.let {
+            status.text = getString(R.string.forward_lock_unknown, it)
+            return
+        }
         val act = {
-            prefs.forwardSweepRecordJson = null
-            prefs.forwardLastError = null
+            synchronized(ForwardEngine.INTENT_LOCK) {
+                prefs.forwardSweepRecordJson = null
+                prefs.forwardLastError = null
+            }
             ForwardEngine.requestEvaluation()
             status.setText(R.string.forward_record_cleared)
             render()
@@ -442,22 +448,32 @@ class ForwardActivity : AppCompatActivity() {
             act()
             return
         }
+        val cb = object : SeedGate.Callback {
+            override fun onAuthenticated() {
+                act()
+            }
+
+            override fun onFailed(reason: String, cancelled: Boolean) {
+                status.setText(
+                    if (cancelled) R.string.forward_gate_cancelled else R.string.forward_gate_failed
+                )
+            }
+        }
+        val gatedMeta = seedStore.meta()?.deviceLockProtected == true
+        if (!gatedMeta) {
+            gate.authorizeDeviceLockOnly(
+                title = getString(R.string.forward_gate_title),
+                subtitle = getString(R.string.forward_clear_gate_subtitle),
+                callback = cb,
+            )
+            return
+        }
         gate.authorize(
             title = getString(R.string.forward_gate_title),
             subtitle = getString(R.string.forward_clear_gate_subtitle),
             gated = true,
             prepare = { seedStore.beginRead().cipher },
-            callback = object : SeedGate.Callback {
-                override fun onAuthenticated() {
-                    act()
-                }
-
-                override fun onFailed(reason: String, cancelled: Boolean) {
-                    status.setText(
-                        if (cancelled) R.string.forward_gate_cancelled else R.string.forward_gate_failed
-                    )
-                }
-            },
+            callback = cb,
         )
     }
 

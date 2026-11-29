@@ -14,6 +14,7 @@
   throughout, so a large font scale expands rather than clips.
 -->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
     android:id="@+id/wallet_scroll"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
@@ -57,7 +58,7 @@
                     android:contentDescription="@string/set_title"
                     android:padding="12dp"
                     android:src="@drawable/ic_gear"
-                    android:tint="@color/ink_muted" />
+                    app:tint="@color/ink_muted" />
 
                 <View
                     android:id="@+id/settings_badge"

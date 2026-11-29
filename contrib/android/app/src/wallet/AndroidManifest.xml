@@ -4,10 +4,17 @@
   replacing it, so everything already declared there (the service, setup, backup,
   permissions) still applies and is not repeated here.
 -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Wallet only. The miner has no scanner and must not ask for a camera. -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Play Store restricts REQUEST_IGNORE_BATTERY_OPTIMIZATIONS; the wallet
+         guides users to system battery settings without requesting the special
+         permission directly. -->
+    <uses-permission
+        android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"
+        tools:node="remove" />
     <!-- required="false": a device with no camera is a perfectly good wallet,
          it just cannot scan. Marking it required would hide the app from those
          devices in a store listing for a convenience feature. -->
@@ -56,13 +63,30 @@
 
         <!-- Not exported: it returns a string that lands in the address field of
              a payment, so no other app may launch it and hand back a result.
-             Portrait-locked because a rotation mid-scan tears down the camera
-             and rebinds it, which reads as the scanner freezing. -->
+             configChanges handles rotation in place without locking orientation,
+             supporting large screens and foldables on Android 16+. -->
         <activity
             android:name=".ScanActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:exported="false"
-            android:label="@string/scan_title"
-            android:screenOrientation="portrait" />
+            android:label="@string/scan_title" />
+
+        <!-- Miner-only forwarding UI is not used in the wallet flavour. -->
+        <activity
+            android:name=".ForwardActivity"
+            tools:node="remove" />
+
+        <!-- Override the shared service's specialUse subtype so the Play Store
+             wallet accurately describes full-node sync without mentioning mining. -->
+        <service
+            android:name=".MinerService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse|dataSync">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Runs a non-custodial PCoin full node to independently verify blocks and keep wallet balances and transaction history up to date."
+                tools:replace="android:value" />
+        </service>
 
         <!--
           THE ONLY EXPORTED COMPONENT THAT ACCEPTS EXTERNAL DATA, and the rule

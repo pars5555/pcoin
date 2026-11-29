@@ -937,15 +937,17 @@ class MainActivity : AppCompatActivity() {
         grantResults: IntArray,
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode != REQ_NOTIFICATIONS) return
+        if (requestCode != REQ_NOTIFICATIONS && requestCode != REQ_NOTIFICATIONS_PERM) return
         notificationsAllowed =
             grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
         if (!notificationsAllowed) {
             Toast.makeText(this, R.string.notifications_denied, Toast.LENGTH_LONG).show()
         }
-        // Either way the user asked to mine; now that the answer is in, honour
-        // it. On a denial the in-app banner becomes the indicator.
-        startMining()
+        // Only start mining when the request came from the Start Mining button,
+        // never when the user tapped "Grant" in the Permissions card.
+        if (requestCode == REQ_NOTIFICATIONS) {
+            startMining()
+        }
         ui.postDelayed({ render(MinerState.snapshot) }, 200)
     }
 
@@ -962,7 +964,7 @@ class MainActivity : AppCompatActivity() {
         permNotificationsBtn.setOnClickListener {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notificationsGranted()) {
                 ActivityCompat.requestPermissions(
-                    this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFICATIONS,
+                    this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFICATIONS_PERM,
                 )
             } else {
                 openAppSettings()
@@ -1118,5 +1120,6 @@ class MainActivity : AppCompatActivity() {
 
         private const val REFRESH_MS = 3_000L
         private const val REQ_NOTIFICATIONS = 101
+        private const val REQ_NOTIFICATIONS_PERM = 102
     }
 }
