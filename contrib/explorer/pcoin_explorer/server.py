@@ -341,9 +341,14 @@ class Router:
                     "A transaction id is 64 hexadecimal characters."))
             body = views.tx_page(ctx, txid)
             if body is None:
+                mem_tx = self._mempool_tx(txid)
+                if mem_tx is not None:
+                    body = views.mempool_tx_page(ctx, mem_tx)
+            if body is None:
                 return self._html(404, views.error_page(
                     ctx, 404, "No such transaction",
-                    "No transaction with that id is in the index."
+                    "No transaction with that id is in the index"
+                    + (" or the observed mempool." if self.api_app is not None else ".")
                     + (" The index is behind the node, so it may simply not have"
                        " been reached yet." if ctx.health.get("stale") else "")))
             return self._html(200, body)
@@ -420,8 +425,43 @@ class Router:
                 return self._plain(status, "%s\n" % payload[PLAIN_KEY])
         return self._json(status, payload, cors)
 
+    def _mempool_snapshot(self):
+        """Best-effort live mempool snapshot from the mounted API, or None."""
+        svc = getattr(self.api_app, "service", None) if self.api_app is not None else None
+        node = getattr(svc, "node", None)
+        if node is None:
+            return None
+        try:
+            return node.snapshot()
+        except Exception:                                    # noqa: BLE001
+            return None
+
+    def _mempool_tx(self, txid):
+        """Return the unconfirmed mempool tx dict for `txid`, or None."""
+        svc = getattr(self.api_app, "service", None) if self.api_app is not None else None
+        if svc is None:
+            return None
+        snap = self._mempool_snapshot()
+        if snap is None:
+            return None
+        try:
+            return svc._mempool_tx(snap, txid)
+        except Exception:                                    # noqa: BLE001
+            return None
+
+    def _mempool_txids(self):
+        """Return observed mempool txids from the mounted API, or ()."""
+        snap = self._mempool_snapshot()
+        if not snap:
+            return ()
+        mem = snap.get("mempool") or {}
+        if not mem.get("known"):
+            return ()
+        return tuple((mem.get("entries") or {}).keys())
+
     def _search(self, ctx, q):
-        result = search.route(ctx.conn, q, chain=ctx.chain)
+        result = search.route(ctx.conn, q, chain=ctx.chain,
+                              mempool_txids=self._mempool_txids())
         if result.get("target"):
             # 302, not 303: the search itself was a GET, and a redirect keeps
             # the canonical URL in the address bar so it can be shared.

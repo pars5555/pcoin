@@ -102,7 +102,7 @@ def _prefix_matches(conn, prefix):
     return out[:MAX_AMBIGUOUS + 1]
 
 
-def route(conn, term, *, chain="main"):
+def route(conn, term, *, chain="main", mempool_txids=()):
     raw = term or ""
     q = normalise(raw)
     if not q:
@@ -142,7 +142,7 @@ def route(conn, term, *, chain="main"):
 
     # 3. A full 64-character identifier: transaction first, then block, then a
     #    block this index once held and unwound (which is a real answer on a
-    #    chain with a ~3% stale rate, not a 404).
+    #    chain with a ~3% stale rate, not a 404), then the live mempool.
     low = q.lower()
     if len(low) == 64 and _is_hex(low):
         if conn.execute("SELECT 1 FROM txs WHERE txid = ?", (low,)).fetchone():
@@ -156,26 +156,39 @@ def route(conn, term, *, chain="main"):
                         (low,)).fetchone():
             return {"kind": "block", "query": q, "target": "/block/%s" % low,
                     "hash": low, "orphaned": True}
+        if low in mempool_txids:
+            return {"kind": "tx", "query": q, "target": "/tx/%s" % low,
+                    "txid": low, "unconfirmed": True}
         return {"kind": "not_found", "query": q, "shape": "id",
-                "detail": "no transaction or block with that id is in the index",
+                "detail": "no transaction or block with that id is in the index or mempool",
                 "tip": tip}
 
     # 4. A truncated identifier. Common when an id is copied out of a log or a
     #    screenshot; an exact prefix match on the key is cheap.
     if MIN_PREFIX <= len(low) < 64 and _is_hex(low):
         matches = _prefix_matches(conn, low)
+        seen_ids = {m["id"] for m in matches}
+        for tid in sorted(mempool_txids):
+            if tid.startswith(low) and tid not in seen_ids:
+                matches.append({"kind": "tx", "id": tid, "unconfirmed": True})
+                seen_ids.add(tid)
+                if len(matches) > MAX_AMBIGUOUS:
+                    break
         if len(matches) == 1:
             m = matches[0]
             path = "/tx/%s" % m["id"] if m["kind"] == "tx" else "/block/%s" % m["id"]
-            return {"kind": m["kind"], "query": q, "target": path,
-                    "txid": m["id"], "hash": m["id"],
-                    "height": m.get("height"), "prefix": True}
+            res = {"kind": m["kind"], "query": q, "target": path,
+                   "txid": m["id"], "hash": m["id"],
+                   "height": m.get("height"), "prefix": True}
+            if m.get("unconfirmed"):
+                res["unconfirmed"] = True
+            return res
         if len(matches) > 1:
             return {"kind": "ambiguous", "query": q,
                     "matches": matches[:MAX_AMBIGUOUS],
                     "truncated": len(matches) > MAX_AMBIGUOUS}
         return {"kind": "not_found", "query": q, "shape": "id-prefix",
-                "detail": "nothing in the index starts with that hex prefix",
+                "detail": "nothing in the index or mempool starts with that hex prefix",
                 "tip": tip}
 
     # 5. Address-shaped but not a PCoin address on this chain.

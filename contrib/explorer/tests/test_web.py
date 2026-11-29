@@ -1071,5 +1071,118 @@ class SnapshotIsolationTests(unittest.TestCase):
         self.assertFalse(conn.in_transaction)
 
 
+class TestMempoolTxWeb(unittest.TestCase):
+    """Unconfirmed mempool transactions render on /tx/<txid> and resolve in
+    /search when the mounted API is present, instead of returning 404."""
+
+    MEM_TXID = "aa" * 32
+
+    def _fake_api_app(self, tx_payload, txids=None):
+        entries = {tid: {} for tid in (txids if txids is not None else [self.MEM_TXID])}
+        snap = {"mempool": {"known": True, "entries": entries}}
+
+        class _Node:
+            def snapshot(self_inner):
+                return snap
+
+        class _Svc:
+            node = _Node()
+
+            def _mempool_tx(self_inner, _snap, tid):
+                return tx_payload if tid == tx_payload["txid"] else None
+
+        class _App:
+            service = _Svc()
+
+        return _App()
+
+    def _sample_mem_tx(self, **overrides):
+        base = {
+            "txid": self.MEM_TXID,
+            "status": "unconfirmed",
+            "confirmations": 0,
+            "height": None,
+            "block_hash": None,
+            "time": 1795973418,
+            "vsize": 141,
+            "depends": [],
+            "unbroadcast": False,
+            "in_mempool": True,
+            "fee_sat": 141,
+            "fee_rate_sat_per_vb": "1.000",
+            "inputs": [{
+                "prev_txid": "11" * 32,
+                "prev_n": 0,
+                "address": "pc1qh379zavwjga87av3s7jpjmsczd9l00q3f30v44",
+                "value_sat": 591364551693,
+            }],
+            "outputs": [
+                {
+                    "n": 0,
+                    "address": "pc1qkeytsfykynp2ak43262lys5unjdem9uu53mtgd",
+                    "script_type": "witness_v0_keyhash",
+                    "value_sat": 571364551552,
+                },
+                {
+                    "n": 1,
+                    "address": "pc1qvhun98qkm0n0er8jk8cpw4su9jxglvw0nrpaum",
+                    "script_type": "witness_v0_keyhash",
+                    "value_sat": 20000000000,
+                },
+            ],
+        }
+        base.update(overrides)
+        return base
+
+    def test_mempool_tx_page_renders_with_200(self):
+        chain, conn, idx = build_chain()
+        api_app = self._fake_api_app(self._sample_mem_tx())
+        router = server.Router(router_for(conn).store, api_app=api_app)
+        status, ctype, body, hdrs = router.handle("/tx/" + self.MEM_TXID, "")
+        html_text = body.decode("utf-8")
+        self.assertEqual(status, 200)
+        self.assertIn("Unconfirmed transaction", html_text)
+        self.assertIn("waiting in the mempool", html_text)
+        self.assertIn("200", html_text)
+        self.assertIn("pc1qvhun98qkm0n0er8jk8cpw4su9jxglvw0nrpaum", html_text)
+        self.assertIn("1.000 sat/vB", html_text)
+        self.assertIn(("Cache-Control", "no-store"), hdrs)
+
+    def test_mempool_tx_search_full_and_prefix(self):
+        chain, conn, idx = build_chain()
+        api_app = self._fake_api_app(self._sample_mem_tx())
+        router = server.Router(router_for(conn).store, api_app=api_app)
+        st1, _, _, h1 = router.handle("/search", "q=" + self.MEM_TXID)
+        self.assertEqual(st1, 302)
+        self.assertIn(("Location", "/tx/" + self.MEM_TXID), h1)
+        st2, _, _, h2 = router.handle("/search", "q=" + self.MEM_TXID[:12])
+        self.assertEqual(st2, 302)
+        self.assertIn(("Location", "/tx/" + self.MEM_TXID), h2)
+
+    def test_unknown_tx_still_404_with_mempool_mounted(self):
+        chain, conn, idx = build_chain()
+        api_app = self._fake_api_app(self._sample_mem_tx())
+        router = server.Router(router_for(conn).store, api_app=api_app)
+        st, _, _, _ = router.handle("/tx/" + ("ff" * 32), "")
+        self.assertEqual(st, 404)
+
+    def test_mempool_snapshot_error_degrades_cleanly_to_404(self):
+        chain, conn, idx = build_chain()
+
+        class _BrokenNode:
+            def snapshot(self_inner):
+                raise RuntimeError("node offline")
+
+        class _Svc:
+            node = _BrokenNode()
+
+        class _App:
+            service = _Svc()
+
+        router = server.Router(router_for(conn).store, api_app=_App())
+        st, _, _, _ = router.handle("/tx/" + self.MEM_TXID, "")
+        self.assertEqual(st, 404)
+
+
 if __name__ == "__main__":
     unittest.main()

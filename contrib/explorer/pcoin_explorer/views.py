@@ -797,6 +797,143 @@ def tx_page(ctx, txid):
                              % (t["txid"], t["height"]))
 
 
+def mempool_tx_page(ctx, t):
+    """Render an unconfirmed transaction observed in the node's mempool.
+
+    Rendered from the mounted API's `service._mempool_tx` payload so a newly
+    broadcast transaction shows its real status, inputs, outputs, and fee
+    instead of a 404 while waiting for the next block. Unknown values remain
+    em dashes rather than zeros.
+    """
+    txid = t["txid"]
+    inputs = t.get("inputs") or []
+    outputs = t.get("outputs") or []
+    partial = bool(t.get("partial"))
+    depends = t.get("depends") or []
+
+    value_out = (sum(o["value_sat"] for o in outputs if o.get("value_sat") is not None)
+                 if outputs else None)
+    value_in = (None if partial else
+                (sum(i["value_sat"] for i in inputs if i.get("value_sat") is not None)
+                 if inputs else None))
+
+    in_addrs = {i["address"] for i in inputs if i.get("address")}
+    change_addrs = {o["address"] for o in outputs
+                    if o.get("address") and o["address"] in in_addrs}
+
+    fee_sat = t.get("fee_sat")
+    fee_rate = t.get("fee_rate_sat_per_vb")
+    first_seen = t.get("time")
+    vsize = t.get("vsize")
+
+    tl = [
+        tile("Value out", amount_html(value_out, group=True, unit=False),
+             accent=True,
+             foot=("across %s outputs — a transaction spends a whole coin, so this "
+                   "usually includes change returning to the sender"
+                   % num(len(outputs))) if len(outputs) > 1
+                  else ("across %s output" % num(len(outputs)) if outputs else "&nbsp;"),
+             small=True),
+        tile("Fee", amount_html(fee_sat, unit=False),
+             foot=("%s sat/vB" % esc(fee_rate)) if fee_rate is not None else "&nbsp;",
+             small=True),
+        tile("Confirmations", "0",
+             foot='<span class="badge badge-warn">unconfirmed</span>'),
+        tile("Included in", '<span class="value sm">Mempool</span>',
+             foot=("first seen %s" % esc(iso(first_seen))) if first_seen is not None
+                  else "waiting for next block",
+             small=True),
+        tile("Virtual size",
+             ("%s vB" % num(vsize)) if vsize is not None else '<span class="dim">%s</span>' % DASH,
+             foot="not yet mined"),
+    ]
+
+    banner_parts = [
+        "<b>Unconfirmed transaction &mdash; waiting in the mempool.</b> "
+        "This transaction has been broadcast and accepted by this node, and has "
+        "0 confirmations until a miner includes it in a block. Refresh after the "
+        "next block is mined."
+    ]
+    if t.get("unbroadcast"):
+        banner_parts.append("This node has not yet seen another peer request it.")
+    if partial:
+        banner_parts.append(
+            esc(t.get("partial_detail")
+                or "Some inputs could not be attributed to an address, so the "
+                   "input total is omitted."))
+    if depends:
+        banner_parts.append(
+            "Spends unconfirmed parent(s): %s."
+            % ", ".join(tx_link(dep) for dep in depends))
+    banners = [banner("warn", " ".join(banner_parts))]
+
+    irows = []
+    if inputs:
+        for idx, i in enumerate(inputs):
+            irows.append(
+                '<div class="row"><div class="idx">%s</div><div class="body">'
+                '<div class="addr">%s</div>'
+                '<div class="meta">from %s:%s</div></div>'
+                '<div class="val">%s</div></div>'
+                % (num(idx), address_link(i.get("address"), short=True),
+                   tx_link(i.get("prev_txid")), num(i.get("prev_n")),
+                   amount_html(i.get("value_sat"), unit=False)))
+    else:
+        irows.append(
+            '<div class="row"><div class="idx"></div><div class="body">'
+            '<div class="meta">%s</div></div><div class="val">%s</div></div>'
+            % (esc(t.get("partial_detail")
+                   or "Inputs could not be attributed yet."),
+               '<span class="dim">%s</span>' % DASH))
+
+    orows = []
+    for o in outputs:
+        meta = []
+        if o.get("script_type"):
+            meta.append(esc(o["script_type"]))
+        if o.get("address") and o["address"] in change_addrs:
+            meta.append('<span class="badge">change back to the sender</span>')
+        meta.append('<span class="badge badge-warn">unconfirmed</span>')
+        orows.append(
+            '<div class="row"><div class="idx">%s</div><div class="body">'
+            '<div class="addr">%s</div><div class="meta">%s</div></div>'
+            '<div class="val">%s</div></div>'
+            % (num(o.get("n")), address_link(o.get("address"), short=True,
+                                             kind=o.get("script_type")),
+               " &middot; ".join(meta),
+               amount_html(o.get("value_sat"), unit=False)))
+
+    in_title = ("Inputs (%s+)" % num(len(inputs))) if partial else ("Inputs (%s)" % num(len(inputs)))
+    io = ('<div class="io">%s%s</div>'
+          % (_io_side(in_title, irows, value_in),
+             _io_side("Outputs (%s)" % num(len(outputs)), orows, value_out)))
+
+    rows = [
+        ("Transaction id", '<code>%s</code>' % esc(txid)),
+        ("Status", '<span class="badge badge-warn">unconfirmed (in mempool)</span>'),
+        ("First seen", ("%s %s" % (esc(iso(first_seen)), note(ago(first_seen, ctx.now))))
+         if first_seen is not None else '<span class="dim">%s</span>' % DASH),
+        ("Confirmations", "0 %s" % note("waiting for the next block")),
+        ("Value in", amount_html(value_in)),
+        ("Value out", amount_html(value_out)),
+        ("Fee", "%s %s" % (amount_html(fee_sat),
+                           note("%s sat/vB; PCoin has no fee market and an "
+                                "effective floor of 1.000 sat/vB"
+                                % esc(fee_rate)) if fee_rate is not None else "")),
+        ("Virtual size", ("%s vB" % num(vsize)) if vsize is not None else None),
+        ("Unconfirmed parents",
+         ", ".join(tx_link(dep) for dep in depends) if depends else None),
+    ]
+
+    body = ("".join(banners) + tiles(tl) + "<h2>Inputs and outputs</h2>" + io
+            + "<h2>Details</h2>" + kv(rows))
+    return shell(ctx, title="Transaction %s (unconfirmed) - PCoin explorer" % shorten(txid),
+                 body=body, h1="Transaction", kind="transaction",
+                 subhead=esc(txid), active="/txs",
+                 description="Unconfirmed PCoin transaction %s waiting in the mempool."
+                             % txid)
+
+
 # -- addresses --------------------------------------------------------------
 
 def _unconfirmed_tile():
