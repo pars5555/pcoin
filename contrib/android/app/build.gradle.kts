@@ -103,8 +103,10 @@ android {
             // 0.4.7: multi-UTXO 1 PCN test-payment probe for pool miners (plus
             // shared 0.2.21 stability/Android 16 hardening). Pool payouts under
             // 1 PCN each previously deadlocked auto-forwarding at PROBING_PENDING.
-            versionCode = 11
-            versionName = "0.4.7"
+            // 0.5.0 (vc 12): SegWit v2 post-quantum (pc1z..., ECDSA + NIST FIPS 205
+            // SLH-DSA-SHA2-128s) + bundled block-24000 node (libbitcoind.so).
+            versionCode = 12
+            versionName = "0.5.0"
 
             buildConfigField("boolean", "MINING", "true")
             // The miner keeps 9443. This half of the change is a provable no-op
@@ -136,8 +138,8 @@ android {
             // as a downgrade. The three phones report 0.2.0; nothing in that era
             // went past versionCode 2, so 10 clears it with room and stays well
             // clear of the miner flavour's own numbering.
-            versionCode = 18
-            versionName = "0.4.7-legacy"
+            versionCode = 19
+            versionName = "0.5.0-legacy"
 
             buildConfigField("boolean", "MINING", "true")
             buildConfigField("int", "RPC_PORT", "9443")
@@ -288,8 +290,11 @@ android {
             //     off-main-thread onTaskRemoved chainstate flush, RPC -28 warmup
             //     detection, BiometricPrompt/KeyLost send lockout fix, SetupActivity
             //     phrase copy guard, and History/AddressBook/SignRequest fixes.
-            versionCode = 24
-            versionName = "0.2.21"
+            // 0.3.0 (vc 25): SegWit v2 post-quantum (pc1z..., ECDSA + NIST FIPS 205
+            // SLH-DSA-SHA2-128s), automatic block-24000 activation gate, 1-click
+            // migration, and bundled block-24000 full node (libbitcoind.so, 16KB aligned).
+            versionCode = 25
+            versionName = "0.3.0"
 
             buildConfigField("boolean", "MINING", "false")
             // The ONLY genuine collision between the two apps. bitcoind is

@@ -20,8 +20,8 @@ param(
     # the zip is fetched from, so the URL and the hash move as one. The install
     # aborts on a mismatch, so a forgotten bump breaks every new install
     # loudly rather than installing something unverified.
-    [string]$Version = '1.4.37',
-    [string]$Sha256 = '35a3ef995875ab35d9f9e275b9cdf551e9254975a7881db7fc942f6596bb10fa',
+    [string]$Version = '1.5.0',
+    [string]$Sha256 = 'f31ab557c20ead4070e175718aa4d97275994d76d96b0bb759fbdc2ad2d969e1',
     # Install from a local zip instead of downloading (offline / testing a
     # build before it is published). Its SHA-256 is still checked against
     # $Sha256 when one is given.

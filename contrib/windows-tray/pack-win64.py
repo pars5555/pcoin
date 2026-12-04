@@ -57,8 +57,11 @@ mining -- no unzipping and nothing to place by hand.
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--version", required=True)
-    ap.add_argument("--node-zip", required=True,
-                    help="a previous pcoin-win64-miner.zip to take bitcoind/bitcoin-cli from")
+    src_grp = ap.add_mutually_exclusive_group(required=True)
+    src_grp.add_argument("--node-zip",
+                         help="a previous pcoin-win64-miner.zip to take bitcoind/bitcoin-cli from")
+    src_grp.add_argument("--node-dir",
+                         help="directory containing freshly built bitcoind.exe and bitcoin-cli.exe")
     ap.add_argument("--tray", default=os.path.join(HERE, "PCoinTray.exe"))
     ap.add_argument("--uninstaller", default=os.path.join(HERE, "uninstall.ps1"))
     ap.add_argument("--out", default=None)
@@ -119,19 +122,27 @@ def main():
 
     tmp = tempfile.mkdtemp(prefix="pcoinpack")
     try:
-        with zipfile.ZipFile(a.node_zip) as z:
-            names = z.namelist()
-            def grab(base):
-                hits = [n for n in names if n.rsplit("/", 1)[-1].lower() == base.lower()]
-                if len(hits) != 1:
-                    sys.exit("expected exactly one %s in %s, found %d" % (base, a.node_zip, len(hits)))
-                dest = os.path.join(tmp, base)
-                with z.open(hits[0]) as src, open(dest, "wb") as fh:
-                    shutil.copyfileobj(src, fh)
-                return dest
-            bitcoind = grab("bitcoind.exe")
-            bitcoincli = grab("bitcoin-cli.exe")
-            copying = grab("COPYING")
+        if a.node_dir:
+            bitcoind = os.path.join(a.node_dir, "bitcoind.exe")
+            bitcoincli = os.path.join(a.node_dir, "bitcoin-cli.exe")
+            copying = os.path.normpath(os.path.join(HERE, "..", "..", "COPYING"))
+            for p in (bitcoind, bitcoincli, copying):
+                if not os.path.isfile(p):
+                    sys.exit("missing %s" % p)
+        else:
+            with zipfile.ZipFile(a.node_zip) as z:
+                names = z.namelist()
+                def grab(base):
+                    hits = [n for n in names if n.rsplit("/", 1)[-1].lower() == base.lower()]
+                    if len(hits) != 1:
+                        sys.exit("expected exactly one %s in %s, found %d" % (base, a.node_zip, len(hits)))
+                    dest = os.path.join(tmp, base)
+                    with z.open(hits[0]) as src, open(dest, "wb") as fh:
+                        shutil.copyfileobj(src, fh)
+                    return dest
+                bitcoind = grab("bitcoind.exe")
+                bitcoincli = grab("bitcoin-cli.exe")
+                copying = grab("COPYING")
 
         with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
             z.write(a.tray,   "%s/PCoinTray.exe" % top)
