@@ -12,12 +12,16 @@
 #include <policy/policy.h>
 #include <primitives/transaction.h>
 #include <rpc/util.h>
+#include <script/descriptor.h>
 #include <script/interpreter.h>
 #include <script/sigcache.h>
+#include <script/sign.h>
 #include <script/solver.h>
 #include <test/util/setup_common.h>
 #include <uint256.h>
 #include <util/chaintype.h>
+#include <util/strencodings.h>
+#include <util/translation.h>
 
 #include <boost/test/unit_test.hpp>
 
@@ -460,6 +464,115 @@ BOOST_AUTO_TEST_CASE(pq_v2_policy_and_sigcache)
         Span{valid_wit.stack[2]}.first(slh_dsa::SIG_SIZE),
         valid_wit.stack[3]);
     BOOST_CHECK(sigcache.Get(slh_entry, /*erase=*/false));
+}
+
+BOOST_AUTO_TEST_CASE(pq_v2_descriptor_and_signing)
+{
+    // 1. HKDF-SHA256 seed derivation determinism & domain separation
+    std::array<uint8_t, 32> ikm_a{};
+    ikm_a.fill(0x3a);
+    std::array<uint8_t, 32> ikm_b{};
+    ikm_b.fill(0x3b);
+    const std::string info1 = "PCoin/SLH-DSA-128s/v2/seed";
+    const std::string info2 = "PCoin/SLH-DSA-128s/v2/other";
+
+    slh_dsa::Seed seed1{}, seed1_repeat{}, seed2{}, seed3{};
+    slh_dsa::DeriveSeedFromKey(ikm_a, MakeUCharSpan(info1), seed1);
+    slh_dsa::DeriveSeedFromKey(ikm_a, MakeUCharSpan(info1), seed1_repeat);
+    slh_dsa::DeriveSeedFromKey(ikm_b, MakeUCharSpan(info1), seed2);
+    slh_dsa::DeriveSeedFromKey(ikm_a, MakeUCharSpan(info2), seed3);
+    BOOST_CHECK(seed1 == seed1_repeat);
+    BOOST_CHECK(seed1 != seed2);
+    BOOST_CHECK(seed1 != seed3);
+
+    // 2. Parse 2-key HD pqv2(...) descriptor with independent hardened branches (860h and 861h)
+    SelectParams(ChainType::REGTEST);
+    CExtKey master;
+    master.SetSeed(MakeByteSpan(ikm_a));
+    const std::string xprv = EncodeExtKey(master);
+    const std::string desc_str = "pqv2(" + xprv + "/860h/1h/0h/0/*," + xprv + "/861h/1h/0h/0h/*h)";
+
+    FlatSigningProvider parse_keys;
+    std::string error;
+    auto descs = Parse(desc_str, parse_keys, error, /*require_checksum=*/false);
+    BOOST_REQUIRE_MESSAGE(!descs.empty(), error);
+    const Descriptor& desc = *descs.at(0);
+
+    BOOST_CHECK(desc.IsRange());
+    BOOST_CHECK(desc.IsSolvable());
+    BOOST_CHECK(desc.IsSingleType());
+    BOOST_CHECK(desc.GetOutputType() == OutputType::PQ_V2);
+    BOOST_CHECK_EQUAL(desc.ScriptSize().value(), 34);
+    BOOST_CHECK_EQUAL(desc.MaxSatisfactionElems().value(), 4);
+    BOOST_CHECK_EQUAL(desc.MaxSatisfactionWeight(/*use_max_sig=*/false).value(), 8000);
+    BOOST_CHECK_EQUAL(desc.MaxSatisfactionWeight(/*use_max_sig=*/true).value(), 8001);
+
+    // 3. Expand index 0 with private keys, populate DescriptorCache, then verify ExpandFromCache
+    //    works with ZERO private keys (locked-wallet / reload path)
+    DescriptorCache cache;
+    std::vector<CScript> spks;
+    FlatSigningProvider pub_out;
+    BOOST_REQUIRE(desc.Expand(0, parse_keys, spks, pub_out, &cache));
+    BOOST_REQUIRE_EQUAL(spks.size(), 1U);
+
+    std::vector<CScript> cached_spks;
+    FlatSigningProvider cached_pub_out;
+    BOOST_REQUIRE(desc.ExpandFromCache(0, cache, cached_spks, cached_pub_out));
+    BOOST_CHECK(cached_spks == spks);
+    BOOST_CHECK_EQUAL(cached_pub_out.pq_pubkeys.size(), 1U);
+    BOOST_CHECK(cached_pub_out.pq_keys.empty());
+
+    // 4. InferDescriptor yields static watch-only pqv2(ecdsa_pk,<64-hex-pq-pk>) descriptor that round-trips
+    auto inferred = InferDescriptor(spks[0], cached_pub_out);
+    BOOST_REQUIRE(inferred != nullptr);
+    BOOST_CHECK(inferred->GetOutputType() == OutputType::PQ_V2);
+    const std::string watch_str = inferred->ToString();
+    BOOST_CHECK(watch_str.starts_with("pqv2("));
+
+    FlatSigningProvider watch_parse_keys;
+    auto watch_descs = Parse(watch_str, watch_parse_keys, error, /*require_checksum=*/true);
+    BOOST_REQUIRE_MESSAGE(!watch_descs.empty(), error);
+    std::vector<CScript> watch_spks;
+    FlatSigningProvider watch_out;
+    BOOST_REQUIRE(watch_descs.at(0)->Expand(0, DUMMY_SIGNING_PROVIDER, watch_spks, watch_out));
+    BOOST_CHECK(watch_spks == spks);
+
+    // 5. ExpandPrivate + ProduceSignature (dummy & real) + SignTransaction
+    FlatSigningProvider priv_out = cached_pub_out;
+    desc.ExpandPrivate(0, parse_keys, priv_out);
+    BOOST_CHECK_EQUAL(priv_out.pq_keys.size(), 1U);
+
+    // Dummy maximum signing succeeds (for fee estimation)
+    SignatureData dummy_sig;
+    BOOST_CHECK(ProduceSignature(cached_pub_out, DUMMY_MAXIMUM_SIGNATURE_CREATOR, spks[0], dummy_sig));
+    BOOST_CHECK(dummy_sig.complete);
+    BOOST_CHECK_EQUAL(dummy_sig.scriptWitness.stack.size(), 4U);
+    BOOST_CHECK_EQUAL(dummy_sig.scriptWitness.stack[2].size(), slh_dsa::SIG_SIZE + 1);
+
+    // Real SignTransaction signs and passes full consensus verification
+    CMutableTransaction mtx;
+    mtx.version = 2;
+    mtx.vin.resize(1);
+    mtx.vin[0].prevout = COutPoint{Txid::FromUint256(uint256::ONE), 0};
+    mtx.vout.emplace_back(90000, spks[0]);
+
+    std::map<COutPoint, Coin> coins;
+    coins.emplace(mtx.vin[0].prevout, Coin{CTxOut{100000, spks[0]}, 1, false});
+    std::map<int, bilingual_str> input_errors;
+    BOOST_CHECK(SignTransaction(mtx, &priv_out, coins, SIGHASH_ALL, input_errors));
+    BOOST_CHECK(input_errors.empty());
+    BOOST_CHECK_EQUAL(mtx.vin[0].scriptWitness.stack.size(), 4U);
+
+    // Double-check produced witness directly against consensus VerifyScript
+    PrecomputedTransactionData vdata;
+    vdata.Init(mtx, std::vector<CTxOut>{CTxOut{100000, spks[0]}}, /*force=*/false);
+    ScriptError serror = SCRIPT_ERR_UNKNOWN_ERROR;
+    MutableTransactionSignatureChecker checker(&mtx, 0, 100000, vdata, MissingDataBehavior::FAIL);
+    BOOST_CHECK(VerifyScript(mtx.vin[0].scriptSig, spks[0], &mtx.vin[0].scriptWitness,
+                             STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_WITNESS_V2_PQ, checker, &serror));
+    BOOST_CHECK_EQUAL(serror, SCRIPT_ERR_OK);
+
+    SelectParams(ChainType::MAIN);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

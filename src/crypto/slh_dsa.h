@@ -38,6 +38,14 @@ using Seed = std::array<uint8_t, SEED_SIZE>;
 void KeyGenFromSeed(const Seed& seed, PublicKey& pk_out, SecretKey& sk_out);
 
 /**
+ * Deterministic RFC 5869 HKDF-SHA256 derivation of a 48-byte SLH-DSA-SHA2-128s seed
+ * from input keying material (ikm, e.g. a dedicated hardened BIP-32 private key whose
+ * secp256k1 pubkey is never exposed) and domain-separation info string.
+ * Salt is fixed to "PCoin/SLH-DSA-128s/v2/salt".
+ */
+void DeriveSeedFromKey(Span<const uint8_t> ikm, Span<const uint8_t> info, Seed& seed_out);
+
+/**
  * FIPS 205 Algorithm 19 (slh_sign_internal).
  * If opt_rand is empty, signs deterministically using PK.seed as addrnd.
  * If opt_rand is provided, it must be exactly N (16) bytes.

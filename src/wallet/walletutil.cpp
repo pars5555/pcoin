@@ -73,6 +73,19 @@ WalletDescriptor GenerateWalletDescriptor(const CExtPubKey& master_key, const Ou
         desc_prefix = "tr(" + xpub + "/86h";
         break;
     }
+    case OutputType::PQ_V2: {
+        const std::string coin_path = Params().IsTestChain() ? "/1h" : "/0h";
+        const std::string ecdsa_branch = internal ? "/1" : "/0";
+        const std::string pq_branch = internal ? "/1h" : "/0h";
+        const std::string desc_str =
+            "pqv2(" + xpub + "/860h" + coin_path + "/0h" + ecdsa_branch + "/*," +
+            xpub + "/861h" + coin_path + "/0h" + pq_branch + "/*h)";
+        FlatSigningProvider keys;
+        std::string error;
+        std::vector<std::unique_ptr<Descriptor>> desc = Parse(desc_str, keys, error, false);
+        WalletDescriptor w_desc(std::move(desc.at(0)), creation_time, 0, 0, 0);
+        return w_desc;
+    }
     case OutputType::UNKNOWN: {
         // We should never have a DescriptorScriptPubKeyMan for an UNKNOWN OutputType,
         // so if we get to this point something is wrong

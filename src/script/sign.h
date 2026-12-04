@@ -33,6 +33,7 @@ public:
     /** Create a singular (non-script) signature. */
     virtual bool CreateSig(const SigningProvider& provider, std::vector<unsigned char>& vchSig, const CKeyID& keyid, const CScript& scriptCode, SigVersion sigversion) const =0;
     virtual bool CreateSchnorrSig(const SigningProvider& provider, std::vector<unsigned char>& sig, const XOnlyPubKey& pubkey, const uint256* leaf_hash, const uint256* merkle_root, SigVersion sigversion) const =0;
+    virtual bool CreateWitnessV2PQSig(const SigningProvider& provider, std::vector<unsigned char>& ecdsa_sig, std::vector<unsigned char>& pq_sig, const WitnessV2PQ& output) const =0;
 };
 
 /** A signature creator for transactions. */
@@ -51,6 +52,7 @@ public:
     const BaseSignatureChecker& Checker() const override { return checker; }
     bool CreateSig(const SigningProvider& provider, std::vector<unsigned char>& vchSig, const CKeyID& keyid, const CScript& scriptCode, SigVersion sigversion) const override;
     bool CreateSchnorrSig(const SigningProvider& provider, std::vector<unsigned char>& sig, const XOnlyPubKey& pubkey, const uint256* leaf_hash, const uint256* merkle_root, SigVersion sigversion) const override;
+    bool CreateWitnessV2PQSig(const SigningProvider& provider, std::vector<unsigned char>& ecdsa_sig, std::vector<unsigned char>& pq_sig, const WitnessV2PQ& output) const override;
 };
 
 /** A signature checker that accepts all signatures */

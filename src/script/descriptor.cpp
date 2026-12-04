@@ -4,6 +4,7 @@
 
 #include <script/descriptor.h>
 
+#include <crypto/slh_dsa.h>
 #include <hash.h>
 #include <key_io.h>
 #include <pubkey.h>
@@ -12,6 +13,7 @@
 #include <script/script.h>
 #include <script/signingprovider.h>
 #include <script/solver.h>
+#include <support/cleanse.h>
 #include <uint256.h>
 
 #include <common/args.h>
@@ -167,6 +169,8 @@ protected:
 
 public:
     explicit PubkeyProvider(uint32_t exp_index) : m_expr_index(exp_index) {}
+
+    uint32_t GetExprIndex() const { return m_expr_index; }
 
     virtual ~PubkeyProvider() = default;
 
@@ -698,7 +702,7 @@ public:
     }
 
     // NOLINTNEXTLINE(misc-no-recursion)
-    bool ExpandHelper(int pos, const SigningProvider& arg, const DescriptorCache* read_cache, std::vector<CScript>& output_scripts, FlatSigningProvider& out, DescriptorCache* write_cache) const
+    virtual bool ExpandHelper(int pos, const SigningProvider& arg, const DescriptorCache* read_cache, std::vector<CScript>& output_scripts, FlatSigningProvider& out, DescriptorCache* write_cache) const
     {
         std::vector<std::pair<CPubKey, KeyOriginInfo>> entries;
         entries.reserve(m_pubkey_args.size());
@@ -740,7 +744,7 @@ public:
     }
 
     // NOLINTNEXTLINE(misc-no-recursion)
-    void ExpandPrivate(int pos, const SigningProvider& provider, FlatSigningProvider& out) const final
+    void ExpandPrivate(int pos, const SigningProvider& provider, FlatSigningProvider& out) const override
     {
         for (const auto& p : m_pubkey_args) {
             CKey key;
@@ -942,6 +946,178 @@ public:
     std::unique_ptr<DescriptorImpl> Clone() const override
     {
         return std::make_unique<WPKHDescriptor>(m_pubkey_args.at(0)->Clone());
+    }
+};
+
+/** A parsed pqv2(ECDSA_KEY, PQ_SEED_KEY) or pqv2(ECDSA_KEY, <64-hex-slh-dsa-pk>) descriptor.
+ *
+ * Produces SegWit v2 hybrid post-quantum outputs:
+ *   OP_2 <TaggedHash("PCoin/PQ/v2/pk", ecdsa_pk(33B) || pq_pk(32B))>
+ *
+ * In the 2-key derivable form, the second key expression derives an independent hardened
+ * BIP-32 private key whose raw 32-byte secret is fed into RFC 5869 HKDF-SHA256
+ * (slh_dsa::DeriveSeedFromKey) to generate the 48-byte SLH-DSA-SHA2-128s seed. Its
+ * derived 32-byte SLH-DSA public key is cached in DescriptorCache so locked/watch-only
+ * expansion works in O(1) without touching private keys.
+ */
+class PQV2Descriptor final : public DescriptorImpl
+{
+private:
+    static constexpr std::string_view PQ_SEED_INFO{"PCoin/SLH-DSA-128s/v2/seed"};
+
+    std::optional<slh_dsa::PublicKey> m_fixed_pq_pk;
+
+    static void DerivePQKeyPair(const CKey& pq_seed_key, slh_dsa::PublicKey& pq_pk_out, slh_dsa::SecretKey& pq_sk_out)
+    {
+        slh_dsa::Seed pq_seed{};
+        slh_dsa::DeriveSeedFromKey(
+            MakeUCharSpan(pq_seed_key),
+            Span<const uint8_t>{reinterpret_cast<const uint8_t*>(PQ_SEED_INFO.data()), PQ_SEED_INFO.size()},
+            pq_seed);
+        slh_dsa::KeyGenFromSeed(pq_seed, pq_pk_out, pq_sk_out);
+        memory_cleanse(pq_seed.data(), pq_seed.size());
+    }
+
+protected:
+    std::vector<CScript> MakeScripts(const std::vector<CPubKey>&, Span<const CScript>, FlatSigningProvider&) const override
+    {
+        assert(false); // Handled directly in ExpandHelper()
+        return {};
+    }
+
+    bool ToStringHelper(const SigningProvider* arg, std::string& out, const StringType type, const DescriptorCache* cache = nullptr) const override
+    {
+        if (!m_fixed_pq_pk) {
+            return DescriptorImpl::ToStringHelper(arg, out, type, cache);
+        }
+        std::string key_str;
+        switch (type) {
+        case StringType::NORMALIZED:
+            if (!m_pubkey_args.at(0)->ToNormalizedString(*arg, key_str, cache)) return false;
+            break;
+        case StringType::PRIVATE:
+            if (!m_pubkey_args.at(0)->ToPrivateString(*arg, key_str)) return false;
+            break;
+        case StringType::PUBLIC:
+            key_str = m_pubkey_args.at(0)->ToString();
+            break;
+        case StringType::COMPAT:
+            key_str = m_pubkey_args.at(0)->ToString(PubkeyProvider::StringType::COMPAT);
+            break;
+        }
+        out = "pqv2(" + key_str + "," + HexStr(*m_fixed_pq_pk) + ")";
+        return true;
+    }
+
+public:
+    PQV2Descriptor(std::unique_ptr<PubkeyProvider> ecdsa_prov, std::unique_ptr<PubkeyProvider> pq_seed_prov)
+        : DescriptorImpl(Vector(std::move(ecdsa_prov), std::move(pq_seed_prov)), "pqv2") {}
+
+    PQV2Descriptor(std::unique_ptr<PubkeyProvider> ecdsa_prov, const slh_dsa::PublicKey& fixed_pq_pk)
+        : DescriptorImpl(Vector(std::move(ecdsa_prov)), "pqv2"), m_fixed_pq_pk(fixed_pq_pk) {}
+
+    bool ExpandHelper(int pos, const SigningProvider& arg, const DescriptorCache* read_cache, std::vector<CScript>& output_scripts, FlatSigningProvider& out, DescriptorCache* write_cache) const override
+    {
+        CPubKey ecdsa_pk;
+        KeyOriginInfo ecdsa_origin;
+        if (!m_pubkey_args.at(0)->GetPubKey(pos, arg, ecdsa_pk, ecdsa_origin, read_cache, write_cache)) {
+            return false;
+        }
+        if (!ecdsa_pk.IsValid() || !ecdsa_pk.IsCompressed()) {
+            return false;
+        }
+
+        slh_dsa::PublicKey pq_pk{};
+        if (m_fixed_pq_pk) {
+            pq_pk = *m_fixed_pq_pk;
+        } else {
+            const auto& pq_prov = m_pubkey_args.at(1);
+            const uint32_t pq_idx = pq_prov->GetExprIndex();
+            const uint32_t der_pos = pq_prov->IsRange() ? static_cast<uint32_t>(pos) : 0U;
+            if (read_cache != nullptr) {
+                if (!read_cache->GetCachedDerivedPQPubKey(pq_idx, der_pos, pq_pk)) {
+                    return false;
+                }
+            } else {
+                CKey pq_seed_key;
+                if (!pq_prov->GetPrivKey(pos, arg, pq_seed_key)) {
+                    return false;
+                }
+                slh_dsa::SecretKey pq_sk{};
+                DerivePQKeyPair(pq_seed_key, pq_pk, pq_sk);
+                memory_cleanse(pq_sk.data(), pq_sk.size());
+                if (write_cache != nullptr) {
+                    write_cache->CacheDerivedPQPubKey(pq_idx, der_pos, pq_pk);
+                    // Also populate BIP-32 parent / last-hardened cache for ToNormalizedString while locked.
+                    CPubKey dummy_cpub;
+                    KeyOriginInfo dummy_origin;
+                    (void)pq_prov->GetPubKey(pos, arg, dummy_cpub, dummy_origin, nullptr, write_cache);
+                }
+            }
+        }
+
+        const uint256 program = ComputePQV2Program(Span{ecdsa_pk.data(), ecdsa_pk.size()}, pq_pk);
+        const WitnessV2PQ wit_dest{program};
+        out.pubkeys.emplace(ecdsa_pk.GetID(), ecdsa_pk);
+        out.origins.emplace(ecdsa_pk.GetID(), std::make_pair(ecdsa_pk, std::move(ecdsa_origin)));
+        out.pq_pubkeys.emplace(wit_dest, PQV2PubKeyData{ecdsa_pk, pq_pk});
+        output_scripts = Vector(GetScriptForDestination(wit_dest));
+        return true;
+    }
+
+    void ExpandPrivate(int pos, const SigningProvider& provider, FlatSigningProvider& out) const override
+    {
+        CKey ecdsa_key;
+        CPubKey ecdsa_pk;
+        if (m_pubkey_args.at(0)->GetPrivKey(pos, provider, ecdsa_key)) {
+            ecdsa_pk = ecdsa_key.GetPubKey();
+            out.keys.emplace(ecdsa_pk.GetID(), ecdsa_key);
+        } else {
+            KeyOriginInfo dummy_origin;
+            (void)m_pubkey_args.at(0)->GetPubKey(pos, provider, ecdsa_pk, dummy_origin);
+        }
+
+        if (!m_fixed_pq_pk && m_pubkey_args.size() == 2) {
+            CKey pq_seed_key;
+            if (m_pubkey_args.at(1)->GetPrivKey(pos, provider, pq_seed_key)) {
+                slh_dsa::PublicKey pq_pk{};
+                slh_dsa::SecretKey pq_sk{};
+                DerivePQKeyPair(pq_seed_key, pq_pk, pq_sk);
+                if (ecdsa_pk.IsValid() && ecdsa_pk.IsCompressed()) {
+                    const uint256 program = ComputePQV2Program(Span{ecdsa_pk.data(), ecdsa_pk.size()}, pq_pk);
+                    const WitnessV2PQ wit_dest{program};
+                    out.pq_pubkeys.emplace(wit_dest, PQV2PubKeyData{ecdsa_pk, pq_pk});
+                    out.pq_keys.emplace(wit_dest, pq_sk);
+                }
+                memory_cleanse(pq_sk.data(), pq_sk.size());
+            }
+        }
+    }
+
+    std::optional<OutputType> GetOutputType() const override { return OutputType::PQ_V2; }
+    bool IsSingleType() const final { return true; }
+    std::optional<int64_t> ScriptSize() const override { return 1 + 1 + WITNESS_V2_PQ_SIZE; }
+
+    std::optional<int64_t> MaxSatSize(bool use_max_sig) const override
+    {
+        const int64_t ecdsa_sig_size = use_max_sig ? 73 : 72;
+        // ecdsa_sig (1 + 72/73) + ecdsa_pk (1 + 33) + pq_sig (3 + 7857) + pq_pk (1 + 32)
+        return (1 + ecdsa_sig_size) + (1 + CPubKey::COMPRESSED_SIZE) + (3 + static_cast<int64_t>(slh_dsa::SIG_SIZE + 1)) + (1 + static_cast<int64_t>(slh_dsa::PK_SIZE));
+    }
+
+    std::optional<int64_t> MaxSatisfactionWeight(bool use_max_sig) const override
+    {
+        return MaxSatSize(use_max_sig);
+    }
+
+    std::optional<int64_t> MaxSatisfactionElems() const override { return 4; }
+
+    std::unique_ptr<DescriptorImpl> Clone() const override
+    {
+        if (m_fixed_pq_pk) {
+            return std::make_unique<PQV2Descriptor>(m_pubkey_args.at(0)->Clone(), *m_fixed_pq_pk);
+        }
+        return std::make_unique<PQV2Descriptor>(m_pubkey_args.at(0)->Clone(), m_pubkey_args.at(1)->Clone());
     }
 };
 
@@ -1904,6 +2080,60 @@ std::vector<std::unique_ptr<DescriptorImpl>> ParseScript(uint32_t& key_exp_index
         error = "Can only have wpkh() at top level or inside sh()";
         return {};
     }
+    if (ctx == ParseScriptContext::TOP && Func("pqv2", expr)) {
+        auto args = Split(expr, ',');
+        if (args.size() != 2) {
+            error = "pqv2(): expected exactly two arguments (ecdsa_key, pq_seed_key_or_pk)";
+            return {};
+        }
+        Span<const char> arg0 = args[0];
+        Span<const char> arg1 = args[1];
+        auto ecdsa_keys = ParsePubkey(key_exp_index, arg0, ParseScriptContext::P2WPKH, out, error);
+        if (ecdsa_keys.empty()) {
+            error = strprintf("pqv2(): %s", error);
+            return {};
+        }
+        key_exp_index++;
+
+        // Second argument may be a fixed 64-hex (32-byte) SLH-DSA-SHA2-128s public key
+        // or a second key expression used to derive SLH-DSA seeds via HKDF-SHA256.
+        const std::string arg1_str(arg1.begin(), arg1.end());
+        if (arg1_str.size() == slh_dsa::PK_SIZE * 2 && IsHex(arg1_str)) {
+            auto pk_bytes = ParseHex(arg1_str);
+            slh_dsa::PublicKey fixed_pq_pk{};
+            std::copy(pk_bytes.begin(), pk_bytes.end(), fixed_pq_pk.begin());
+            for (auto& ecdsa_key : ecdsa_keys) {
+                ret.emplace_back(std::make_unique<PQV2Descriptor>(std::move(ecdsa_key), fixed_pq_pk));
+            }
+            return ret;
+        }
+
+        auto pq_keys = ParsePubkey(key_exp_index, arg1, ParseScriptContext::P2WPKH, out, error);
+        if (pq_keys.empty()) {
+            error = strprintf("pqv2(): %s", error);
+            return {};
+        }
+        key_exp_index++;
+
+        const size_t max_len = std::max(ecdsa_keys.size(), pq_keys.size());
+        if (ecdsa_keys.size() > 1 && pq_keys.size() > 1 && ecdsa_keys.size() != pq_keys.size()) {
+            error = "pqv2(): Multipath keys have mismatched lengths";
+            return {};
+        }
+        while (ecdsa_keys.size() < max_len) {
+            ecdsa_keys.emplace_back(ecdsa_keys.at(0)->Clone());
+        }
+        while (pq_keys.size() < max_len) {
+            pq_keys.emplace_back(pq_keys.at(0)->Clone());
+        }
+        for (size_t i = 0; i < max_len; ++i) {
+            ret.emplace_back(std::make_unique<PQV2Descriptor>(std::move(ecdsa_keys.at(i)), std::move(pq_keys.at(i))));
+        }
+        return ret;
+    } else if (Func("pqv2", expr)) {
+        error = "Can only have pqv2() at top level";
+        return {};
+    }
     if (ctx == ParseScriptContext::TOP && Func("sh", expr)) {
         auto descs = ParseScript(key_exp_index, expr, ParseScriptContext::P2SH, out, error);
         if (descs.empty() || expr.size()) return {};
@@ -2247,6 +2477,15 @@ std::unique_ptr<DescriptorImpl> InferScript(const CScript& script, ParseScriptCo
             if (sub) return std::make_unique<WSHDescriptor>(std::move(sub));
         }
     }
+    if (txntype == TxoutType::WITNESS_V2_PQ && ctx == ParseScriptContext::TOP) {
+        WitnessV2PQ output{uint256{data[0]}};
+        PQV2PubKeyData pq_data;
+        if (provider.GetPQV2PubKeyData(output, pq_data)) {
+            if (auto ecdsa_provider = InferPubkey(pq_data.ecdsa_pk, ParseScriptContext::P2WPKH, provider)) {
+                return std::make_unique<PQV2Descriptor>(std::move(ecdsa_provider), pq_data.pq_pk);
+            }
+        }
+    }
     if (txntype == TxoutType::WITNESS_V1_TAPROOT && ctx == ParseScriptContext::TOP) {
         // Extract x-only pubkey from output.
         XOnlyPubKey pubkey;
@@ -2409,6 +2648,22 @@ void DescriptorCache::CacheLastHardenedExtPubKey(uint32_t key_exp_pos, const CEx
     m_last_hardened_xpubs[key_exp_pos] = xpub;
 }
 
+void DescriptorCache::CacheDerivedPQPubKey(uint32_t key_exp_pos, uint32_t der_index, const slh_dsa::PublicKey& pq_pk)
+{
+    auto& pks = m_derived_pq_pks[key_exp_pos];
+    pks[der_index] = pq_pk;
+}
+
+bool DescriptorCache::GetCachedDerivedPQPubKey(uint32_t key_exp_pos, uint32_t der_index, slh_dsa::PublicKey& pq_pk) const
+{
+    const auto& key_exp_it = m_derived_pq_pks.find(key_exp_pos);
+    if (key_exp_it == m_derived_pq_pks.end()) return false;
+    const auto& der_it = key_exp_it->second.find(der_index);
+    if (der_it == key_exp_it->second.end()) return false;
+    pq_pk = der_it->second;
+    return true;
+}
+
 bool DescriptorCache::GetCachedParentExtPubKey(uint32_t key_exp_pos, CExtPubKey& xpub) const
 {
     const auto& it = m_parent_xpubs.find(key_exp_pos);
@@ -2473,6 +2728,19 @@ DescriptorCache DescriptorCache::MergeAndDiff(const DescriptorCache& other)
         CacheLastHardenedExtPubKey(lh_xpub_pair.first, lh_xpub_pair.second);
         diff.CacheLastHardenedExtPubKey(lh_xpub_pair.first, lh_xpub_pair.second);
     }
+    for (const auto& pq_map_pair : other.GetCachedDerivedPQPubKeys()) {
+        for (const auto& pq_pair : pq_map_pair.second) {
+            slh_dsa::PublicKey pq_pk;
+            if (GetCachedDerivedPQPubKey(pq_map_pair.first, pq_pair.first, pq_pk)) {
+                if (pq_pk != pq_pair.second) {
+                    throw std::runtime_error(std::string(__func__) + ": New cached derived PQ pubkey does not match already cached PQ pubkey");
+                }
+                continue;
+            }
+            CacheDerivedPQPubKey(pq_map_pair.first, pq_pair.first, pq_pair.second);
+            diff.CacheDerivedPQPubKey(pq_map_pair.first, pq_pair.first, pq_pair.second);
+        }
+    }
     return diff;
 }
 
@@ -2489,4 +2757,9 @@ std::unordered_map<uint32_t, ExtPubKeyMap> DescriptorCache::GetCachedDerivedExtP
 ExtPubKeyMap DescriptorCache::GetCachedLastHardenedExtPubKeys() const
 {
     return m_last_hardened_xpubs;
+}
+
+std::unordered_map<uint32_t, PQPubKeyMap> DescriptorCache::GetCachedDerivedPQPubKeys() const
+{
+    return m_derived_pq_pks;
 }

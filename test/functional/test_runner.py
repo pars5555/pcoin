@@ -346,6 +346,7 @@ BASE_SCRIPTS = [
     'feature_minchainwork.py',
     'feature_lwma.py',
     'feature_pq_v2.py --descriptors',
+    'wallet_pq_v2.py --descriptors',
     'rpc_estimatefee.py',
     'rpc_getblockstats.py',
     'feature_port.py',

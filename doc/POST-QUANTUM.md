@@ -154,32 +154,48 @@ With PCoin's existing consensus constants (`src/consensus/consensus.h` & `src/po
   - Keep dust limit calculation in `GetDustThreshold()` consistent for 34-byte `pc1z…` outputs and
     their ~2,139 vbyte spend weight.
 
-#### 3.5 Deterministic BIP-39 wallet derivation (keep existing paper backups)
+#### 3.5 Deterministic BIP-39 / BIP-32 wallet derivation & `pqv2(...)` descriptors
 
-Users should not have to manage a separate backup format. Wallets derive both keys deterministically
-from the existing BIP-39 12/24-word seed:
+Users do not need a separate backup format. Wallets derive both keys deterministically from the
+existing BIP-39 / BIP-32 master seed on **two independent hardened branches** (so breaking a
+revealed `secp256k1` public key on `860'` reveals zero information about the `SLH-DSA` seed branch
+on `861'`):
 
-- `secp256k1` key: dedicated BIP-32 path (e.g. `m/860'/0'/0'/0/i` — separate from BIP-84 `pc1q…`
-  so v0 and v2 keys are never shared).
-- `SLH-DSA-SHA2-128s` keypair: derived from a 48-byte `SLH-DSA` seed (`SK.seed || SK.prf || PK.seed`,
-  16 bytes each) produced by `HKDF-SHA256(ikm = bip39_master_key, info = "PCoin/SLH-DSA-128s/v2/" || account || "/" || change || "/" || index)`.
+- `secp256k1` key: `m/860'/coin'/0'/change/i` (`coin' = 0'` mainnet, `1'` testnet/regtest;
+  `change = 0` receive, `1` change; separate from BIP-84 `pc1q…` so v0 and v2 keys are never shared).
+- `SLH-DSA-SHA2-128s` keypair: derive the 32-byte private key `ikm` on the hardened branch
+  `m/861'/coin'/0'/change'/i'` (whose `secp256k1` public key is never published), then produce the
+  48-byte `SLH-DSA` seed (`SK.seed || SK.prf || PK.seed`, 16 bytes each) via RFC 5869 HKDF-SHA256:
+  `HKDF-SHA256(ikm = privkey_861, salt = "PCoin/SLH-DSA-128s/v2/salt", info = "PCoin/SLH-DSA-128s/v2/seed", L = 48)`.
+- **Output descriptors (`src/script/descriptor.cpp`):**
+  - Derivable wallet descriptor: `pqv2(xpub/860h/0h/0h/0/*,xpub/861h/0h/0h/0h/*h)#checksum`
+    (external) and `pqv2(xpub/860h/0h/0h/1/*,xpub/861h/0h/0h/1h/*h)#checksum` (internal).
+  - Watch-only / inferred descriptor: `pqv2(<ecdsa_pubkey>,<64-hex-slh-dsa-pk>)#checksum`.
+  - Wallet RPCs: `getnewaddress "" "pqv2"`, `getrawchangeaddress "pqv2"`,
+    `createwalletdescriptor "pqv2"` (upgrades existing descriptor wallets in place), `sendtoaddress`,
+    `signrawtransactionwithwallet`, `listdescriptors`, `importdescriptors`, `deriveaddresses`.
 
-Both Windows PCoin Wallet and Android PCoin Wallet can then restore `pc1q…` and `pc1z…` balances
+Both Windows PCoin Wallet and Android PCoin Wallet can restore `pc1q…` and `pc1z…` balances
 from the same 12/24 recovery words.
 
 #### 3.6 Implementation & activation
 
-- **Library:** Vendor a minimal, audited, zero-dependency C implementation of NIST FIPS 205
-  `SLH-DSA-SHA2-128s` (under `src/crypto/slh_dsa/`), wired to PCoin's existing hardware-accelerated
-  `SHA256` (`src/crypto/sha256.cpp`), verified against official NIST ACVP Known Answer Tests (KATs)
-  in unit tests (`src/test/`) and fuzz harnesses (`src/test/fuzz/`).
-- **Activation:** Clean height-based soft fork in `src/kernel/chainparams.cpp` (e.g.
-  `consensus.pqWitnessV2Height`, mirroring `consensus.lwmaHeight`), setting
-  `SCRIPT_VERIFY_WITNESS_V2_PQ` once active:
-  - Testnet / regtest first, with full functional tests (`test/functional/feature_pq_v2.py`) covering
-    valid spends, bad ECDSA sig, bad SLH-DSA sig, sighash mismatch, wrong pubkey commitment,
-    pre-activation vs. post-activation enforcement, reorg safety, and `MAX_BLOCK_WEIGHT` limits.
-  - Mainnet height announced well in advance so nodes, pools, and wallets upgrade before activation.
+- **Library:** Zero-dependency C++20 implementation of NIST FIPS 205 `SLH-DSA-SHA2-128s`
+  ([`src/crypto/slh_dsa.h`](../src/crypto/slh_dsa.h),
+  [`src/crypto/slh_dsa.cpp`](../src/crypto/slh_dsa.cpp)), wired to PCoin's hardware-accelerated
+  `CSHA256` / `CHMAC_SHA256`, verified against all 66 official NIST ACVP Known Answer Tests (KATs)
+  and unit-tested in [`src/test/slh_dsa_tests.cpp`](../src/test/slh_dsa_tests.cpp) and
+  [`src/test/pq_v2_tests.cpp`](../src/test/pq_v2_tests.cpp).
+- **Activation:** Clean height-based soft fork in `src/kernel/chainparams.cpp`
+  (`consensus.pqWitnessV2Height`, mirroring `consensus.lwmaHeight`, currently `INT_MAX` on mainnet,
+  testnet, and signet; active at height `1` on regtest and overrideable via
+  `-testactivationheight=pqv2@<height>`), setting `SCRIPT_VERIFY_WITNESS_V2_PQ` once active:
+  - End-to-end regtest tests in [`test/functional/feature_pq_v2.py`](../test/functional/feature_pq_v2.py)
+    (consensus, activation boundary, forged-SLH-DSA & forged-ECDSA block rejection, reorg safety)
+    and [`test/functional/wallet_pq_v2.py`](../test/functional/wallet_pq_v2.py)
+    (descriptor wallet, `sendtoaddress`, `signrawtransactionwithwallet`, encryption/locked SQLite
+    cache reload, backup/restore, watch-only, and `createwalletdescriptor "pqv2"`).
+  - Mainnet height will be announced well in advance so nodes, pools, and wallets upgrade before activation.
 
 #### 3.7 Ecosystem rollout checklist
 

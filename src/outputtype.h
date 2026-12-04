@@ -20,6 +20,7 @@ enum class OutputType {
     BECH32,
     BECH32M,
     UNKNOWN,
+    PQ_V2, //!< SegWit v2 hybrid post-quantum (ECDSA + SLH-DSA-SHA2-128s, pc1z...); appended after UNKNOWN for WalletDB compatibility
 };
 
 static constexpr auto OUTPUT_TYPES = std::array{
@@ -27,6 +28,7 @@ static constexpr auto OUTPUT_TYPES = std::array{
     OutputType::P2SH_SEGWIT,
     OutputType::BECH32,
     OutputType::BECH32M,
+    OutputType::PQ_V2,
 };
 
 std::optional<OutputType> ParseOutputType(const std::string& str);

@@ -33,7 +33,7 @@ util::Result<CTxDestination> LegacyScriptPubKeyMan::GetNewDestination(const Outp
     if (LEGACY_OUTPUT_TYPES.count(type) == 0) {
         return util::Error{_("Error: Legacy wallets only support the \"legacy\", \"p2sh-segwit\", and \"bech32\" address types")};
     }
-    assert(type != OutputType::BECH32M);
+    assert(type != OutputType::BECH32M && type != OutputType::PQ_V2);
 
     // Fill-up keypool if needed
     TopUp();
@@ -308,7 +308,7 @@ util::Result<CTxDestination> LegacyScriptPubKeyMan::GetReservedDestination(const
     if (LEGACY_OUTPUT_TYPES.count(type) == 0) {
         return util::Error{_("Error: Legacy wallets only support the \"legacy\", \"p2sh-segwit\", and \"bech32\" address types")};
     }
-    assert(type != OutputType::BECH32M);
+    assert(type != OutputType::BECH32M && type != OutputType::PQ_V2);
 
     LOCK(cs_KeyStore);
     if (!CanGetAddresses(internal)) {
@@ -1396,7 +1396,7 @@ void LegacyScriptPubKeyMan::AddKeypoolPubkeyWithDB(const CPubKey& pubkey, const 
 
 void LegacyScriptPubKeyMan::KeepDestination(int64_t nIndex, const OutputType& type)
 {
-    assert(type != OutputType::BECH32M);
+    assert(type != OutputType::BECH32M && type != OutputType::PQ_V2);
     // Remove from key pool
     WalletBatch batch(m_storage.GetDatabase());
     batch.ErasePool(nIndex);
@@ -1430,7 +1430,7 @@ void LegacyScriptPubKeyMan::ReturnDestination(int64_t nIndex, bool fInternal, co
 
 bool LegacyScriptPubKeyMan::GetKeyFromPool(CPubKey& result, const OutputType type)
 {
-    assert(type != OutputType::BECH32M);
+    assert(type != OutputType::BECH32M && type != OutputType::PQ_V2);
     if (!CanGetAddresses(/*internal=*/ false)) {
         return false;
     }
@@ -1499,7 +1499,7 @@ bool LegacyScriptPubKeyMan::ReserveKeyFromKeyPool(int64_t& nIndex, CKeyPool& key
 
 void LegacyScriptPubKeyMan::LearnRelatedScripts(const CPubKey& key, OutputType type)
 {
-    assert(type != OutputType::BECH32M);
+    assert(type != OutputType::BECH32M && type != OutputType::PQ_V2);
     if (key.IsCompressed() && (type == OutputType::P2SH_SEGWIT || type == OutputType::BECH32)) {
         CTxDestination witdest = WitnessV0KeyHash(key.GetID());
         CScript witprog = GetScriptForDestination(witdest);
@@ -2264,6 +2264,14 @@ bool DescriptorScriptPubKeyMan::TopUpWithDB(WalletBatch& batch, unsigned int siz
         target_size = size;
     } else {
         target_size = m_keypool_size;
+        // SegWit v2 hybrid PQ descriptors derive an SLH-DSA-SHA2-128s keypair per index,
+        // so cap automatic keypool lookahead to keep wallet creation fast while still
+        // caching enough addresses for locked operation.
+        static constexpr unsigned int DEFAULT_PQ_V2_KEYPOOL_SIZE{8};
+        if (m_wallet_descriptor.descriptor &&
+            m_wallet_descriptor.descriptor->GetOutputType() == OutputType::PQ_V2) {
+            target_size = std::min(target_size, DEFAULT_PQ_V2_KEYPOOL_SIZE);
+        }
     }
 
     // Calculate the new range_end

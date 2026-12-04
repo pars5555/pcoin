@@ -9,6 +9,7 @@
 #include <addresstype.h>
 #include <blockfilter.h>
 #include <chain.h>
+#include <chainparams.h>
 #include <coins.h>
 #include <common/args.h>
 #include <common/messages.h>
@@ -2325,13 +2326,16 @@ OutputType CWallet::TransactionChangeType(const std::optional<OutputType>& chang
         return OutputType::LEGACY;
     }
 
+    bool any_pq_v2{false};
     bool any_tr{false};
     bool any_wpkh{false};
     bool any_sh{false};
     bool any_pkh{false};
 
     for (const auto& recipient : vecSend) {
-        if (std::get_if<WitnessV1Taproot>(&recipient.dest)) {
+        if (std::get_if<WitnessV2PQ>(&recipient.dest)) {
+            any_pq_v2 = true;
+        } else if (std::get_if<WitnessV1Taproot>(&recipient.dest)) {
             any_tr = true;
         } else if (std::get_if<WitnessV0KeyHash>(&recipient.dest)) {
             any_wpkh = true;
@@ -2342,6 +2346,11 @@ OutputType CWallet::TransactionChangeType(const std::optional<OutputType>& chang
         }
     }
 
+    const bool pq_v2_active{static_cast<int64_t>(m_last_block_processed_height) + 1 >= Params().GetConsensus().pqWitnessV2Height};
+    const bool has_pq_v2_spkman(GetScriptPubKeyMan(OutputType::PQ_V2, /*internal=*/true));
+    if (has_pq_v2_spkman && any_pq_v2 && pq_v2_active) {
+        return OutputType::PQ_V2;
+    }
     const bool has_bech32m_spkman(GetScriptPubKeyMan(OutputType::BECH32M, /*internal=*/true));
     if (has_bech32m_spkman && any_tr) {
         // Currently tr is the only type supported by the BECH32M spkman
@@ -2369,6 +2378,9 @@ OutputType CWallet::TransactionChangeType(const std::optional<OutputType>& chang
     }
     if (has_bech32_spkman) {
         return OutputType::BECH32;
+    }
+    if (has_pq_v2_spkman && pq_v2_active) {
+        return OutputType::PQ_V2;
     }
     // else use m_default_address_type for change
     return m_default_address_type;

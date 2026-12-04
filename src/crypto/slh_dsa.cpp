@@ -678,4 +678,38 @@ bool Verify(Span<const uint8_t> msg,
     return VerifyCore(Span<const uint8_t>(prefix, 2 + ctx.size()), msg, sig, pk);
 }
 
+void DeriveSeedFromKey(Span<const uint8_t> ikm, Span<const uint8_t> info, Seed& seed_out)
+{
+    static constexpr const char SALT[] = "PCoin/SLH-DSA-128s/v2/salt";
+    // HKDF-Extract: PRK = HMAC-SHA256(salt, ikm)
+    uint8_t prk[CHMAC_SHA256::OUTPUT_SIZE];
+    CHMAC_SHA256(reinterpret_cast<const uint8_t*>(SALT), sizeof(SALT) - 1)
+        .Write(ikm.data(), ikm.size())
+        .Finalize(prk);
+
+    // HKDF-Expand to 48 bytes: T(1) (32B) || T(2)[0..15] (16B)
+    uint8_t t1[CHMAC_SHA256::OUTPUT_SIZE];
+    uint8_t t2[CHMAC_SHA256::OUTPUT_SIZE];
+    const uint8_t ctr1 = 0x01;
+    const uint8_t ctr2 = 0x02;
+
+    CHMAC_SHA256(prk, sizeof(prk))
+        .Write(info.data(), info.size())
+        .Write(&ctr1, 1)
+        .Finalize(t1);
+
+    CHMAC_SHA256(prk, sizeof(prk))
+        .Write(t1, sizeof(t1))
+        .Write(info.data(), info.size())
+        .Write(&ctr2, 1)
+        .Finalize(t2);
+
+    std::memcpy(seed_out.data(), t1, 32);
+    std::memcpy(seed_out.data() + 32, t2, 16);
+
+    memory_cleanse(prk, sizeof(prk));
+    memory_cleanse(t1, sizeof(t1));
+    memory_cleanse(t2, sizeof(t2));
+}
+
 } // namespace slh_dsa

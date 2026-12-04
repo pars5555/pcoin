@@ -190,7 +190,8 @@ class PQV2Test(BitcoinTestFramework):
         assert_equal(ds["address"], kp0.address)
 
         self.log.info("2. Mine initial 104 blocks (pre-activation) and check deployment status")
-        self.generatetoaddress(node0, 104, miner_addr)
+        for _ in range(4):
+            self.generatetoaddress(node0, 26, miner_addr)
         assert_equal(node0.getblockcount(), 104)
         dep0 = node0.getdeploymentinfo()["deployments"]["pqv2"]
         assert_equal(dep0, {"type": "buried", "active": False, "height": PQ_V2_HEIGHT})

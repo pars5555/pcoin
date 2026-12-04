@@ -8,6 +8,7 @@
 
 #include <addresstype.h>
 #include <attributes.h>
+#include <crypto/slh_dsa.h>
 #include <key.h>
 #include <pubkey.h>
 #include <script/keyorigin.h>
@@ -148,6 +149,13 @@ public:
  */
 std::optional<std::vector<std::tuple<int, std::vector<unsigned char>, int>>> InferTaprootTree(const TaprootSpendData& spenddata, const XOnlyPubKey& output);
 
+/** Public key material committed to by a SegWit v2 hybrid post-quantum output. */
+struct PQV2PubKeyData
+{
+    CPubKey ecdsa_pk;
+    slh_dsa::PublicKey pq_pk;
+};
+
 /** An interface to be implemented by keystores that support signing. */
 class SigningProvider
 {
@@ -161,6 +169,8 @@ public:
     virtual bool GetKeyOrigin(const CKeyID& keyid, KeyOriginInfo& info) const { return false; }
     virtual bool GetTaprootSpendData(const XOnlyPubKey& output_key, TaprootSpendData& spenddata) const { return false; }
     virtual bool GetTaprootBuilder(const XOnlyPubKey& output_key, TaprootBuilder& builder) const { return false; }
+    virtual bool GetPQV2PubKeyData(const WitnessV2PQ& output, PQV2PubKeyData& data) const { return false; }
+    virtual bool GetPQV2SecretKey(const WitnessV2PQ& output, slh_dsa::SecretKey& sk) const { return false; }
 
     bool GetKeyByXOnly(const XOnlyPubKey& pubkey, CKey& key) const
     {
@@ -204,6 +214,8 @@ public:
     bool GetKeyOrigin(const CKeyID& keyid, KeyOriginInfo& info) const override;
     bool GetTaprootSpendData(const XOnlyPubKey& output_key, TaprootSpendData& spenddata) const override;
     bool GetTaprootBuilder(const XOnlyPubKey& output_key, TaprootBuilder& builder) const override;
+    bool GetPQV2PubKeyData(const WitnessV2PQ& output, PQV2PubKeyData& data) const override;
+    bool GetPQV2SecretKey(const WitnessV2PQ& output, slh_dsa::SecretKey& sk) const override;
 };
 
 struct FlatSigningProvider final : public SigningProvider
@@ -213,6 +225,8 @@ struct FlatSigningProvider final : public SigningProvider
     std::map<CKeyID, std::pair<CPubKey, KeyOriginInfo>> origins;
     std::map<CKeyID, CKey> keys;
     std::map<XOnlyPubKey, TaprootBuilder> tr_trees; /** Map from output key to Taproot tree (which can then make the TaprootSpendData */
+    std::map<WitnessV2PQ, PQV2PubKeyData> pq_pubkeys; /** Map from SegWit v2 PQ output hash to (ecdsa_pk, pq_pk) */
+    std::map<WitnessV2PQ, slh_dsa::SecretKey> pq_keys; /** Map from SegWit v2 PQ output hash to SLH-DSA secret key */
 
     bool GetCScript(const CScriptID& scriptid, CScript& script) const override;
     bool GetPubKey(const CKeyID& keyid, CPubKey& pubkey) const override;
@@ -221,6 +235,8 @@ struct FlatSigningProvider final : public SigningProvider
     bool GetKey(const CKeyID& keyid, CKey& key) const override;
     bool GetTaprootSpendData(const XOnlyPubKey& output_key, TaprootSpendData& spenddata) const override;
     bool GetTaprootBuilder(const XOnlyPubKey& output_key, TaprootBuilder& builder) const override;
+    bool GetPQV2PubKeyData(const WitnessV2PQ& output, PQV2PubKeyData& data) const override;
+    bool GetPQV2SecretKey(const WitnessV2PQ& output, slh_dsa::SecretKey& sk) const override;
 
     FlatSigningProvider& Merge(FlatSigningProvider&& b) LIFETIMEBOUND;
 };
@@ -314,6 +330,8 @@ public:
     bool GetKey(const CKeyID& keyid, CKey& key) const override;
     bool GetTaprootSpendData(const XOnlyPubKey& output_key, TaprootSpendData& spenddata) const override;
     bool GetTaprootBuilder(const XOnlyPubKey& output_key, TaprootBuilder& builder) const override;
+    bool GetPQV2PubKeyData(const WitnessV2PQ& output, PQV2PubKeyData& data) const override;
+    bool GetPQV2SecretKey(const WitnessV2PQ& output, slh_dsa::SecretKey& sk) const override;
 };
 
 #endif // BITCOIN_SCRIPT_SIGNINGPROVIDER_H

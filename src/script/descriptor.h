@@ -5,6 +5,7 @@
 #ifndef BITCOIN_SCRIPT_DESCRIPTOR_H
 #define BITCOIN_SCRIPT_DESCRIPTOR_H
 
+#include <crypto/slh_dsa.h>
 #include <outputtype.h>
 #include <script/script.h>
 #include <script/sign.h>
@@ -14,6 +15,7 @@
 #include <vector>
 
 using ExtPubKeyMap = std::unordered_map<uint32_t, CExtPubKey>;
+using PQPubKeyMap = std::unordered_map<uint32_t, slh_dsa::PublicKey>;
 
 /** Cache for single descriptor's derived extended pubkeys */
 class DescriptorCache {
@@ -24,6 +26,8 @@ private:
     ExtPubKeyMap m_parent_xpubs;
     /** Map key expression index -> last hardened xpub */
     ExtPubKeyMap m_last_hardened_xpubs;
+    /** Map key expression index -> map of (key derivation index -> SLH-DSA public key) */
+    std::unordered_map<uint32_t, PQPubKeyMap> m_derived_pq_pks;
 
 public:
     /** Cache a parent xpub
@@ -65,12 +69,19 @@ public:
      */
     bool GetCachedLastHardenedExtPubKey(uint32_t key_exp_pos, CExtPubKey& xpub) const;
 
+    /** Cache a derived SLH-DSA public key at an index */
+    void CacheDerivedPQPubKey(uint32_t key_exp_pos, uint32_t der_index, const slh_dsa::PublicKey& pq_pk);
+    /** Retrieve a cached SLH-DSA public key derived at an index */
+    bool GetCachedDerivedPQPubKey(uint32_t key_exp_pos, uint32_t der_index, slh_dsa::PublicKey& pq_pk) const;
+
     /** Retrieve all cached parent xpubs */
     ExtPubKeyMap GetCachedParentExtPubKeys() const;
     /** Retrieve all cached derived xpubs */
     std::unordered_map<uint32_t, ExtPubKeyMap> GetCachedDerivedExtPubKeys() const;
     /** Retrieve all cached last hardened xpubs */
     ExtPubKeyMap GetCachedLastHardenedExtPubKeys() const;
+    /** Retrieve all cached derived SLH-DSA public keys */
+    std::unordered_map<uint32_t, PQPubKeyMap> GetCachedDerivedPQPubKeys() const;
 
     /** Combine another DescriptorCache into this one.
      * Returns a cache containing the items from the other cache unknown to current cache

@@ -60,6 +60,7 @@ const std::string VERSION{"version"};
 const std::string WALLETDESCRIPTOR{"walletdescriptor"};
 const std::string WALLETDESCRIPTORCACHE{"walletdescriptorcache"};
 const std::string WALLETDESCRIPTORLHCACHE{"walletdescriptorlhcache"};
+const std::string WALLETDESCRIPTORPQCACHE{"walletdescriptorpqcache"};
 const std::string WALLETDESCRIPTORCKEY{"walletdescriptorckey"};
 const std::string WALLETDESCRIPTORKEY{"walletdescriptorkey"};
 const std::string WATCHMETA{"watchmeta"};
@@ -286,6 +287,12 @@ bool WalletBatch::WriteDescriptorLastHardenedCache(const CExtPubKey& xpub, const
     return WriteIC(std::make_pair(std::make_pair(DBKeys::WALLETDESCRIPTORLHCACHE, desc_id), key_exp_index), ser_xpub);
 }
 
+bool WalletBatch::WriteDescriptorPQCache(const slh_dsa::PublicKey& pq_pk, const uint256& desc_id, uint32_t key_exp_index, uint32_t der_index)
+{
+    std::vector<unsigned char> ser_pk(pq_pk.begin(), pq_pk.end());
+    return WriteIC(std::make_pair(std::make_pair(DBKeys::WALLETDESCRIPTORPQCACHE, desc_id), std::make_pair(key_exp_index, der_index)), ser_pk);
+}
+
 bool WalletBatch::WriteDescriptorCacheItems(const uint256& desc_id, const DescriptorCache& cache)
 {
     for (const auto& parent_xpub_pair : cache.GetCachedParentExtPubKeys()) {
@@ -303,6 +310,13 @@ bool WalletBatch::WriteDescriptorCacheItems(const uint256& desc_id, const Descri
     for (const auto& lh_xpub_pair : cache.GetCachedLastHardenedExtPubKeys()) {
         if (!WriteDescriptorLastHardenedCache(lh_xpub_pair.second, desc_id, lh_xpub_pair.first)) {
             return false;
+        }
+    }
+    for (const auto& pq_map_pair : cache.GetCachedDerivedPQPubKeys()) {
+        for (const auto& pq_pair : pq_map_pair.second) {
+            if (!WriteDescriptorPQCache(pq_pair.second, desc_id, pq_map_pair.first, pq_pair.first)) {
+                return false;
+            }
         }
     }
     return true;
@@ -885,6 +899,31 @@ static DBErrors LoadDescriptorWalletRecords(CWallet* pwallet, DatabaseBatch& bat
             return DBErrors::LOAD_OK;
         });
         result = std::max(result, lh_cache_res.m_result);
+
+        // Get derived SLH-DSA public key cache for this descriptor
+        prefix = PrefixStream(DBKeys::WALLETDESCRIPTORPQCACHE, id);
+        LoadResult pq_cache_res = LoadRecords(pwallet, batch, DBKeys::WALLETDESCRIPTORPQCACHE, prefix,
+            [&id, &cache] (CWallet* pwallet, DataStream& key, DataStream& value, std::string& err) {
+            uint256 desc_id;
+            uint32_t key_exp_index;
+            uint32_t der_index;
+            key >> desc_id;
+            assert(desc_id == id);
+            key >> key_exp_index;
+            key >> der_index;
+
+            std::vector<unsigned char> ser_pk;
+            value >> ser_pk;
+            if (ser_pk.size() != slh_dsa::PK_SIZE) {
+                err = "Error reading wallet database: descriptor PQ pubkey cache entry has invalid length";
+                return DBErrors::CORRUPT;
+            }
+            slh_dsa::PublicKey pq_pk{};
+            std::copy(ser_pk.begin(), ser_pk.end(), pq_pk.begin());
+            cache.CacheDerivedPQPubKey(key_exp_index, der_index, pq_pk);
+            return DBErrors::LOAD_OK;
+        });
+        result = std::max(result, pq_cache_res.m_result);
 
         // Set the cache for this descriptor
         auto spk_man = (DescriptorScriptPubKeyMan*)pwallet->GetScriptPubKeyMan(id);

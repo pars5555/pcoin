@@ -52,6 +52,15 @@ bool HidingSigningProvider::GetTaprootBuilder(const XOnlyPubKey& output_key, Tap
 {
     return m_provider->GetTaprootBuilder(output_key, builder);
 }
+bool HidingSigningProvider::GetPQV2PubKeyData(const WitnessV2PQ& output, PQV2PubKeyData& data) const
+{
+    return m_provider->GetPQV2PubKeyData(output, data);
+}
+bool HidingSigningProvider::GetPQV2SecretKey(const WitnessV2PQ& output, slh_dsa::SecretKey& sk) const
+{
+    if (m_hide_secret) return false;
+    return m_provider->GetPQV2SecretKey(output, sk);
+}
 
 bool FlatSigningProvider::GetCScript(const CScriptID& scriptid, CScript& script) const { return LookupHelper(scripts, scriptid, script); }
 bool FlatSigningProvider::GetPubKey(const CKeyID& keyid, CPubKey& pubkey) const { return LookupHelper(pubkeys, keyid, pubkey); }
@@ -81,6 +90,14 @@ bool FlatSigningProvider::GetTaprootBuilder(const XOnlyPubKey& output_key, Tapro
 {
     return LookupHelper(tr_trees, output_key, builder);
 }
+bool FlatSigningProvider::GetPQV2PubKeyData(const WitnessV2PQ& output, PQV2PubKeyData& data) const
+{
+    return LookupHelper(pq_pubkeys, output, data);
+}
+bool FlatSigningProvider::GetPQV2SecretKey(const WitnessV2PQ& output, slh_dsa::SecretKey& sk) const
+{
+    return LookupHelper(pq_keys, output, sk);
+}
 
 FlatSigningProvider& FlatSigningProvider::Merge(FlatSigningProvider&& b)
 {
@@ -89,6 +106,8 @@ FlatSigningProvider& FlatSigningProvider::Merge(FlatSigningProvider&& b)
     keys.merge(b.keys);
     origins.merge(b.origins);
     tr_trees.merge(b.tr_trees);
+    pq_pubkeys.merge(b.pq_pubkeys);
+    pq_keys.merge(b.pq_keys);
     return *this;
 }
 
@@ -230,6 +249,12 @@ CKeyID GetKeyForDestination(const SigningProvider& store, const CTxDestination& 
             return pub.GetID();
         }
     }
+    if (auto pq_out = std::get_if<WitnessV2PQ>(&dest)) {
+        PQV2PubKeyData pq_data;
+        if (store.GetPQV2PubKeyData(*pq_out, pq_data) && pq_data.ecdsa_pk.IsValid()) {
+            return pq_data.ecdsa_pk.GetID();
+        }
+    }
     return CKeyID();
 }
 
@@ -283,6 +308,22 @@ bool MultiSigningProvider::GetTaprootBuilder(const XOnlyPubKey& output_key, Tapr
 {
     for (const auto& provider: m_providers) {
         if (provider->GetTaprootBuilder(output_key, builder)) return true;
+    }
+    return false;
+}
+
+bool MultiSigningProvider::GetPQV2PubKeyData(const WitnessV2PQ& output, PQV2PubKeyData& data) const
+{
+    for (const auto& provider: m_providers) {
+        if (provider->GetPQV2PubKeyData(output, data)) return true;
+    }
+    return false;
+}
+
+bool MultiSigningProvider::GetPQV2SecretKey(const WitnessV2PQ& output, slh_dsa::SecretKey& sk) const
+{
+    for (const auto& provider: m_providers) {
+        if (provider->GetPQV2SecretKey(output, sk)) return true;
     }
     return false;
 }
