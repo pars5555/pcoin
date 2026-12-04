@@ -161,15 +161,16 @@ existing BIP-39 / BIP-32 master seed on **two independent hardened branches** (s
 revealed `secp256k1` public key on `860'` reveals zero information about the `SLH-DSA` seed branch
 on `861'`):
 
-- `secp256k1` key: `m/860'/coin'/0'/change/i` (`coin' = 0'` mainnet, `1'` testnet/regtest;
+- `secp256k1` key: `m/860'/coin'/0'/change/i` (`coin' = 9444'` mainnet — matching PCoin's SLIP-44 coin type in `PCOIN.md` §6 and Windows/Android/iOS wallets so PCoin mainnet keys stay isolated from Bitcoin's `0'`; `1'` testnet/signet/regtest;
   `change = 0` receive, `1` change; separate from BIP-84 `pc1q…` so v0 and v2 keys are never shared).
 - `SLH-DSA-SHA2-128s` keypair: derive the 32-byte private key `ikm` on the hardened branch
   `m/861'/coin'/0'/change'/i'` (whose `secp256k1` public key is never published), then produce the
   48-byte `SLH-DSA` seed (`SK.seed || SK.prf || PK.seed`, 16 bytes each) via RFC 5869 HKDF-SHA256:
   `HKDF-SHA256(ikm = privkey_861, salt = "PCoin/SLH-DSA-128s/v2/salt", info = "PCoin/SLH-DSA-128s/v2/seed", L = 48)`.
 - **Output descriptors (`src/script/descriptor.cpp`):**
-  - Derivable wallet descriptor: `pqv2(xpub/860h/0h/0h/0/*,xpub/861h/0h/0h/0h/*h)#checksum`
-    (external) and `pqv2(xpub/860h/0h/0h/1/*,xpub/861h/0h/0h/1h/*h)#checksum` (internal).
+  - Derivable wallet descriptor: `pqv2(xpub/860h/9444h/0h/0/*,xpub/861h/9444h/0h/0h/*h)#checksum`
+    (external) and `pqv2(xpub/860h/9444h/0h/1/*,xpub/861h/9444h/0h/1h/*h)#checksum` (internal),
+    or account-scoped `pqv2([fp/860h/9444h/0h]xprv_860/0/*,[fp/861h/9444h/0h]xprv_861/0h/*h)#checksum`.
   - Watch-only / inferred descriptor: `pqv2(<ecdsa_pubkey>,<64-hex-slh-dsa-pk>)#checksum`.
   - Wallet RPCs: `getnewaddress "" "pqv2"`, `getrawchangeaddress "pqv2"`,
     `createwalletdescriptor "pqv2"` (upgrades existing descriptor wallets in place), `sendtoaddress`,

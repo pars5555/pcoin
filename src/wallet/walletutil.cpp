@@ -74,7 +74,11 @@ WalletDescriptor GenerateWalletDescriptor(const CExtPubKey& master_key, const Ou
         break;
     }
     case OutputType::PQ_V2: {
-        const std::string coin_path = Params().IsTestChain() ? "/1h" : "/0h";
+        // PCoin's mainnet SLIP-44 coin type is 9444' (matching PCOIN.md §6 and
+        // Windows/Android/iOS wallets so all implementations derive identical
+        // pc1z… keys from the same BIP-39 phrase, isolated from Bitcoin's 0').
+        // Test networks (testnet/testnet4/signet/regtest) use SLIP-44 coin 1'.
+        const std::string coin_path = Params().IsTestChain() ? "/1h" : "/9444h";
         const std::string ecdsa_branch = internal ? "/1" : "/0";
         const std::string pq_branch = internal ? "/1h" : "/0h";
         const std::string desc_str =
