@@ -218,7 +218,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        if (gate.onActivityResult(requestCode, resultCode)) return
+        if (::gate.isInitialized && gate.onActivityResult(requestCode, resultCode)) return
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
     }
@@ -243,7 +243,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        gate.cancel()
+        if (::gate.isInitialized) gate.cancel()
         super.onDestroy()
     }
 
