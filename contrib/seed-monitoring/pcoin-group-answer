@@ -320,6 +320,20 @@ def conf(path):
     return out
 
 
+def cfg_int(cfg, key, default, lo, hi):
+    """Read an integer knob: explicit env var wins, then group-answer.conf, then default."""
+    raw = os.environ.get(key)
+    if raw is None or not str(raw).strip():
+        raw = (cfg or {}).get(key)
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        v = int(str(raw).strip())
+    except ValueError:
+        return default
+    return max(lo, min(hi, v))
+
+
 def load_state():
     try:
         with open(STATE, encoding="utf-8") as fh:
@@ -641,8 +655,11 @@ def recent_thread(row, spool=None, limit=THREAD_CONTEXT):
     # ITS OWN EARLIER REPLIES. The spool never holds them -- group-watch skips
     # bot messages -- so the model answered every follow-up without knowing what
     # it had just said. On 2026-09-27 it gave one person three contradicting
-    # deflections in forty minutes because each turn started blind.
-    entries.extend(own_replies(chat, date))
+    # deflections in forty minutes because each turn started blind. On 2026-12-03
+    # it queued four duplicate replies in 14 minutes while the first draft was
+    # still sitting in the 10-minute approval window, so pending/awaiting drafts
+    # in the queue are included too.
+    entries.extend(own_replies(chat, date, exclude_mid=mid))
     entries.sort(key=lambda e: e[0])
     return [e[1] for e in entries][-limit:]
 
@@ -653,16 +670,17 @@ def _clip(body):
     return body
 
 
-def own_replies(chat, date):
-    """(when, line) for this bot's own replies PUBLISHED into this chat recently.
+def own_replies(chat, date, exclude_mid=None):
+    """(when, line) for this bot's own recent replies (published OR still queued)
+    in this chat.
 
-    Read from the approval gate's queue -- the only record of what actually went
-    out. Only published items, only the Telegram group this row came from, and
-    only inside the same time window as the thread. Unreadable queue: no lines,
-    never an error -- missing context degrades the answer, it must not stop it.
+    Read from the approval gate's queue -- the only record of what went out or
+    is queued to go out in minutes. Only items for the same chat destination and
+    inside the same time window as the thread. Unreadable queue: no lines, never
+    an error -- missing context degrades the answer, it must not stop it.
     """
     s_chat = str(chat or "")
-    dest = s_chat if DYNAMIC_TGDM.match(s_chat) else DEST_FOR_CHAT.get(s_chat)
+    dest = DEST_FOR_CHAT.get(s_chat) or dest_for(chat)
     if not dest:
         return []
     try:
@@ -678,14 +696,24 @@ def own_replies(chat, date):
         items = q if isinstance(q, list) else []
     out = []
     for it in items:
-        if not isinstance(it, dict) or it.get("dest") != dest or it.get("state") != "published":
+        if not isinstance(it, dict) or it.get("dest") != dest:
             continue
-        at = int(it.get("published_tg_at") or it.get("published_at") or 0)
-        if not at or at > date or (date and date - at > THREAD_CONTEXT_MAX_AGE):
-            continue
+        state = it.get("state")
         body = (it.get("text") or it.get("caption") or "").strip()
-        if body:
+        if not body:
+            continue
+        if state == "published":
+            at = int(it.get("published_tg_at") or it.get("published_at") or 0)
+            if not at or at > date or (date and date - at > THREAD_CONTEXT_MAX_AGE):
+                continue
             out.append((at, "PCoin (you, an earlier reply that WAS posted): %s" % _clip(body)))
+        elif state in ("pending", "awaiting"):
+            if exclude_mid is not None and str(it.get("reply_to") or "") == str(exclude_mid):
+                continue
+            at = int(it.get("created") or 0)
+            if not at or (date and abs(date - at) > THREAD_CONTEXT_MAX_AGE):
+                continue
+            out.append((at, "PCoin (you, ALREADY QUEUED to post in a few minutes — do NOT repeat this): %s" % _clip(body)))
     return out
 
 
@@ -704,9 +732,9 @@ def _queue_items():
 
 
 def published_replies_by_target():
-    """{replied-to message_id: published_at} for group replies that actually went
-    out. Unreadable queue: empty -- a missing record means answer normally,
-    never skip a question."""
+    """{replied-to message_id: (created_at, published_at)} for group/DM replies
+    that actually went out. Unreadable queue: empty -- a missing record means
+    answer normally, never skip a question."""
     out = {}
     for it in _queue_items():
         it_dest = str(it.get("dest") or "") if isinstance(it, dict) else ""
@@ -715,9 +743,47 @@ def published_replies_by_target():
                 and it.get("reply_to")):
             at = int(it.get("published_tg_at") or it.get("published_at") or 0)
             if at:
+                created = int(it.get("created") or at)
                 t = str(it["reply_to"])
-                out[t] = max(out.get(t, 0), at)
+                prev = out.get(t)
+                if not prev or at > prev[1] or (at == prev[1] and created > prev[0]):
+                    out[t] = (created, at)
     return out
+
+
+def already_answered_by(mid, uid, d, covered, spool_by_mid, lookup=None):
+    """Return the target message_id that already answered `mid`, or None.
+
+    A published reply covers `mid` ONLY if:
+      * it directly replied to `mid` itself after `mid` was posted, OR
+      * it replied to a LATER message in the same user's burst (0 <= tr.date - d
+        <= BURST_SECONDS) AND the reply was DRAFTED after `mid` arrived
+        (created_at > d), so `mid` was genuinely in the thread context when the
+        answer was written.
+
+    Never let a reply drafted for an EARLIER message (e.g. #973 drafted at
+    17:01, auto-published at 17:11) swallow a LATER question (#975 sent at
+    17:02): that reply could never have seen #975 (bug observed 2026-11-23).
+    """
+    lookup = lookup or find_spool_row
+    for target, val in covered.items():
+        if isinstance(val, tuple):
+            created_at, pub_at = val
+        else:
+            created_at, pub_at = int(val), int(val)
+        if pub_at <= d:
+            continue
+        if str(target) == str(mid):
+            return str(target)
+        if created_at <= d:
+            continue
+        tr = spool_by_mid.get(str(target)) or lookup(target)
+        if not tr or str(tr.get("from_id") or "?") != str(uid):
+            continue
+        td = int(tr.get("date") or 0)
+        if 0 <= td - d <= BURST_SECONDS:
+            return str(target)
+    return None
 
 
 def find_spool_row(mid):
@@ -824,7 +890,7 @@ def ask_model(cfg, system, message, author, model=None, image=None):
         # word. At 900 the first real question came back stop_reason=max_tokens
         # with no content blocks at all -- not a malformed answer, no answer,
         # which then read as a parse failure and hid the cause entirely.
-        "max_tokens": MAX_TOKENS,
+        "max_tokens": cfg_int(cfg, "ANSWER_MAX_TOKENS", MAX_TOKENS, 200, 16000),
         "system": system,
         "messages": [{
             "role": "user",
@@ -1031,79 +1097,74 @@ def remove_advert(tg_token, row, author, text, model):
     return deleted or gone
 
 
-# WHICH DRAFTS MUST WAIT FOR THE OWNER (owner, 2026-09-27).
+# WHICH DRAFTS MUST WAIT FOR THE OWNER (updated 2026-11-21).
 #
-# A review of every reply this bot ever published found 8 wrong and 7
-# misleading; 12 of the 15 had gone out on the gate's 15-minute timeout, and 11
-# were marked "high" confidence -- so confidence alone does not separate good
-# from bad. What did: the TOPIC (money, price, listing, bounties, withdrawals,
-# mining defaults), a DENIAL, a reply to someone DISPUTING the bot, and a
-# promise of a human with nothing filed. Those drafts are queued with --hold:
-# the gate never publishes them on its own. How-to answers, links and scam
-# warnings keep the 15-minute auto-publish.
-_BENIGN_MINING_TERMS = re.compile(
-    r"(?i)("
-    r"\bhash\s*rates?\b|"
-    r"\bpayout\s+address(?:es)?\b|"
-    r"\bblock\s+rewards?\b|"
-    r"\b(?:pool|mining|2%|network|transaction|tx)\s+fees?\b|"
-    r"\b(?:pools?|miners?|versions?|commands?|options?|steps?|files?|addresses?)\s+listed\b|"
-    r"\blisted\s+(?:on\s+(?:the\s+)?(?:pc\.am|home\s*page|site|website|page|github)|above|below|here|there)\b"
-    r")"
+# Most answers (how-to, troubleshooting, exchange/market/listing counter facts,
+# price-page pointers, greetings, promo-to-contact redirects) auto-publish after
+# the approval timeout so community chats stay responsive.
+#
+# Only drafts in the four risk categories are held for explicit owner decision
+# (--hold, never published on their own):
+#   1. very low confidence (`confidence == "low"`)
+#   2. scam / phishing / fraud / compromised-wallet security reports
+#   3. asking for money (begging, free coins/airdrops, refunds, missing/overdue payouts)
+#   4. very bad messages (hostility/abuse, legal/sanctions/KYC, bot disputes, unfiled deflections)
+HOLD_SCAM = re.compile(
+    r"(?i)(\bscam(m(?:er|ed|ing))?\b|\bfraud\b|\brug\s*pull\b|\bponzi\b|\bphish(?:ing)?\b|"
+    r"\bhack(?:ed|ing)?\b|\bdrain(?:ed)?\b|\bstolen\b|\btheft\b|\bcompromised\b|"
+    r"\bfake\s+(?:giveaway|airdrop|support|admin|team|bot|site|website|wallet)\b|"
+    r"\b(?:exposed|leaked|shared)\b.{0,25}\b(?:seed|recovery|mnemonic|phrase|key)\b)"
 )
-
-
-def _strip_mining_terms(s):
-    return _BENIGN_MINING_TERMS.sub(" ", s or "")
-
-
-HOLD_TOPIC = re.compile(
-    r"(?i)(\$|\busdt?\b|\bprice|\brate\b|\bpay(out|ment|s|ing)?\b|\bpaid\b|withdraw|deposit|"
-    r"\bminimum\b(?!\s+(?:\d+\s*(?:gb|mb|gib|cores?|threads?)|ram|cpu|system|requirements?|specs?|hardware))|"
-    r"\bfees?\b|refund|\bwrap|redeem|\bwpcn\b|listing|"
-    r"\blisted\s+on\s+(?:an?\s+)?(?:exchange|cmc|coinmarketcap|coingecko|cex|dex|tracker)|"
-    r"coinmarketcap|coingecko|\bcmc\b|bount|referr|\breward|cash ?out|\bsell|\bbuy|invest|\bexchange\b)")
-HOLD_MINING = re.compile(
-    r"(?i)(by default|default (?:mode|pool|setting)|is the default|defaults? to (?:pool|solo)|"
-    r"solo takes|how long.{0,40}(?:block|mine|mining)|"
-    r"time to (?:find|mine) a block|blocks? per (?:day|hour|week|month))")
-HOLD_DENIAL = re.compile(
-    r"(?i)(not official|unofficial|ha(s|ve)(n't| not) (announced|said|published)|never (announced|tied|said)|"
-    r"can(no|')?t (confirm|verify)|treat (it|this|that) as a scam|is not ours|does(n't| not) exist|"
-    r"no such (goal|thing|programme|program|counter|announcement|plan))")
+HOLD_ASKING_MONEY = re.compile(
+    r"(?i)(\b(?:give|send|drop|airdrop|transfer|donate|lend|loan)\s+(?:me|us)\b.{0,25}"
+    r"\b(?:pcn|coins?|money|usd|usdt|funds?|crypto|some)\b|"
+    r"\bfree\s+(?:coins?|pcn|money)\b|\bairdrops?\b|\bfaucets?\b|\bgiveaways?\b|"
+    r"\bcan\s+i\s+(?:have|get)\s+(?:some\s+)?(?:free\s+)?(?:pcn|coins?|money)\b|"
+    r"\bsend\s+(?:some\s+)?(?:pcn|coins?)?\s*to\s+pc1|"
+    r"\bpay\s+me\b|\bowe\s+me\b|\brefunds?\b|\breimburs(?:e|ement)\b|\bcompensat(?:e|ion)\b|"
+    r"\b(?:overdue|stuck|missing|unpaid|failed)\s+(?:withdraw(?:al)?|payout|deposit|payment|tx|transaction|bounty|reward)\b|"
+    r"\bgoing\s+on\s+\d+\s+(?:days?|weeks?)\s+(?:for|since)\s+(?:a\s+)?(?:withdraw(?:al)?|payout|deposit)\b|"
+    r"\bwhere\s+is\s+my\s+(?:withdraw(?:al)?|payout|deposit|money|pcn|usdt|funds?|bounty|reward)\b|"
+    r"\b(?:never|not|hasn'?t|haven'?t|didn'?t)\s+(?:arrived|received|came|credited|paid)\b|"
+    r"\blost\s+(?:my\s+)?(?:coins?|money|funds?|pcn|usdt|balance|wallet)\b)"
+)
+HOLD_BAD = re.compile(
+    r"(?i)(\b(?:fuck(?:ing|ed)?|shit|bullshit|bitch|asshole|bastard|idiots?|morons?|"
+    r"scumbag|trash|garbage|useless|pathetic|stfu|gtfo)\b|"
+    r"\b(?:lawsuit|sue|suing|police|fbi|sec\b|regulators?|regulatory|illegal|sanctions?|kyc|aml|lawyer|court)\b)"
+)
 HOLD_DEFLECT = re.compile(
     r"(?i)\b(a person|someone|a human|the team|a moderator|an admin)\b.{0,20}\b(will|would|can|is going to)\b.{0,20}"
     r"\b(follow|look|check|answer|explain|get back|reply|respond)")
 # NARROWED 2026-11-20 (owner, option 3). Only a real DISPUTE or accusation holds a
-# reply that follows a bot answer. Merely replying to the bot, asking for a person
-# ("flag it for a person"), or saying "human" no longer does: those drafts are
-# ordinary follow-ups, and the topic/denial/confidence holds below still catch
-# every one that touches money, listings, withdrawals or a denial.
+# reply that follows a bot answer.
 HOLD_DISPUTE = re.compile(
     r"(?i)(\bwrong\b|not true|incorrect|that's not|thats not|you said|you told|"
     r"\bliar\b|\blying\b|\bfake\b|\bmisleading\b)")
 BOT_HANDLE = "@pcoinpcnbot"
 
 
-def hold_reasons(question, answer, confidence, report, row, thread=()):
+def hold_reasons(question, answer, confidence, report, row, thread=(), needs_review=False, review_reason=None):
     """The reasons this draft must wait for the owner, or [] to allow auto-publish."""
     q, a = question or "", answer or ""
-    qt, at = _strip_mining_terms(q), _strip_mining_terms(a)
     why = []
-    if HOLD_TOPIC.search(qt) or HOLD_TOPIC.search(at):
-        why.append("money, price, listing, bounty or withdrawal")
-    if HOLD_MINING.search(q) or HOLD_MINING.search(a):
-        why.append("mining defaults or block times")
-    if HOLD_DENIAL.search(a):
-        why.append("it denies or disowns something")
-    if str(confidence or "").lower() != "high":
-        why.append("the model was not highly confident")
+    if str(confidence or "").lower() == "low":
+        why.append("the model had very low confidence")
+    if HOLD_SCAM.search(q) or HOLD_SCAM.search(a):
+        why.append("scam or security-sensitive topic")
+    if HOLD_ASKING_MONEY.search(q) or HOLD_ASKING_MONEY.search(a):
+        why.append("asking for money, refund, or missing payout")
+    if HOLD_BAD.search(q):
+        why.append("hostile, abusive, or legal/compliance message")
     replied_to_bot = BOT_HANDLE in str((row or {}).get("reply_to_from") or "").lower()
     bot_in_thread = any(str(l).startswith("PCoin (you") for l in (thread or ()))
     if (replied_to_bot or bot_in_thread) and HOLD_DISPUTE.search(q):
         why.append("it answers someone disputing or correcting an earlier bot answer")
     if HOLD_DEFLECT.search(a) and not report:
         why.append("it promises a person will follow up but files nothing")
+    if needs_review:
+        rr = str(review_reason or "").strip()
+        why.append("flagged for owner review (%s)" % rr if rr else "flagged for owner review")
     return why
 
 
@@ -1206,6 +1267,13 @@ def main():
         return 0
 
     cfg = conf(CONF)
+    global MAX_AGE_SECONDS, MAX_PER_RUN, USER_COOLDOWN, PER_USER_HOUR, PER_HOUR, MAX_TOKENS
+    MAX_AGE_SECONDS = cfg_int(cfg, "ANSWER_MAX_AGE", MAX_AGE_SECONDS, 600, 72 * 3600)
+    MAX_PER_RUN = cfg_int(cfg, "ANSWER_MAX_PER_RUN", MAX_PER_RUN, 1, 20)
+    USER_COOLDOWN = cfg_int(cfg, "ANSWER_USER_COOLDOWN", USER_COOLDOWN, 0, 86400)
+    PER_USER_HOUR = cfg_int(cfg, "ANSWER_PER_USER_HOUR", PER_USER_HOUR, 1, 30)
+    PER_HOUR = cfg_int(cfg, "ANSWER_PER_HOUR", PER_HOUR, 1, 100)
+    MAX_TOKENS = cfg_int(cfg, "ANSWER_MAX_TOKENS", MAX_TOKENS, 200, 16000)
     st = load_state()
 
     if "--status" in sys.argv:
@@ -1363,18 +1431,9 @@ def main():
             print("  merged %s into %s (same person, within %d s)" % (mid, nxt[-1], BURST_SECONDS))
             continue
         # ALREADY ANSWERED IN THE GROUP. A reply published AFTER this message,
-        # to this message or to another message of the same person's burst, has
-        # answered it -- whether the bot or a reviewer wrote it.
-        hit = None
-        for target, at in covered.items():
-            if at <= d:
-                continue
-            tr = spool_by_mid.get(target) or find_spool_row(target)
-            if not tr or str(tr.get("from_id") or "?") != uid:
-                continue
-            if abs(int(tr.get("date") or 0) - d) <= BURST_SECONDS:
-                hit = target
-                break
+        # to this message itself or drafted AFTER this message for a later
+        # message of the same person's burst, has answered it.
+        hit = already_answered_by(mid, uid, d, covered, spool_by_mid)
         if hit:
             st["handled"][mid] = int(now)
             act(action="already-answered", message_id=mid, who=author, asked=text[:300],
@@ -1496,6 +1555,8 @@ def main():
 
         answer = (out.get("answer") or "").strip() or None
         conf_level = str(out.get("confidence") or "low").lower()
+        needs_review = bool(out.get("needs_review"))
+        review_reason = out.get("review_reason") or None
         rep = out.get("report") or None
 
         # A CHAIN PROBLEM IS CHECKED, AND FILED AS A BUG WITH THE MEASUREMENT.
@@ -1521,14 +1582,14 @@ def main():
         held_why = None
         if answer:
             held_why = guard(answer)
-            if not held_why and conf_level == "low":
-                held_why = "the model was not confident"
             if not held_why and not live:
                 held_why = "shadow mode — nothing is posted yet"
 
         send_failed = False
         if answer and not held_why:
             dest = dest_for(r.get("chat"))
+            reasons = hold_reasons(text, answer, conf_level, rep, r, recent_thread(r),
+                                   needs_review=needs_review, review_reason=review_reason)
             if dest is None:
                 # Relayed from a chat this bot is not allowed to answer. Say so
                 # loudly rather than silently dropping it: it means the poller
@@ -1537,12 +1598,11 @@ def main():
                             "(chat %s) -- NOT answered" % r.get("chat"))
                 st["held"] += 1
                 print("  held %s: %s" % (mid, held_why), file=sys.stderr)
-            elif reply(tg, r.get("message_id"), answer, dest,
-                       hold=hold_reasons(text, answer, conf_level, rep, r, recent_thread(r))):
+            elif reply(tg, r.get("message_id"), answer, dest, hold=reasons):
                 act(action="queued-for-approval", message_id=mid, who=author,
                     asked=text[:300], answer=answer[:600],
                     model=used_model, confidence=conf_level,
-                    hold="; ".join(hold_reasons(text, answer, conf_level, rep, r, recent_thread(r))) or None)
+                    hold="; ".join(reasons) or None)
                 posted += 1
                 # QUEUED, not answered. At this moment the words are in the
                 # approval queue and may never be published. `answered` is left

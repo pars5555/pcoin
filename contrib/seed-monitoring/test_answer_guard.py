@@ -73,6 +73,8 @@ with open(qpath, "w", encoding="utf-8") as fh:
     # feature then did nothing in production for four hours.
     json.dump({"items": [
         {"dest": "group", "state": "published", "published_at": 1000, "text": "EARLIER REPLY ONE"},
+        {"dest": "group", "state": "awaiting", "created": 1220, "reply_to": "2", "text": "QUEUED DRAFT FOR TWO"},
+        {"dest": "group", "state": "pending", "created": 1290, "reply_to": "4", "text": "SELF DRAFT FOR FOUR"},
         {"dest": "group", "state": "cancelled", "published_at": 1100, "text": "CANCELLED DRAFT"},
         {"dest": "channel", "state": "published", "published_at": 1150, "text": "CHANNEL POST"},
         {"dest": "group", "state": "published", "published_at": 5000, "text": "LATER REPLY"},
@@ -86,12 +88,14 @@ spool = [
 row = {"chat": CHAT, "message_id": 4, "date": 1300}
 thread = ans.recent_thread(row, spool=spool)
 check(any("EARLIER REPLY ONE" in l and l.startswith("PCoin (you") for l in thread), "own published reply is in the thread")
+check(any("QUEUED DRAFT FOR TWO" in l and "ALREADY QUEUED" in l for l in thread), "awaiting draft for earlier msg is in the thread")
+check(not any("SELF DRAFT FOR FOUR" in l for l in thread), "pending draft for the same message is excluded")
 check(not any("CANCELLED DRAFT" in l for l in thread), "a cancelled draft is not")
 check(not any("CHANNEL POST" in l for l in thread), "a post to another destination is not")
 check(not any("LATER REPLY" in l for l in thread), "a reply from after the question is not")
 check(not any("another chat" in l for l in thread), "another chat's messages are not")
 order = [l.split(": ", 1)[1] for l in thread]
-check(order == ["first question", "EARLIER REPLY ONE", "follow-up"], "in time order: %r" % order)
+check(order == ["first question", "EARLIER REPLY ONE", "follow-up", "QUEUED DRAFT FOR TWO"], "in time order: %r" % order)
 ans.APPROVE_QUEUE = os.path.join(tmp, "missing.json")
 check(ans.recent_thread(row, spool=spool) == ["Tony: first question", "Tony: follow-up"],
       "an unreadable queue degrades to the spool only, no error")
@@ -118,22 +122,29 @@ check("not an official PCoin statement" in ctx_other and "Some Coin" in ctx_othe
 
 # ---- 5. which drafts must WAIT for the owner (hold) -------------------------
 H = ans.hold_reasons
+# Routine, official, and medium-confidence replies auto-approve (return []):
 check(H("How do I install the Windows miner?", "Open PowerShell and paste: irm https://pc.am/dl/install.ps1 | iex", "high", None, {}) == [],
       "a plain how-to answer is not held")
-check(H("Is this a scam DM?", "Nobody from PCoin will ever DM you first or ask for your recovery phrase.", "high", None, {}) == [],
-      "a scam warning is not held")
-check(any("money" in w for w in H("When is my withdrawal paid?", "Withdrawals are sent by hand within 24 hours.", "high", None, {})),
-      "a withdrawal answer is held")
-check(any("mining defaults" in w for w in H("Solo mining", "Solo takes weeks or months; the pool is the default.", "high", None, {})),
-      "a mining-default answer is held")
-check(any("denies" in w for w in H("Is the pinned counter real?", "The project has never tied a listing to purchases; it is not official.", "high", None, {})),
-      "a denial is held")
-check(any("confident" in w for w in H("hi", "Hello!", "medium", None, {})), "medium confidence is held")
-check(any("disputing" in w for w in H("that's wrong", "Sorry.", "high", None, {"reply_to_from": "PCoin (@PCoinPCNBot)"})),
-      "a DISPUTE replying to the bot is held")
-check(any("disputing" in w for w in H("You said it was banned, that is not true", "ok", "high", None, {}, ["PCoin (you, an earlier reply that WAS posted): x"])),
-      "a dispute after a bot reply in the thread is held")
-# Narrowed 2026-11-20: a plain follow-up to the bot is no longer held for that reason alone.
+check(H("I'm having trouble holding peers on one PC.", "Allow PCoin through Windows Firewall and restart.", "medium", None, {}) == [],
+      "medium confidence troubleshooting is NOT held")
+check(H("When is my withdrawal paid?", "Withdrawals are sent by hand within 48 hours of the request.", "high", None, {}) == [],
+      "standard withdrawal timing FAQ is NOT held")
+check(H("any updates on Exchanges yet?", "The pinned Road to exchange listing post in @PCoinPCN counts every $20+ purchase toward 1,000.", "high", None, {}) == [],
+      "official listing counter FAQ is NOT held")
+check(H("Bitcoin @ 55k", "Noted — for PCoin's live rate check https://price.pc.am and https://exchange.pc.am.", "medium", None, {}) == [],
+      "price-page redirect is NOT held")
+check(H("Interested in promoting your project on Telegram?", "Thanks — please send details through https://pc.am/contact/.", "high", None, {}) == [],
+      "promo offer redirect to pc.am/contact is NOT held")
+check(H("What are the minimum system requirements?", "Any 64-bit CPU with 4 GB RAM works; minimum 2 GB free.", "high", None, {}) == [],
+      "a hardware 'minimum' is not held")
+check(H("What is the minimum withdrawal?", "See LIVE FACTS on exchange.pc.am.", "high", None, {}) == [],
+      "standard minimum-withdrawal info is NOT held")
+check(H("Is Rabid pool good?", "Rabid Mining is one of the independent pools listed on the pc.am home page, with a 1% pool fee.", "high", None, {}) == [],
+      "pools listed on pc.am + pool fee is not held")
+check(H("How much shares and coins?", "Shares convert when the pool finds a 50 PCN block reward; paste your payout address into https://explorer.pc.am.", "high", None, {}) == [],
+      "payout address + block reward in mining explanation is not held")
+check(H("Can I mine solo?", "Yes — solo mining is built into the PCoin node and Windows/Android miner apps; see https://pc.am/mining/.", "high", None, {}) == [],
+      "explaining solo mining is not held")
 BT_ANS = ("The BitcoinTalk account that posted PCoin's announcement was banned by the forum's moderators on 9 September 2026; "
           "the appeal is pending and nothing about PCoin itself changed. Official news lives in @PCoinPCN and https://pc.am.")
 check(H("Please update in bitcointalk and other forum . We need community", BT_ANS, "high", None,
@@ -142,35 +153,39 @@ check(H("Please update in bitcointalk and other forum . We need community", BT_A
 check(H("Please flag it for a person", "Understood, thanks.", "high", None, {},
         ["PCoin (you, an earlier reply that WAS posted): x"]) == [],
       "asking for a person after a bot reply is not held for dispute")
+
+# Only very low confidence, scams, asking money / missing funds, or very bad messages HOLD:
+check(any("very low confidence" in w for w in H("Linux wallet?", "I'm not sure.", "low", None, {})),
+      "very low confidence IS held")
+check(any("scam" in w for w in H("Is this a scam DM?", "Nobody from PCoin will ever DM you first.", "high", None, {})),
+      "scam-related message IS held")
+_crpt_reasons = H(
+    "Going on 6 days for a withdraw now. Starting to feel like a scam.",
+    "I'm sorry — yours will be checked.", "medium", {"kind": "bug", "summary": "x"}, {})
+check(any("scam" in w for w in _crpt_reasons) and any("asking for money" in w for w in _crpt_reasons),
+      "overdue withdrawal + scam complaint IS held")
+check(any("asking for money" in w for w in H("Give me some free PCN coins please", "There is no airdrop or giveaway.", "high", None, {})),
+      "asking for free coins IS held")
+check(any("asking for money" in w for w in H("Where is my withdrawal? It never arrived.", "A person will check it.", "high", {"kind": "bug", "summary": "x"}, {})),
+      "missing/unarrived withdrawal complaint IS held")
+check(any("asking for money" in w for w in H("Send coins to pc1qexample please", "Nothing is sent to addresses in chat.", "high", None, {})),
+      "address begging IS held")
+check(any("hostile" in w for w in H("This project is fucking bullshit", "Please keep chat respectful.", "high", None, {})),
+      "hostile/profane message IS held")
+check(any("hostile" in w for w in H("Are US citizens blocked by sanctions or KYC?", "No public page covers country rules.", "low", {"kind": "question", "summary": "x"}, {})),
+      "legal/sanctions/KYC question IS held")
+check(any("disputing" in w for w in H("that's wrong", "Sorry.", "high", None, {"reply_to_from": "PCoin (@PCoinPCNBot)"})),
+      "a DISPUTE replying to the bot is held")
+check(any("disputing" in w for w in H("You said it was banned, that is not true", "ok", "high", None, {}, ["PCoin (you, an earlier reply that WAS posted): x"])),
+      "a dispute after a bot reply in the thread is held")
 check(any("disputing" in w for w in H("you are lying", "Understood.", "high", None, {"reply_to_from": "PCoin (@PCoinPCNBot)"})),
-      "an accusation replying to the bot is still held")
-check(any("money" in w for w in H("is the bot wrong about my withdrawal fee?", "The fee is shown on the withdraw page.", "high", None,
-                                  {"reply_to_from": "PCoin (@PCoinPCNBot)"})),
-      "a money topic replying to the bot is still held")
-check(H("What are the minimum system requirements?", "Any 64-bit CPU with 4 GB RAM works; minimum 2 GB free.", "high", None, {}) == [],
-      "a hardware 'minimum' is not mistaken for a money minimum")
-check(any("money" in w for w in H("What is the minimum withdrawal?", "See the withdrawal page.", "high", None, {})),
-      "a withdrawal minimum is still held")
+      "an accusation replying to the bot is held")
 check(any("follow up" in w for w in H("my miner is stuck", "A person will look into it.", "high", None, {})),
       "a promise of a person with no report is held")
 check(not any("follow up" in w for w in H("my miner is stuck", "A person will look into it.", "high", {"kind": "bug", "summary": "x"}, {})),
       "the same promise WITH a report is not held for that reason")
-
-# Benign mining answers must NOT false-positive HOLD_TOPIC / HOLD_MINING:
-check(H("Is Rabid pool good?",
-        "Rabid Mining is one of the independent pools listed on the pc.am home page, with a 1% pool fee.",
-        "high", None, {}) == [],
-      "pools listed on pc.am + pool fee is not misread as exchange listing/money")
-check(H("How much shares and coins?",
-        "Shares convert when the pool finds a 50 PCN block reward; paste your payout address into https://explorer.pc.am to check your hash rate.",
-        "high", None, {}) == [],
-      "payout address + block reward + hash rate in a mining explanation is not held")
-check(H("Can I mine solo?",
-        "Yes — solo mining is built into the PCoin node and Windows/Android miner apps; see https://pc.am/mining/.",
-        "high", None, {}) == [],
-      "encouraging/explaining solo mining without default/ETA claims is not held")
-check(any("money" in w for w in H("Are you listed on CoinGecko?", "Not listed on CoinGecko yet.", "high", None, {})),
-      "tracker/exchange 'listed on CoinGecko' IS still held")
+check(any("flagged for owner review" in w for w in H("Normal text", "Normal reply", "high", None, {}, needs_review=True, review_reason="scam")),
+      "model needs_review flag IS held")
 
 # Private DM destination & watcher fallthrough:
 check(ans.dest_for("tgdm:123456789") == "tgdm:123456789", "tgdm:<positive_id> maps to private DM destination")
@@ -211,6 +226,34 @@ check(ans.guard("My recovery phrase: abandon ability able about above absent") =
       "recovery phrase with colon and words IS still held as a phrase")
 check(ans.guard("His seed phrase is abandon ability able about above absent absorb abstract") == "a phrase",
       "6+ lowercase words after 'seed phrase is' IS still held as a phrase")
+
+# ---- 8. already-answered burst guard (ROSLA #973/#975 regression) ----------
+qpath2 = os.path.join(tmp, "queue-burst.json")
+with open(qpath2, "w", encoding="utf-8") as fh:
+    json.dump({"items": [
+        # Reply to #973 drafted at 1060 (BEFORE #975 at 1100), auto-published at 1660
+        {"dest": "group", "state": "published", "reply_to": 973, "created": 1060, "published_at": 1660, "text": "Glad it worked."},
+        # Reply to #201 drafted at 2120 (AFTER #200 at 2000), published at 2720
+        {"dest": "group", "state": "published", "reply_to": 201, "created": 2120, "published_at": 2720, "text": "Combined answer."},
+    ]}, fh)
+ans.APPROVE_QUEUE = qpath2
+cov = ans.published_replies_by_target()
+check(cov.get("973") == (1060, 1660), "published_replies_by_target records (created, published) tuple")
+burst_spool = {
+    "973": {"message_id": 973, "from_id": 42, "date": 1000},
+    "975": {"message_id": 975, "from_id": 42, "date": 1100},
+    "200": {"message_id": 200, "from_id": 77, "date": 2000},
+    "201": {"message_id": 201, "from_id": 77, "date": 2060},
+    "202": {"message_id": 202, "from_id": 99, "date": 2000},
+}
+check(ans.already_answered_by("973", 42, 1000, cov, burst_spool, lookup=lambda m: None) == "973",
+      "exact reply to #973 marks #973 already-answered")
+check(ans.already_answered_by("975", 42, 1100, cov, burst_spool, lookup=lambda m: None) is None,
+      "reply to earlier #973 drafted BEFORE #975 does NOT swallow #975")
+check(ans.already_answered_by("200", 77, 2000, cov, burst_spool, lookup=lambda m: None) == "201",
+      "reply drafted AFTER #200 for later burst msg #201 covers #200")
+check(ans.already_answered_by("202", 99, 2000, cov, burst_spool, lookup=lambda m: None) is None,
+      "reply to user 77's #201 does NOT swallow user 99's #202")
 
 print()
 print("%d FAILED" % len(FAILS) if FAILS else "ALL PASSED")

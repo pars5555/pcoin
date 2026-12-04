@@ -642,9 +642,9 @@ def block(c):
             cap += (" In PCN the minimum is %s PCN right now (it moves with the price)." % n(mp, 0)
                     if mp is not None else
                     " The minimum in PCN could not be worked out just now -- give it in dollars only.")
-        out.append("WITHDRAWALS: minimum %s, paid by hand within %s hours. Fees: USDT on TRON "
+        out.append("WITHDRAWALS: minimum %s, processed by hand in weekend batches (payouts on weekends). Fees: USDT on TRON "
                    "$%s, USDT on BNB Smart Chain $%s, PCN %s. Two-factor is required first.%s"
-                   % (mins, w.get("turnaroundHours"),
+                   % (mins,
                       n(w.get("feeTrc20Usd"), 2), n(w.get("feeBep20Usd"), 2),
                       "free" if str(w.get("feePcn")) in ("0", "0.0") else w.get("feePcn"), cap))
         out.append("ORDER BOOK NOW: best bid $%s, best ask $%s, last trade $%s, 24h volume %s PCN "
