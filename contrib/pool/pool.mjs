@@ -48,6 +48,7 @@ import { randomBytes } from 'node:crypto';
 import {
   addressToScript, assertBech32Checksum, buildCoinbase, merkleRoot, buildHeader,
   serializeBlock, bitsToTarget, scaleTarget, sha256d, nextDiffFactor, maxFactorForWeight,
+  isPqV2Script, dustLimitForAddress,
 } from './block.mjs';
 import { Store, loadConfig, pcn, buildPayoutOutputs } from './store.mjs';
 import { createApi } from './api.mjs';
@@ -359,7 +360,27 @@ const state = {
   accepted: 0,          // this process's counters; the ledger lives in SQLite
   blocksFound: 0,
   storeDown: null,      // set to a reason if the store dies
+  pqV2Active: Boolean(CFG.allowPqV2), // true once pqv2 soft fork is active on chain (or forced in config)
 };
+
+async function refreshDeploymentState() {
+  if (CFG.allowPqV2) {
+    state.pqV2Active = true;
+    return;
+  }
+  try {
+    const info = await cliJson(['getdeploymentinfo']);
+    const active = Boolean(info?.deployments?.pqv2?.active);
+    if (active !== state.pqV2Active) {
+      state.pqV2Active = active;
+      log(`pqv2 deployment state -> ${active ? 'ACTIVE (pc1z… payouts enabled)' : 'inactive (pc1q… only)'}`);
+    }
+  } catch {
+    // Fail closed if the node is an older build without pqv2 or unreachable:
+    // keep the last known state (false at startup) so pre-activation payouts
+    // can never land on an unactivated witness v2 output.
+  }
+}
 
 const shareTargetFor = (m) => scaleTarget(state.netTarget, m.diffFactor);
 
@@ -492,6 +513,7 @@ async function refreshTemplate() {
         scriptOf: (addr) => addressToScript(addr, CFG.hrp),
         poolScript: state.script,
         dustLimit: BigInt(CFG.dustLimit ?? 294),
+        dustLimitOf: (addr) => dustLimitForAddress(addr, BigInt(CFG.dustLimit ?? 294)),
       });
     } catch (e) {
       payoutErr = e;
@@ -538,6 +560,7 @@ async function refreshTemplate() {
 
     if (changed) {
       log(`tip -> height ${t.height - 1}, next ${t.height}, bits ${t.bits}`);
+      await refreshDeploymentState();
       state.jobs.clear();          // work on a stale tip is wasted
       pushJobs('new tip');
     }
@@ -1016,7 +1039,13 @@ const server = net.createServer((sock) => {
       // addressToScript goes FIRST so a wrong network or a taproot pc1p
       // address is refused with its real reason; checked first, the
       // bech32 constant would reject a pc1p as "a typo", which it is not.
-      try { addressToScript(login, CFG.hrp); assertBech32Checksum(login); }
+      try {
+        const script = addressToScript(login, CFG.hrp);
+        assertBech32Checksum(login);
+        if (isPqV2Script(script) && !state.pqV2Active) {
+          throw new Error('quantum-resistant pc1z… addresses are not active on this network yet; use pc1q… until activation');
+        }
+      }
       catch (e) { send(sock, { id: msg.id, error: { code: -1, message: `bad payout address: ${e.message}` } }); sock.end(); return; }
 
       if (loginTimer) { clearTimeout(loginTimer); loginTimer = null; }
@@ -1134,6 +1163,11 @@ const server = net.createServer((sock) => {
   // noticed within a minute; one quietly paying a dead script is not.
   assertBech32Checksum(CFG.poolAddress);
   state.script = addressToScript(CFG.poolAddress, CFG.hrp);
+  await refreshDeploymentState();
+  if (isPqV2Script(state.script) && !state.pqV2Active) {
+    log('FATAL poolAddress is witness v2 (pc1z…) before pqv2 activation; refusing to start');
+    process.exit(1);
+  }
   log(`pool pays ${CFG.poolAddress}, fee ${CFG.feeBasisPoints / 100}% off the block reward`);
   log(`PPLNS window N = ${CFG.pplns.windowMultiplier}x one block's work; maturity ${CFG.pplns.maturity} blocks`);
   log('PAYOUTS ARE MADE BY THE COINBASE: each block pays its miners directly.');

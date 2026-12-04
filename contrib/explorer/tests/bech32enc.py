@@ -31,6 +31,10 @@ def p2tr(key32, hrp="pc"):
     return bech32_encode(hrp, [1] + _convertbits(list(key32), 8, 5), "bech32m")
 
 
+def p2pqv2(prog32, hrp="pc"):
+    return bech32_encode(hrp, [2] + _convertbits(list(prog32), 8, 5), "bech32m")
+
+
 def address_n(i, hrp="pc"):
     """A deterministic, distinct, valid P2WPKH address for index `i`."""
     return p2wpkh(bytes([(i + 7) % 251] * 20), hrp)

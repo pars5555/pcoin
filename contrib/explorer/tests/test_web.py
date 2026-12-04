@@ -764,11 +764,17 @@ class AddressDecodingTests(unittest.TestCase):
 
     def test_witness_versions(self):
         self.assertEqual(addr.classify(p2tr(b"\x03" * 32)), "P2TR")
-        from .bech32enc import p2wsh
+        from .bech32enc import p2wsh, p2pqv2
         self.assertEqual(addr.classify(p2wsh(b"\x04" * 32)), "P2WSH")
+        pq = p2pqv2(b"\x05" * 32)
+        self.assertTrue(pq.startswith("pc1z"))
+        self.assertEqual(addr.classify(pq), "P2PQv2")
+        self.assertEqual(addr.classify(p2pqv2(b"\x05" * 32, hrp="tpc"), "test"), "P2PQv2")
+        self.assertEqual(addr.classify(p2pqv2(b"\x05" * 32, hrp="pcrt"), "regtest"), "P2PQv2")
+        self.assertIsNone(addr.classify(p2pqv2(b"\x05" * 32, hrp="tpc"), "main"))
 
     def test_bech32m_and_bech32_are_not_interchangeable(self):
-        """A v0 program encoded with the bech32m constant is invalid, and a v1
+        """A v0 program encoded with the bech32m constant is invalid, and a v1/v2
         program encoded with the bech32 constant is too. Accepting either would
         make two different strings look like the same address."""
         from .bech32enc import bech32_encode
@@ -777,8 +783,11 @@ class AddressDecodingTests(unittest.TestCase):
                                  "bech32m")
         v1_wrong = bech32_encode("pc", [1] + _convertbits(list(b"\x06" * 32), 8, 5),
                                  "bech32")
+        v2_wrong = bech32_encode("pc", [2] + _convertbits(list(b"\x07" * 32), 8, 5),
+                                 "bech32")
         self.assertIsNone(addr.classify(v0_wrong))
         self.assertIsNone(addr.classify(v1_wrong))
+        self.assertIsNone(addr.classify(v2_wrong))
 
     def test_single_character_change_is_rejected(self):
         a = p2wpkh(b"\x07" * 20)

@@ -137,11 +137,12 @@ export function splitPot(pot, entries) {
  * @returns {{outputs, fee, dropped, windowWeight, paid}}
  */
 export function buildPayoutOutputs({ value, feeBasisPoints, entries, scriptOf,
-                                     poolScript, dustLimit = 294n }) {
+                                     poolScript, dustLimit = 294n, dustLimitOf = null }) {
   const V = BigInt(value);
   if (V <= 0n) throw new Error(`coinbase value ${value} is not positive`);
   const fee = feeOf(V, BigInt(feeBasisPoints));
   const pot = V - fee;
+  const limitOf = typeof dustLimitOf === 'function' ? dustLimitOf : (() => dustLimit);
 
   let live = entries.filter((e) => e.weight > 0n);
   const dropped = [];
@@ -149,7 +150,7 @@ export function buildPayoutOutputs({ value, feeBasisPoints, entries, scriptOf,
   for (let pass = 0; pass < 64; pass++) {
     if (!live.length) { amounts = []; break; }
     const r = splitPot(pot, live);
-    const under = r.amounts.filter((a) => a.amount < dustLimit);
+    const under = r.amounts.filter((a) => a.amount < limitOf(a.miner));
     if (!under.length) { amounts = r.amounts; break; }
     for (const u of under) dropped.push({ miner: u.miner, wouldHave: u.amount });
     const drop = new Set(under.map((u) => u.miner));

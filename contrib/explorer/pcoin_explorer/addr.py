@@ -162,7 +162,7 @@ def classify(text, chain="main"):
     """Name the address type, or None if `text` is not a valid PCoin address
     on `chain`.
 
-    Returns one of: 'P2PKH', 'P2SH', 'P2WPKH', 'P2WSH', 'P2TR',
+    Returns one of: 'P2PKH', 'P2SH', 'P2WPKH', 'P2WSH', 'P2TR', 'P2PQv2',
     'witness_v<N>'.
     """
     if not text:
@@ -174,6 +174,8 @@ def classify(text, chain="main"):
             return "P2WPKH" if len(program) == 20 else "P2WSH"
         if version == 1 and len(program) == 32:
             return "P2TR"
+        if version == 2 and len(program) == 32:
+            return "P2PQv2"
         return "witness_v%d" % version
     body = base58_decode_check(text)
     if body is not None and len(body) == 21:

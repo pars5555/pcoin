@@ -80,7 +80,7 @@ RECOMMENDED_SAT_PER_KVB = 1000
 # RPC reports, so these are stated with their derivation rather than observed.
 DUST_RELAY_TX_FEE_SAT_PER_KVB = 3000
 _DUST_SIZES = {"p2wpkh": 31 + 67, "p2tr": 43 + 57.5, "p2pkh": 34 + 148,
-               "p2sh": 32 + 148, "p2wsh": 43 + 67}
+               "p2sh": 32 + 148, "p2wsh": 43 + 67, "pqv2": 43 + 2041}
 
 
 def iso(ts):

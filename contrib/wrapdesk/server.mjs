@@ -1367,7 +1367,7 @@ const REDEEM_JS = String.raw`
     var prog = convertBits(data.slice(1, -6), 5, 8);
     if (!prog || ver > 16 || prog.length < 2 || prog.length > 40) return { ok: false, why: 'malformed' };
     if (ver === 0 && prog.length !== 20 && prog.length !== 32) return { ok: false, why: 'malformed' };
-    return { ok: true, kind: ver === 0 ? (prog.length === 20 ? 'native SegWit (pc1q…)' : 'SegWit script (pc1q…)') : ver === 1 ? 'Taproot (pc1p…)' : 'SegWit v' + ver };
+    return { ok: true, kind: ver === 0 ? (prog.length === 20 ? 'native SegWit (pc1q…)' : 'SegWit script (pc1q…)') : ver === 1 ? 'Taproot (pc1p…)' : (ver === 2 && prog.length === 32) ? 'quantum-resistant SegWit v2 (pc1z…)' : 'SegWit v' + ver };
   }
   var B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
   function checkBase58(a) {

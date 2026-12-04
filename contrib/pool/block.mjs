@@ -83,8 +83,8 @@ function pushInt(n) {
  * and the pool's own address at startup), and shares already recorded age out
  * of the window on their own.
  *
- * Witness v0 only (the pool pays P2WPKH only), so the constant is bech32's 1,
- * not bech32m's 0x2bc830a3.
+ * Witness v0 uses bech32 (constant 1, BIP-173); witness v2 (`pc1z…` PQ v2)
+ * uses bech32m (constant 0x2bc830a3, BIP-350).
  */
 export function assertBech32Checksum(addr) {
   const CHARSET = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l';
@@ -102,21 +102,44 @@ export function assertBech32Checksum(addr) {
   for (const c of hrp) values.push(c.charCodeAt(0) >> 5);
   values.push(0);
   for (const c of hrp) values.push(c.charCodeAt(0) & 31);
+  const data = [];
   for (const ch of a.slice(pos + 1)) {
     const v = CHARSET.indexOf(ch);
     if (v < 0) throw new Error(`bad bech32 character '${ch}'`);
+    data.push(v);
     values.push(v);
   }
+  const version = data[0];
+  const want = version === 0 ? 1 : 0x2bc830a3;
   let chk = 1;
   for (const v of values) {
     const top = chk >>> 25;
     chk = (((chk & 0x1ffffff) << 5) ^ v) >>> 0;
     for (let i = 0; i < 5; i++) if ((top >>> i) & 1) chk = (chk ^ GEN[i]) >>> 0;
   }
-  if (chk !== 1) {
+  if (chk !== want) {
     throw new Error('the address checksum is wrong -- it has a typo. Coins sent to it could '
       + 'never be spent, so the pool refuses it. Copy the address again from your wallet.');
   }
+}
+
+export const PQ_V2_DUST_SAT = 6252n;
+
+export function isPqV2Script(script) {
+  return Buffer.isBuffer(script) && script.length === 34 && script[0] === 0x52 && script[1] === 0x20;
+}
+
+export function isPqV2Address(addr) {
+  if (typeof addr !== 'string') return false;
+  const lower = addr.toLowerCase();
+  const pos = lower.lastIndexOf('1');
+  return pos >= 1 && pos + 1 < lower.length && lower[pos + 1] === 'z';
+}
+
+export function dustLimitForAddress(addr, baseDust = 294n) {
+  const base = BigInt(baseDust);
+  if (isPqV2Address(addr)) return base > PQ_V2_DUST_SAT ? base : PQ_V2_DUST_SAT;
+  return base;
 }
 
 export function addressToScript(addr, expectHrp = 'pc') {
@@ -142,7 +165,9 @@ export function addressToScript(addr, expectHrp = 'pc') {
   if (data.length < 7) throw new Error('bech32 payload too short');
   const payload = data.slice(0, -6);          // drop the checksum
   const version = payload[0];
-  if (version !== 0) throw new Error(`witness v${version} not supported; pool pays P2WPKH only`);
+  if (version !== 0 && version !== 2) {
+    throw new Error(`witness v${version} not supported; pool pays pc1q… (P2WPKH) and pc1z… (PQ v2) only`);
+  }
 
   // 5-bit groups -> 8-bit bytes
   let acc = 0, bits = 0;
@@ -151,8 +176,16 @@ export function addressToScript(addr, expectHrp = 'pc') {
     acc = (acc << 5) | v; bits += 5;
     while (bits >= 8) { bits -= 8; prog.push((acc >> bits) & 0xff); }
   }
-  if (prog.length !== 20) throw new Error(`witness program is ${prog.length} bytes, expected 20`);
-  return Buffer.concat([Buffer.from([0x00, 0x14]), Buffer.from(prog)]);
+  if (version === 0) {
+    if (prog.length !== 20) throw new Error(`witness program is ${prog.length} bytes, expected 20`);
+    return Buffer.concat([Buffer.from([0x00, 0x14]), Buffer.from(prog)]);
+  }
+  // Witness v2 (SegWit v2 PQ, OP_2 <32-byte program>, Bech32m pc1z…)
+  if (bits >= 5 || ((acc << (8 - bits)) & 0xff) !== 0) {
+    throw new Error('invalid bech32m witness program padding');
+  }
+  if (prog.length !== 32) throw new Error(`witness v2 program is ${prog.length} bytes, expected 32`);
+  return Buffer.concat([Buffer.from([0x52, 0x20]), Buffer.from(prog)]);
 }
 
 /**
