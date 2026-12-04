@@ -119,8 +119,12 @@ public:
         // Expect a one-off ~2x difficulty DROP at this height; that is correct
         // behaviour (the chain is currently running ~2.2x slower than target).
         consensus.lwmaHeight = 2800;
-        // PCoin: SegWit v2 hybrid post-quantum soft fork (inactive on mainnet during prototype).
-        consensus.pqWitnessV2Height = std::numeric_limits<int>::max();
+        // PCoin: SegWit v2 hybrid post-quantum soft fork (ECDSA + NIST FIPS 205
+        // SLH-DSA-SHA2-128s, Bech32m pc1z…). Scheduled at height 24000 (~30 days
+        // from height 19603) so nodes, pools, and app-store wallets have ample
+        // upgrade lead time. Strict backwards-compatible soft fork: old miners
+        // and legacy pc1q… wallets continue working without interruption.
+        consensus.pqWitnessV2Height = 24000;
         // N trades recovery speed against difficulty noise, and it is baked into
         // consensus -- it cannot be retuned without another fork, so it is
         // chosen deliberately rather than inherited. Measured on the integer

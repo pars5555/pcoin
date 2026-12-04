@@ -256,15 +256,17 @@
     &ldquo;in progress&rdquo; without that is just a word.</p>
     <ul class="items">
       <li>
-        <h3>Quantum-resistant addresses (<code>pc1z&hellip;</code>) <span class="pill wip">In progress</span></h3>
+        <h3>Quantum-resistant addresses (<code>pc1z&hellip;</code>) <span class="pill wip">Scheduled &middot; block 24,000</span></h3>
         <p>A backwards-compatible SegWit v2 soft fork pairing <code>secp256k1</code> ECDSA with
-        lattice-free, hash-based <b>NIST FIPS 205 <code>SLH-DSA-SHA2-128s</code></b> (pure SHA-256).
-        Your existing 12/24-word recovery phrase derives both <code>pc1q&hellip;</code> and new
-        <code>pc1z&hellip;</code> addresses. Core consensus, node descriptors, pool, explorer, and
-        Windows/Android/iOS wallet code are built and verified against canonical C++ vectors
-        (<a href="/quantum/">full explainer &amp; migration overview</a>).</p>
-        <p class="gate"><b>Waiting on:</b> public testnet rehearsal, signed wallet/node release builds,
-        and scheduling the mainnet activation block height.</p>
+        lattice-free, hash-based <b>NIST FIPS 205 <code>SLH-DSA-SHA2-128s</code></b> (pure SHA-256),
+        scheduled for mainnet block <code>24,000</code> (~early January 2027). Old miners and existing
+        <code>pc1q&hellip;</code> wallets keep working uninterrupted; your existing 12/24-word recovery
+        phrase derives both <code>pc1q&hellip;</code> and new <code>pc1z&hellip;</code> addresses. Core
+        consensus, node descriptors, pool, explorer, and Windows/Android/iOS/macOS wallet code are built
+        and verified against canonical C++ vectors
+        (<a href="/quantum/">full explainer &amp; migration guide</a>).</p>
+        <p class="gate"><b>In progress:</b> shipping updated node &amp; wallet releases during the 30-day
+        pre-activation window ahead of block <code>24,000</code>.</p>
       </li>
       <li>
         <h3>Miners who are not us <span class="pill wip">In progress</span></h3>

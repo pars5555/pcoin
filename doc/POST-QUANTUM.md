@@ -188,15 +188,21 @@ from the same 12/24 recovery words.
   and unit-tested in [`src/test/slh_dsa_tests.cpp`](../src/test/slh_dsa_tests.cpp) and
   [`src/test/pq_v2_tests.cpp`](../src/test/pq_v2_tests.cpp).
 - **Activation:** Clean height-based soft fork in `src/kernel/chainparams.cpp`
-  (`consensus.pqWitnessV2Height`, mirroring `consensus.lwmaHeight`, currently `INT_MAX` on mainnet,
-  testnet, and signet; active at height `1` on regtest and overrideable via
-  `-testactivationheight=pqv2@<height>`), setting `SCRIPT_VERIFY_WITNESS_V2_PQ` once active:
-  - End-to-end regtest tests in [`test/functional/feature_pq_v2.py`](../test/functional/feature_pq_v2.py)
-    (consensus, activation boundary, forged-SLH-DSA & forged-ECDSA block rejection, reorg safety)
-    and [`test/functional/wallet_pq_v2.py`](../test/functional/wallet_pq_v2.py)
-    (descriptor wallet, `sendtoaddress`, `signrawtransactionwithwallet`, encryption/locked SQLite
-    cache reload, backup/restore, watch-only, and `createwalletdescriptor "pqv2"`).
-  - Mainnet height will be announced well in advance so nodes, pools, and wallets upgrade before activation.
+  (`consensus.pqWitnessV2Height`, mirroring `consensus.lwmaHeight`):
+  - **Mainnet:** height **`24,000`** (~30 days from height `19,603`, ~early January 2027).
+  - **Testnet3 / Testnet4 / Signet / Regtest:** height **`1`** (overrideable via
+    `-testactivationheight=pqv2@<height>`).
+  - Strict backwards-compatible soft fork: **old miners (XMRig, SRBMiner, older Windows/Android/Linux
+    miners, and unupgraded `pcoind` nodes) and legacy `pc1q…` wallets continue working uninterrupted**
+    both before and after height `24,000`.
+  - Sets `SCRIPT_VERIFY_WITNESS_V2_PQ` once active:
+    - End-to-end regtest tests in [`test/functional/feature_pq_v2.py`](../test/functional/feature_pq_v2.py)
+      (consensus, activation boundary, forged-SLH-DSA & forged-ECDSA block rejection, reorg safety),
+      [`test/functional/wallet_pq_v2.py`](../test/functional/wallet_pq_v2.py)
+      (descriptor wallet, `sendtoaddress`, `signrawtransactionwithwallet`, encryption/locked SQLite
+      cache reload, backup/restore, watch-only, and `createwalletdescriptor "pqv2"`), and
+      [`test/functional/e2e_pq_v2_ecosystem.py`](../test/functional/e2e_pq_v2_ecosystem.py)
+      (full live rehearsal across node, mining pool, explorer, API, and wallet migration).
 
 #### 3.7 Ecosystem rollout checklist
 

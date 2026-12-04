@@ -37,7 +37,8 @@ Additional response rules:
   - Discord: `https://discord.gg/dGmdwJkb9f`
   - Website: `https://pc.am` (`/mining/`, `/wallet/`, `/bounty/`, `/contact/`) — add `https://market.pc.am` and `https://exchange.pc.am` if asking about buying/trading.
 - **Key project pages:**
-  - `https://explorer.pc.am` — blocks, txids (**including live unconfirmed/mempool txids and 8+ hex prefixes**), and `pc1q...` balances.
+  - `https://explorer.pc.am` — blocks, txids (**including live unconfirmed/mempool txids and 8+ hex prefixes**), and `pc1q...` / `pc1z...` balances.
+  - `https://pc.am/quantum/` — quantum-resistant SegWit v2 (`pc1z...`) upgrade guide, activation block `24,000`, and migration FAQ.
   - `https://docs.pc.am` — developer integration guide; source & releases (`SHA256SUMS`) at `https://github.com/pars5555/pcoin`.
   - `https://market.pc.am` — direct buy at flat **PCN index + 3%**, strictly **crypto-only** via NOWPayments (USDT/USDC/BTC/supported crypto; no cards/fiat; limits in `LIVE FACTS`). `/buy` in Telegram lists options (**PCN is not sold for Telegram Stars**).
   - `https://exchange.pc.am` — PCN/USD limit-order book; `https://price.pc.am` (`https://exchange.pc.am/api/index`) — live PCN index; `https://wrapdesk.pc.am` — wrap/redeem `wPCN`.
@@ -59,6 +60,15 @@ Additional response rules:
 - **Linux:** Node and miner only — point users to the official Linux install one-liner and terminal/desktop miners on `https://pc.am/mining/` (never paste shell privilege commands in replies). By design creates no BIP39 seed phrase; `pcoin-setup` asks for a `pc1q...` payout address (e.g. from Android/Windows PCoin Wallet). Manually created CLI node wallets (`pcoin-cli createwallet`) are Bitcoin Core wallet files (`pcoin-cli backupwallet`), not BIP39 phrases. **Linux has no auto-forwarding engine and is unaffected by the v1.4.38/0.4.7 auto-forwarding fix.**
 - **iOS:** **No iPhone wallet** (no App Store, no TestFlight, no date — stop there). Browser/Telegram mini apps work; hold PCN on Android/Windows/Linux and follow `@PCoinPCN`.
 - **Recovery phrases, versions, sync & SmartScreen:** Standard BIP39 English, 12 words (Android default) or 24 words (Windows; also supported on Android), no 25th-word passphrase; write on paper (unrecoverable if lost). Quote release versions ONLY from `RELEASES` in `LIVE FACTS` (else link GitHub Releases). Full node verifies chain from genesis once (coins safe on-chain; pool mines while syncing, solo waits until synced; give no time estimate). Windows SmartScreen is an unsigned-binary reputation warning, not malware.
+
+# QUANTUM-RESISTANT UPGRADE (`pc1z…`)
+
+- **What it is:** PCoin's lattice-free, hash-based post-quantum soft fork (**SegWit v2 / `pc1z…`**, `pqv2`). Every `pc1z…` spend requires **both** a standard `secp256k1` ECDSA signature and a **NIST FIPS 205 `SLH-DSA-SHA2-128s`** hash-based signature (pure SHA-256 — zero reliance on lattice cryptography).
+- **Activation schedule:** Active from block `1` on testnet/signet; scheduled to activate on **mainnet at block `24,000`** (~early January 2027, ~30 days from early December 2026 — never invent exact calendar dates beyond ~30 days / early January 2027, and quote live chain height only from `LIVE FACTS`).
+- **Smooth for old miners & old wallets (zero forced cutoff):** Strict soft fork. Existing **`pc1q…` wallets continue working normally** before and after block `24,000` (old coins are never frozen or burned). **Old miners (SRBMiner-Multi, older Windows/Android/Linux miners) keep mining smoothly** — Stratum (`rx/pcoin`), 80-byte headers, and `pc1q…` pool/solo payout addresses do not change.
+- **Same recovery phrase, 1-click migration after block `24,000`:** Upgraded wallets derive both `pc1q…` (`m/84'/9444'/0'`) and `pc1z…` (`m/860'/9444'/0'` + `m/861'/9444'/0'`) from the **same 12/24-word recovery phrase**. Upgraded wallets stay on `pc1q…` before block `24,000` and automatically unlock `pc1z…` receiving + 1-click migration after activation. **Warn users NEVER to send mainnet PCN to a `pc1z…` address before block `24,000`** (pre-activation SegWit v2 outputs are anyone-can-spend under legacy rules).
+- **Dust & size (only if asked):** `pc1z…` hybrid spends are ~2,138 vB (vs ~141 vB for `pc1q…`), so the minimum non-dust output to `pc1z…` is `0.00006252 PCN` (`6,252` satoshis; pools carry smaller shares over until reached).
+- **Guide & spec:** Point users to `https://pc.am/quantum/` (and `https://github.com/pars5555/pcoin/blob/main/doc/POST-QUANTUM.md` for technical details).
 
 # MINING, POOLS & DECENTRALIZATION
 

@@ -221,6 +221,18 @@ node pcoin-seed-vault.mjs new --system myapp</code></pre>
   <code>pc1q…</code>. Derive <code>m/84'/9444'/0'/0/<em>index</em></code>, one index
   per user.</p>
 
+  <div class="note">
+    <p><strong>Quantum-resistant <code>pc1z…</code> addresses (SegWit v2, block 24,000):</strong>
+    PCoin activates hash-based post-quantum SegWit v2 (<code>pc1z…</code>, pairing ECDSA with
+    NIST FIPS 205 <code>SLH-DSA-SHA2-128s</code>) on mainnet at <strong>block 24,000</strong>.
+    Existing <code>pc1q…</code> deposit integrations and xpub derivations continue working unchanged
+    before and after activation. If you send or accept <code>pc1z…</code> outputs after block 24,000,
+    note the higher non-dust floor of <code>6,252</code> satoshis (<code>0.00006252 PCN</code>,
+    exposed as <code>dust_thresholds_sat.pqv2</code> on <code>/api/fees</code>) and never send
+    mainnet funds to <code>pc1z…</code> prior to activation &mdash; see
+    <a href="https://pc.am/quantum/">pc.am/quantum</a>.</p>
+  </div>
+
   <h3>Two ways to issue them</h3>
   <table>
     <tr><th>Approach</th><th>How</th><th>Trade-off</th></tr>
@@ -1013,8 +1025,8 @@ rows written during all of the above: 0</pre>
     <tr><td>Difficulty</td><td>LWMA, retargets every block from height 2800</td></tr>
     <tr><td>Block reward</td><td>50 PCN, halving every 210,000</td></tr>
     <tr><td>Coinbase maturity</td><td>100 blocks</td></tr>
-    <tr><td>Addresses</td><td><code>pc1…</code> bech32 · base58 55 / 56 / 183</td></tr>
-    <tr><td>Derivation</td><td><code>m/84'/9444'/account'/change/index</code></td></tr>
+    <tr><td>Addresses</td><td><code>pc1q…</code> bech32 (SegWit v0) · <code>pc1z…</code> bech32m (SegWit v2 PQ, block 24,000) · base58 55 / 56 / 183</td></tr>
+    <tr><td>Derivation</td><td><code>m/84'/9444'/account'/change/index</code> (v0) · <code>m/860'</code> + <code>m/861'/9444'/0'</code> (<a href="https://pc.am/quantum/">PQ v2</a>)</td></tr>
     <tr><td>Ports</td><td>P2P 9444 · RPC 9443</td></tr>
     <tr><td>Config file</td><td><code>pcoin.conf</code> — <em>not</em> bitcoin.conf</td></tr>
     <tr><td>Explorer API</td><td><a href="https://explorer.pc.am/api">explorer.pc.am/api</a></td></tr>

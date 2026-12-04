@@ -129,6 +129,29 @@
 
   <main>
 
+    <article class="entry major">
+      <div class="meta"><time>2026-12-04</time><span class="tag chain">Consensus</span></div>
+      <h2>Quantum-resistant <code>pc1z…</code> soft fork scheduled for mainnet block 24,000</h2>
+      <p><b>PCoin is activating lattice-free, hash-based post-quantum addresses (SegWit v2 / <code>pc1z…</code>) on mainnet at block 24,000</b>
+      (roughly early January 2027). Every <code>pc1z…</code> spend requires both a classical
+      <code>secp256k1</code> ECDSA signature and a NIST FIPS 205 <code>SLH-DSA-SHA2-128s</code>
+      hash-based signature built solely on SHA-256 &mdash; no reliance on lattice assumptions.
+      Testnet activates at block 1 so nodes, wallets, pools, and explorers are verified end-to-end
+      well ahead of mainnet.</p>
+      <p><b>Smooth for existing miners and wallets &mdash; zero forced cutoff.</b> SegWit v2 is a
+      strict soft fork. Existing <code>pc1q…</code> wallets keep working before and after block 24,000
+      with no coins frozen or burned, and old miners (SRBMiner-Multi and older Windows, Android, or
+      Linux miners) continue mining uninterrupted &mdash; Stratum, RandomX headers, and <code>pc1q…</code>
+      payout addresses do not change.</p>
+      <p><b>Same recovery phrase, 1-click migration after activation.</b> Upgraded wallets derive both
+      <code>pc1q…</code> and <code>pc1z…</code> from the same 12/24-word recovery phrase, stay on
+      <code>pc1q…</code> until block 24,000, and unlock <code>pc1z…</code> receiving plus 1-click
+      migration automatically once active. Do not send mainnet PCN to a <code>pc1z…</code> address
+      before block 24,000. Full upgrade guide and FAQ:
+      <a href="/quantum/">pc.am/quantum</a> &mdash; technical specification:
+      <a href="https://github.com/pars5555/pcoin/blob/main/doc/POST-QUANTUM.md" rel="noopener">doc/POST-QUANTUM.md</a>.</p>
+    </article>
+
     <article class="entry">
       <div class="meta"><time>2026-09-25</time><span class="tag infra">Price</span></div>
       <h2>The PCN price now comes from trades between users</h2>

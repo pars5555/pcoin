@@ -138,11 +138,13 @@
 
   <main>
     <div class="banner">
-      <h2>Your PCN is safe today &mdash; no action is needed yet</h2>
-      <p>No PCoin wallet has been compromised. Mainnet activation has <strong>not</strong> happened yet,
-      and wallets intentionally stay on <code>pc1q…</code> until the activation block height is reached.</p>
-      <p>Good practice right now: keep your 12/24-word recovery phrase backed up offline, and avoid reusing
-      an old <code>pc1q…</code> address after spending from it.</p>
+      <h2>Your PCN is safe today &mdash; scheduled for block <code>24,000</code> (~early January 2027)</h2>
+      <p>No PCoin wallet has been compromised. Mainnet SegWit v2 Post-Quantum activation is scheduled at
+      block <strong><code>24,000</code></strong> (~30 days of lead time). Wallets intentionally stay on
+      <code>pc1q…</code> until block <code>24,000</code> is reached.</p>
+      <p><b>Smooth upgrade for everyone:</b> This is a backwards-compatible soft fork. <b>Old miners</b>
+      (XMRig, SRBMiner, older Windows/Android/Linux miners) and <b>existing <code>pc1q…</code> wallets</b>
+      keep working uninterrupted before and after block <code>24,000</code> &mdash; there is no forced cutoff.</p>
     </div>
 
     <div class="card">
@@ -184,16 +186,25 @@
       <ul>
         <li><b>Core consensus, NIST-verified SLH-DSA &amp; node wallet (<code>pqv2()</code>)</b> <span class="pill done">Built &amp; Tested</span></li>
         <li><b>Mining pool, block explorer, API, wrap desk &amp; cold-vault sweep tools</b> <span class="pill done">Built &amp; Tested</span></li>
-        <li><b>Windows, Android &amp; iOS/macOS wallet support + 1-click migration</b> <span class="pill wip">Testing</span></li>
-        <li><b>Public testnet activation &amp; live multi-wallet rehearsal</b> <span class="pill wip">In Progress</span></li>
-        <li><b>Mainnet activation height, release binaries &amp; user migration window</b> <span class="pill todo">Upcoming</span></li>
+        <li><b>Windows, Android, iOS &amp; macOS wallet support + 1-click migration</b> <span class="pill done">Built &amp; Verified</span></li>
+        <li><b>Testnet activation (height <code>1</code>) &amp; multi-component E2E rehearsal</b> <span class="pill done">Passed</span></li>
+        <li><b>Mainnet activation at block <code>24,000</code> (~early January 2027) &amp; release rollout</b> <span class="pill wip">Scheduled</span></li>
       </ul>
     </div>
 
     <div class="card">
-      <h2>How migration will work (once mainnet activates)</h2>
-      <p><b>Do not send mainnet PCN to a <code>pc1z…</code> address before activation.</b> Once testnet verification
-      is complete and the mainnet activation block height is announced and reached:</p>
+      <h2>Old miners &amp; existing wallets keep working</h2>
+      <ul>
+        <li><b>Pool miners (XMRig, SRBMiner, older Windows/Android/Linux miners):</b> Nothing changes in the RandomX Stratum protocol. Existing miners paying to <code>pc1q…</code> keep hashing and earning payouts normally both before and after block <code>24,000</code>.</li>
+        <li><b>Existing <code>pc1q…</code> wallets:</b> Your old <code>pc1q…</code> addresses stay valid and spendable &mdash; there is no forced deadline or loss of funds if you upgrade later.</li>
+        <li><b>When you are ready after block <code>24,000</code>:</b> Upgrade your wallet, keep your same 12/24-word recovery phrase, and use the built-in <em>Move to Quantum-Resistant (pc1z)</em> button at your own pace.</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h2>How migration will work (after block <code>24,000</code>)</h2>
+      <p><b>Wait until block <code>24,000</code> activates before sending mainnet PCN to a <code>pc1z…</code> address.</b>
+      Updated wallets automatically stay on <code>pc1q…</code> beforehand and unlock <code>pc1z…</code> at block <code>24,000</code>:</p>
       <ol>
         <li><b>Update your PCoin wallet</b> (Windows, Android, iOS, macOS, or full node) from <a href="/download/">pc.am/download</a> or the official app stores.</li>
         <li><b>Your existing 12/24-word recovery phrase stays compatible</b> &mdash; upgraded wallets derive both your old <code>pc1q…</code> addresses and your new quantum-resistant <code>pc1z…</code> addresses from the same words.</li>
