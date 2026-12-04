@@ -21,9 +21,14 @@ export const TOPICS = Object.freeze({
 });
 
 export const MAX_BODY_BYTES = 16 * 1024;
-export const MAX_PER_IP_PER_HOUR = 5;
+export const MAX_PER_IP_PER_HOUR = 3;
+export const MIN_IP_COOLDOWN_MS = 30 * 1000;
 export const MAX_GLOBAL_PER_10M = 30;
+export const CHALLENGE_DIFFICULTY = 3;
+export const CHALLENGE_MIN_DWELL_MS = 3000;
+export const CHALLENGE_MAX_AGE_MS = 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
 const TEN_MIN_MS = 10 * 60 * 1000;
 
 export function parseEnvFile(filePath) {
@@ -58,10 +63,12 @@ export function validatePayload(raw) {
   if (!raw || typeof raw !== 'object') {
     return { error: 'Invalid submission.' };
   }
-  // Honeypot: bots often fill hidden "website" field.
-  const trap = typeof raw.website === 'string' ? raw.website.trim() : '';
-  if (trap.length > 0) {
-    return { honeypot: true };
+  // Honeypots: bots often fill hidden "website" or "company" fields.
+  for (const trapKey of ['website', 'company']) {
+    const trap = typeof raw[trapKey] === 'string' ? raw[trapKey].trim() : '';
+    if (trap.length > 0) {
+      return { honeypot: true, reason: `honeypot:${trapKey}` };
+    }
   }
 
   const topicKey = typeof raw.topic === 'string' && Object.hasOwn(TOPICS, raw.topic.trim())
@@ -90,6 +97,115 @@ export function validatePayload(raw) {
       message,
     },
   };
+}
+
+const URL_SHORTENERS = new Set([
+  'bit.ly', 'tinyurl.com', 't.co', 'tumy.cc', 'in.mt', 'j1d.ca',
+  'rb.gy', 'cutt.ly', 'is.gd', 'shorturl.at', 'ow.ly', 'goo.gl',
+  't.ly', 'rebrand.ly', 'tiny.cc', 's.id', 'clck.ru', 'x.co',
+]);
+
+const SPAM_PHRASES = [
+  /\b(?:unsubscribe|opt[- ]?out)\b/i,
+  /\bmoney back guarantee\b/i,
+  /\bclaim your discounted access\b/i,
+  /\blifetime access available today\b/i,
+  /\bflooding your channels\b/i,
+  /\b(?:viagra|cialis|porn|loli|xxx|casino|escort|onlyfans)\b/i,
+];
+
+// Bot mashups like "ehn@hqtjlxi.whf mw @ftmoaoli"
+const BOT_REPLY_MASHUP_RE = /\S+@\S+\.[a-z]{2,}\s+\S{1,12}\s+@\S+/i;
+const EXTRACT_URLS_RE = /https?:\/\/([^\s/]+)/gi;
+
+export function detectSpam(data) {
+  const name = String(data?.name || '');
+  const replyTo = String(data?.replyTo || '');
+  const message = String(data?.message || '');
+  const normalized = `${name}\n${replyTo}\n${message}`.replace(/[*^`~_]/g, '');
+
+  if (BOT_REPLY_MASHUP_RE.test(replyTo)) {
+    return 'bot_reply_mashup';
+  }
+  for (const rx of SPAM_PHRASES) {
+    if (rx.test(normalized)) {
+      return `spam_phrase:${rx.source.slice(0, 32)}`;
+    }
+  }
+  const hosts = [];
+  for (const m of message.matchAll(EXTRACT_URLS_RE)) {
+    const h = (m[1] || '').toLowerCase().replace(/^www\./, '').split(':')[0];
+    if (h) hosts.push(h);
+  }
+  for (const h of hosts) {
+    if (URL_SHORTENERS.has(h)) {
+      return `url_shortener:${h}`;
+    }
+  }
+  if (hosts.length >= 3 && !['promotion', 'partnership', 'bug'].includes(data?.topic)) {
+    return `excessive_urls:${hosts.length}`;
+  }
+  return null;
+}
+
+export function createChallenge(secret, now, difficulty = CHALLENGE_DIFFICULTY) {
+  const ts = String(Math.floor(now));
+  const nonce = crypto.randomBytes(12).toString('hex');
+  const payload = `${ts}.${nonce}.${difficulty}`;
+  const sig = crypto.createHmac('sha256', secret).update(payload).digest('hex').slice(0, 32);
+  return { token: `${payload}.${sig}`, difficulty };
+}
+
+export function solveChallengeForTest(token, difficulty = CHALLENGE_DIFFICULTY) {
+  const prefix = '0'.repeat(difficulty);
+  for (let i = 0; i < 2_000_000; i++) {
+    const proof = String(i);
+    const h = crypto.createHash('sha256').update(`${token}:${proof}`).digest('hex');
+    if (h.startsWith(prefix)) return proof;
+  }
+  throw new Error('Could not solve challenge');
+}
+
+export function verifyChallenge(secret, token, proof, now, {
+  minDwellMs = CHALLENGE_MIN_DWELL_MS,
+  maxAgeMs = CHALLENGE_MAX_AGE_MS,
+} = {}) {
+  if (typeof token !== 'string' || typeof proof !== 'string') {
+    return { ok: false, error: 'Security check missing. Please reload the page and try again.' };
+  }
+  const parts = token.trim().split('.');
+  if (parts.length !== 4) {
+    return { ok: false, error: 'Invalid security token. Please reload the page and try again.' };
+  }
+  const [tsStr, nonce, diffStr, sig] = parts;
+  const payload = `${tsStr}.${nonce}.${diffStr}`;
+  const expected = crypto.createHmac('sha256', secret).update(payload).digest('hex').slice(0, 32);
+  const sigBuf = Buffer.from(sig, 'utf8');
+  const expBuf = Buffer.from(expected, 'utf8');
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return { ok: false, error: 'Security check failed. Please reload the page and try again.' };
+  }
+  const ts = Number(tsStr);
+  const diff = Number(diffStr);
+  if (!Number.isFinite(ts) || !Number.isFinite(diff) || diff < 1 || diff > 6) {
+    return { ok: false, error: 'Invalid security token.' };
+  }
+  const age = now - ts;
+  if (age < minDwellMs) {
+    return { ok: false, error: 'Please wait a couple seconds before submitting.' };
+  }
+  if (age > maxAgeMs) {
+    return { ok: false, error: 'Your form session expired. Please reload the page and try again.' };
+  }
+  const proofClean = proof.trim();
+  if (!proofClean || proofClean.length > 32) {
+    return { ok: false, error: 'Security verification incomplete. Please try again.' };
+  }
+  const hash = crypto.createHash('sha256').update(`${token.trim()}:${proofClean}`).digest('hex');
+  if (!hash.startsWith('0'.repeat(diff))) {
+    return { ok: false, error: 'Security verification failed. Please reload the page and try again.' };
+  }
+  return { ok: true, nonce };
 }
 
 export function extractClientIp(req) {
@@ -228,13 +344,29 @@ export function createContactServer(options = {}) {
   const sendTelegram = options.sendTelegram || defaultSendTelegram;
   const nowFn = options.now || (() => Date.now());
   const maxPerIpPerHour = options.maxPerIpPerHour ?? MAX_PER_IP_PER_HOUR;
+  const minCooldownMs = options.minCooldownMs ?? MIN_IP_COOLDOWN_MS;
   const maxGlobalPer10m = options.maxGlobalPer10m ?? MAX_GLOBAL_PER_10M;
+  const challengeSecret = options.challengeSecret || crypto.randomBytes(32).toString('hex');
+  const challengeDifficulty = options.challengeDifficulty ?? CHALLENGE_DIFFICULTY;
+  const minDwellMs = options.minDwellMs ?? CHALLENGE_MIN_DWELL_MS;
+  const requireChallenge = options.requireChallenge ?? true;
 
   fs.mkdirSync(dataDir, { recursive: true });
   const logFile = path.join(dataDir, 'submissions.jsonl');
+  const spamFile = path.join(dataDir, 'spam.jsonl');
 
   const ipHits = new Map();
   const globalHits = [];
+  const usedNonces = new Map();
+  const recentHashes = new Map();
+
+  function logSpam(entry) {
+    try {
+      fs.appendFileSync(spamFile, JSON.stringify(entry) + '\n', { mode: 0o600 });
+    } catch (err) {
+      console.error('[pcoin-contact] failed to write spam log:', err?.message || err);
+    }
+  }
 
   function checkRateLimit(ip, now) {
     while (globalHits.length && now - globalHits[0] > TEN_MIN_MS) {
@@ -244,6 +376,10 @@ export function createContactServer(options = {}) {
       return 'Too many submissions right now. Please try again in a few minutes.';
     }
     const list = (ipHits.get(ip) || []).filter((t) => now - t <= HOUR_MS);
+    if (list.length > 0 && now - list[list.length - 1] < minCooldownMs) {
+      ipHits.set(ip, list);
+      return 'Please wait a moment before sending another message.';
+    }
     if (list.length >= maxPerIpPerHour) {
       ipHits.set(ip, list);
       return 'Too many submissions from your address. Please wait before sending another message.';
@@ -267,6 +403,11 @@ export function createContactServer(options = {}) {
       return sendJson(res, 200, { ok: true, chats: chats.length });
     }
 
+    if (req.method === 'GET' && (urlPath === '/api/contact/challenge' || urlPath === '/challenge')) {
+      const ch = createChallenge(challengeSecret, nowFn(), challengeDifficulty);
+      return sendJson(res, 200, { ok: true, ...ch });
+    }
+
     if (req.method !== 'POST' || (urlPath !== '/api/contact' && urlPath !== '/')) {
       return sendJson(res, 404, { ok: false, error: 'Not found' });
     }
@@ -278,6 +419,10 @@ export function createContactServer(options = {}) {
       }
       return sendJson(res, status, { ok: false, error: msg });
     };
+    const replySilentDrop = () => {
+      if (htmlMode) return sendRedirect(res, '/contact/?sent=1');
+      return sendJson(res, 200, { ok: true, id: 'ok' });
+    };
 
     let parsed;
     try {
@@ -288,28 +433,80 @@ export function createContactServer(options = {}) {
       return replyErr(code, code === 413 ? 'Message is too large.' : 'Could not read submission.');
     }
 
+    const ip = extractClientIp(req);
+    const now = nowFn();
+    const country = typeof req.headers['cf-ipcountry'] === 'string'
+      ? req.headers['cf-ipcountry'].trim().slice(0, 8)
+      : '';
+
     const check = validatePayload(parsed);
     if (check.honeypot) {
-      if (htmlMode) return sendRedirect(res, '/contact/?sent=1');
-      return sendJson(res, 200, { ok: true, id: 'ok' });
+      logSpam({
+        at: new Date(now).toISOString(), ip, country, reason: check.reason || 'honeypot',
+        name: String(parsed?.name || '').slice(0, 80),
+        replyTo: String(parsed?.reply_to || '').slice(0, 120),
+        messageSnippet: String(parsed?.message || '').slice(0, 300),
+      });
+      return replySilentDrop();
     }
     if (check.error) {
       return replyErr(400, check.error);
     }
 
-    const ip = extractClientIp(req);
-    const now = nowFn();
+    if (requireChallenge) {
+      const chRes = verifyChallenge(challengeSecret, parsed.form_token, parsed.form_proof, now, { minDwellMs });
+      if (!chRes.ok) {
+        return replyErr(400, chRes.error);
+      }
+      if (usedNonces.has(chRes.nonce)) {
+        return replyErr(400, 'This form submission was already sent. Please reload the page.');
+      }
+      usedNonces.set(chRes.nonce, now);
+      if (usedNonces.size > 5000) {
+        for (const [k, t] of usedNonces.entries()) {
+          if (now - t > CHALLENGE_MAX_AGE_MS) usedNonces.delete(k);
+        }
+      }
+    }
+
+    const spamReason = detectSpam(check.data);
+    if (spamReason) {
+      logSpam({
+        at: new Date(now).toISOString(), ip, country, reason: spamReason,
+        topic: check.data.topic, name: check.data.name, replyTo: check.data.replyTo,
+        messageSnippet: check.data.message.slice(0, 300),
+      });
+      return replySilentDrop();
+    }
+
+    const msgHash = crypto.createHash('sha256')
+      .update(check.data.message.toLowerCase().replace(/\s+/g, ' ').trim())
+      .digest('hex');
+    const prevAt = recentHashes.get(msgHash);
+    if (prevAt && now - prevAt < DAY_MS) {
+      logSpam({
+        at: new Date(now).toISOString(), ip, country, reason: 'duplicate_message',
+        topic: check.data.topic, name: check.data.name, replyTo: check.data.replyTo,
+        messageSnippet: check.data.message.slice(0, 300),
+      });
+      return replySilentDrop();
+    }
+
     const limitErr = checkRateLimit(ip, now);
     if (limitErr) {
       return replyErr(429, limitErr);
     }
 
+    recentHashes.set(msgHash, now);
+    if (recentHashes.size > 5000) {
+      for (const [k, t] of recentHashes.entries()) {
+        if (now - t > DAY_MS) recentHashes.delete(k);
+      }
+    }
+
     const stamp = new Date(now).toISOString();
     const dayTag = stamp.slice(0, 10).replace(/-/g, '');
     const id = `C-${dayTag}-${crypto.randomBytes(3).toString('hex')}`;
-    const country = typeof req.headers['cf-ipcountry'] === 'string'
-      ? req.headers['cf-ipcountry'].trim().slice(0, 8)
-      : '';
 
     const submission = {
       id,
