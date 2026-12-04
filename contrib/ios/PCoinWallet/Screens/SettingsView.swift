@@ -81,16 +81,22 @@ struct SettingsView: View {
                 Toggle("Receive to pc1z\u{2026} by default", isOn: $store.pqV2ReceiveEnabled)
                 if let snap = store.snapshot, snap.hasClassicalBalance {
                     NavigationLink("Move classical coins to pc1z\u{2026}") {
-                        SendView(prefilledAddress: pqAddr, sendEverythingInitially: true)
+                        SendView(
+                            prefilledAddress: pqAddr,
+                            sendEverythingInitially: true,
+                            migrationMode: true
+                        )
                     }
                 }
             } else {
                 Button("Prepare post-quantum address") {
                     pqError = nil
-                    do {
-                        try store.ensurePqAddressesReady()
-                    } catch {
-                        pqError = WalletStore.describe(error)
+                    Task {
+                        do {
+                            try await store.ensurePqAddressesReady()
+                        } catch {
+                            pqError = WalletStore.describe(error)
+                        }
                     }
                 }
             }

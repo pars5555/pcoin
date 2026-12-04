@@ -27,6 +27,7 @@ struct SendView: View {
     var prefilledAddress: String?
     var prefilledAmountSat: Int64?
     var sendEverythingInitially: Bool = false
+    var migrationMode: Bool = false
 
     @State private var address = ""
     @State private var amountText = ""
@@ -235,9 +236,14 @@ struct SendView: View {
             return
         }
         var amountSat: Int64?
-        if !sendEverything {
+        if !sendEverything && !migrationMode {
             switch Amounts.parse(amountText) {
             case .ok(let sat):
+                if case .success(let parsed) = Address.parse(address),
+                   parsed.isPqV2 && sat < store.pqV2DustSat {
+                    error = "Minimum amount for a pc1z\u{2026} address is \(Fmt.coinsSat(store.pqV2DustSat))."
+                    return
+                }
                 amountSat = sat
             case .bad(let why):
                 error = SendView.message(for: why)
@@ -247,9 +253,14 @@ struct SendView: View {
         busy = true
         Task {
             do {
-                let p = try await store.prepare(
-                    toAddress: address, amountSat: amountSat, feeRate: feeRate
-                )
+                let p: PlannedSend
+                if migrationMode {
+                    p = try await store.prepareMigrateToPqV2(feeRate: feeRate)
+                } else {
+                    p = try await store.prepare(
+                        toAddress: address, amountSat: amountSat, feeRate: feeRate
+                    )
+                }
                 await MainActor.run { plan = p; busy = false }
             } catch {
                 await MainActor.run {

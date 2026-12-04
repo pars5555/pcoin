@@ -209,20 +209,24 @@ final class WalletStore: ObservableObject {
 
     /// Unlock once to derive and cache this wallet's PQ v2 (`pc1z...`) watch window
     /// if it was not already cached (e.g., on an upgrade from a pre-PQ build).
-    func ensurePqAddressesReady() throws {
+    func ensurePqAddressesReady() async throws {
         if pqReceiveAddress != nil && !watchStore.loadPqAddresses().isEmpty { return }
         let words = try seedStore.loadMnemonic(
             reason: "Unlock to derive your post-quantum address"
         )
-        let bip39 = try Bip39.english()
-        let keys = try PcoinDerivation.accountKeys(
-            bip39: bip39, mnemonic: words, network: .mainnet
-        )
-        defer { keys.wipe() }
-        let pqAddrs = try keys.pqWatchAddresses(
-            externalCount: PcoinDerivation.pqScanFloor,
-            internalCount: PcoinDerivation.pqScanFloor
-        )
+        let pqAddrs: [WatchOnlyStore.PqWatchAddress] = try await Task.detached(
+            priority: .userInitiated
+        ) {
+            let bip39 = try Bip39.english()
+            let keys = try PcoinDerivation.accountKeys(
+                bip39: bip39, mnemonic: words, network: .mainnet
+            )
+            defer { keys.wipe() }
+            return try keys.pqWatchAddresses(
+                externalCount: PcoinDerivation.pqScanFloor,
+                internalCount: PcoinDerivation.pqScanFloor
+            )
+        }.value
         watchStore.savePqAddresses(pqAddrs)
         if let pqRecv = pqAddrs.first(where: {
             $0.chain == PcoinDerivation.chainExternal && $0.index == 0
@@ -388,25 +392,7 @@ final class WalletStore: ObservableObject {
         }
 
         let words = try seedStore.loadMnemonic(reason: S.gateSubtitle)
-        let bip39 = try Bip39.english()
-        let keys = try PcoinDerivation.accountKeys(bip39: bip39, mnemonic: words, network: .mainnet)
-        defer { keys.wipe() }
-
-        // Backfill watch-only PQ address cache if missing (e.g. upgraded wallet).
-        if watchStore.loadPqAddresses().isEmpty {
-            if let pqAddrs = try? keys.pqWatchAddresses(
-                externalCount: PcoinDerivation.pqScanFloor,
-                internalCount: PcoinDerivation.pqScanFloor
-            ) {
-                watchStore.savePqAddresses(pqAddrs)
-                if let pqRecv = pqAddrs.first(where: {
-                    $0.chain == PcoinDerivation.chainExternal && $0.index == 0
-                })?.address {
-                    prefs.pqReceiveAddress = pqRecv
-                    pqReceiveAddress = pqRecv
-                }
-            }
-        }
+        let needsPqBackfill = watchStore.loadPqAddresses().isEmpty
 
         // Keep pc1q... change pre-activation; route change to pc1z... only once
         // PQ v2 receive mode is enabled and paying a PQ v2 destination.
@@ -416,15 +402,45 @@ final class WalletStore: ObservableObject {
         } else {
             changeAddress = snap.nextChangeAddress
         }
+        let utxos = snap.utxos
 
-        return try TxBuilder.plan(
-            utxos: snap.utxos,
-            to: destination,
-            amountSat: amountSat,
-            feeRate: feeRate,
-            changeAddress: changeAddress,
-            keys: keys
-        )
+        let (planned, backfilled): (PlannedSend, [WatchOnlyStore.PqWatchAddress]?) =
+            try await Task.detached(priority: .userInitiated) {
+                let bip39 = try Bip39.english()
+                let keys = try PcoinDerivation.accountKeys(
+                    bip39: bip39, mnemonic: words, network: .mainnet
+                )
+                defer { keys.wipe() }
+
+                var pqAddrs: [WatchOnlyStore.PqWatchAddress]?
+                if needsPqBackfill {
+                    pqAddrs = try? keys.pqWatchAddresses(
+                        externalCount: PcoinDerivation.pqScanFloor,
+                        internalCount: PcoinDerivation.pqScanFloor
+                    )
+                }
+
+                let plan = try TxBuilder.plan(
+                    utxos: utxos,
+                    to: destination,
+                    amountSat: amountSat,
+                    feeRate: feeRate,
+                    changeAddress: changeAddress,
+                    keys: keys
+                )
+                return (plan, pqAddrs)
+            }.value
+
+        if let pqAddrs = backfilled {
+            watchStore.savePqAddresses(pqAddrs)
+            if let pqRecv = pqAddrs.first(where: {
+                $0.chain == PcoinDerivation.chainExternal && $0.index == 0
+            })?.address {
+                prefs.pqReceiveAddress = pqRecv
+                pqReceiveAddress = pqRecv
+            }
+        }
+        return planned
     }
 
     /// Build and sign a migration transaction sweeping all classical (`pc1q...`)
@@ -436,34 +452,46 @@ final class WalletStore: ObservableObject {
         }
 
         let words = try seedStore.loadMnemonic(reason: S.gateSubtitle)
-        let bip39 = try Bip39.english()
-        let keys = try PcoinDerivation.accountKeys(bip39: bip39, mnemonic: words, network: .mainnet)
-        defer { keys.wipe() }
+        let needsPqBackfill = watchStore.loadPqAddresses().isEmpty
+        let utxos = snap.utxos
 
-        let pqAddrText = try keys.pqReceiveAddress()
-        if watchStore.loadPqAddresses().isEmpty {
-            if let pqAddrs = try? keys.pqWatchAddresses(
-                externalCount: PcoinDerivation.pqScanFloor,
-                internalCount: PcoinDerivation.pqScanFloor
-            ) {
-                watchStore.savePqAddresses(pqAddrs)
+        let (planned, pqAddrText, backfilled): (
+            PlannedSend, String, [WatchOnlyStore.PqWatchAddress]?
+        ) = try await Task.detached(priority: .userInitiated) {
+            let bip39 = try Bip39.english()
+            let keys = try PcoinDerivation.accountKeys(
+                bip39: bip39, mnemonic: words, network: .mainnet
+            )
+            defer { keys.wipe() }
+
+            let addrText = try keys.pqReceiveAddress()
+            var pqAddrs: [WatchOnlyStore.PqWatchAddress]?
+            if needsPqBackfill {
+                pqAddrs = try? keys.pqWatchAddresses(
+                    externalCount: PcoinDerivation.pqScanFloor,
+                    internalCount: PcoinDerivation.pqScanFloor
+                )
             }
+            let destination: Address
+            switch Address.parse(addrText) {
+            case .success(let a): destination = a
+            case .failure(let f): throw SendError.badAddress(f)
+            }
+            let plan = try TxBuilder.planMigrateToPqV2(
+                utxos: utxos,
+                to: destination,
+                feeRate: feeRate,
+                keys: keys
+            )
+            return (plan, addrText, pqAddrs)
+        }.value
+
+        if let pqAddrs = backfilled {
+            watchStore.savePqAddresses(pqAddrs)
         }
         prefs.pqReceiveAddress = pqAddrText
         pqReceiveAddress = pqAddrText
-
-        let destination: Address
-        switch Address.parse(pqAddrText) {
-        case .success(let a): destination = a
-        case .failure(let f): throw SendError.badAddress(f)
-        }
-
-        return try TxBuilder.planMigrateToPqV2(
-            utxos: snap.utxos,
-            to: destination,
-            feeRate: feeRate,
-            keys: keys
-        )
+        return planned
     }
 
     /// Hand a signed transaction to the network.
