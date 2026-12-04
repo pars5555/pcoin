@@ -22,6 +22,7 @@ var PCoinCrypto = (() => {
   __export(transfer_crypto_entry_exports, {
     HDKey: () => HDKey,
     bech32: () => bech32,
+    bech32m: () => bech32m,
     hmac: () => hmac,
     mnemonicToSeedSync: () => mnemonicToSeedSync,
     pbkdf2: () => pbkdf2,
@@ -3744,6 +3745,7 @@ var PCoinCrypto = (() => {
     };
   }
   var bech32 = /* @__PURE__ */ freeze(() => genBech32("bech32"));
+  var bech32m = /* @__PURE__ */ freeze(() => genBech32("bech32m"));
 
   // ../vault/node_modules/@scure/bip32/index.js
   /*! scure-bip32 - MIT License (c) 2022 Patricio Palladino, Paul Miller (paulmillr.com) */

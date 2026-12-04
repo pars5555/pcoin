@@ -59,9 +59,11 @@
   const FEE_RATE_DEFAULT = 2;    // sat/vB
   const CHANGE_MIN_SAT = 1000;   // change above this becomes an output; at or below, it is fee
   const SEQUENCE = 0xfffffffd;
-  // Page-only: Core's relay dust threshold for a P2WPKH output at the default
-  // 3 sat/vB dust fee, (31 + 67) * 3. See contrib/explorer/pcoin_api/service.py.
+  // Page-only: Core's relay dust threshold at the default 3 sat/vB dust fee:
+  // P2WPKH: (31 + 67) * 3 = 294 sat; PQ v2 (pc1z…): (43 + 2041) * 3 = 6252 sat.
+  // See contrib/explorer/pcoin_api/service.py.
   const DUST_SAT = 294;
+  const DUST_PQ_V2_SAT = 6252;
   // wPCN issuedSupply, fixed at creation (contrib/wpcn/wrapdesk-server.mjs ISSUED).
   const WPCN_ISSUED_SAT = 50000 * 1e8;
   const MAX_SAT = 21000000 * 1e8;
@@ -146,29 +148,58 @@
   const quote = (s, shape) => (typeof s === 'string' && shape.test(s) ? '"' + s + '"' : 'that');
   const ADDRESS_LIKE = /^[A-Za-z0-9]{1,90}$/;
 
-  /** pc1q... -> the 20-byte hash it pays. Refuses anything that is not v0/20.
-   *  vault-sweep.mjs decodeAddress(), message for message. */
-  function decodeAddress(addr) {
-    let d;
-    try { d = C.bech32.decode(addr); } catch (e) { throw refuse(quote(addr, ADDRESS_LIKE) + ' is not a valid bech32 address'); }
+  /** pc1q… (v0/20B) or pc1z… (v2/32B PQ) -> { version, prog, script, canonical, dustSat, outVsize }.
+   *  vault-sweep.mjs decodeOutputAddress(), message for message. */
+  function decodeOutputAddress(addr) {
+    let d, spec;
+    try { d = C.bech32.decode(addr); spec = 'bech32'; }
+    catch (e) {
+      try { d = C.bech32m.decode(addr); spec = 'bech32m'; }
+      catch (e2) { throw refuse(quote(addr, ADDRESS_LIKE) + ' is not a valid bech32 address'); }
+    }
     if (d.prefix !== HRP) throw refuse('"' + addr + '" is not a PCoin address (prefix ' + d.prefix + ', expected ' + HRP + ')');
     const version = d.words[0];
-    if (version !== 0) throw refuse('only version-0 (pc1q…) addresses are supported; that one is version ' + version);
-    let prog;
-    // vault-sweep lets a malformed padding throw out of fromWords unhandled;
-    // here it is the same refusal with a readable reason.
-    try { prog = Uint8Array.from(C.bech32.fromWords(d.words.slice(1))); }
-    catch (e) { throw refuse('"' + addr + '" does not decode to a whole program'); }
-    if (prog.length !== 20) throw refuse('that address has a ' + prog.length + '-byte program; a pc1q… address has 20');
-    return prog;
+    if (version === 0) {
+      if (spec !== 'bech32') throw refuse('version-0 (pc1q…) addresses must use bech32, not bech32m');
+      let prog;
+      try { prog = Uint8Array.from(C.bech32.fromWords(d.words.slice(1))); }
+      catch (e) { throw refuse('"' + addr + '" does not decode to a whole program'); }
+      if (prog.length !== 20) throw refuse('that address has a ' + prog.length + '-byte program; a pc1q… address has 20');
+      return {
+        version: 0,
+        prog: prog,
+        script: concat(Uint8Array.of(0x00, 0x14), prog),
+        canonical: C.bech32.encode(HRP, [0].concat(Array.from(C.bech32.toWords(prog)))),
+        dustSat: DUST_SAT,
+        outVsize: 31,
+      };
+    }
+    if (version === 2) {
+      if (spec !== 'bech32m') throw refuse('version-2 (pc1z…) addresses must use bech32m, not bech32');
+      let prog;
+      try { prog = Uint8Array.from(C.bech32m.fromWords(d.words.slice(1))); }
+      catch (e) { throw refuse('"' + addr + '" does not decode to a whole program'); }
+      if (prog.length !== 32) throw refuse('that address has a ' + prog.length + '-byte program; a pc1z… address has 32');
+      return {
+        version: 2,
+        prog: prog,
+        script: concat(Uint8Array.of(0x52, 0x20), prog),
+        canonical: C.bech32m.encode(HRP, [2].concat(Array.from(C.bech32m.toWords(prog)))),
+        dustSat: DUST_PQ_V2_SAT,
+        outVsize: 43,
+      };
+    }
+    throw refuse('only version-0 (pc1q…) and version-2 (pc1z…) addresses are supported; that one is version ' + version);
   }
-  /** The canonical (lowercase) spelling of a valid pc1q address, or a refusal. */
+  function decodeAddress(addr) {
+    return decodeOutputAddress(addr).prog;
+  }
+  /** The canonical (lowercase) spelling of a valid pc1q/pc1z address, or a refusal. */
   function canonicalAddress(addr) {
-    const prog = decodeAddress(addr);
-    return C.bech32.encode(HRP, [0].concat(Array.from(C.bech32.toWords(prog))));
+    return decodeOutputAddress(addr).canonical;
   }
   function isAddress(addr) {
-    try { decodeAddress(addr); return true; } catch (e) { return false; }
+    try { decodeOutputAddress(addr); return true; } catch (e) { return false; }
   }
 
   /** An xpub file's contents -> the account xpub string. Public data only. */
@@ -341,7 +372,9 @@
       rd(8);
       const len = rdVar();
       const s = rd(len);
-      if (len !== 22 || s[0] !== 0x00 || s[1] !== 0x14) throw new Error('refusing to broadcast: an output is not P2WPKH');
+      const isP2wpkh = len === 22 && s[0] === 0x00 && s[1] === 0x14;
+      const isPqV2 = len === 34 && s[0] === 0x52 && s[1] === 0x20;
+      if (!isP2wpkh && !isPqV2) throw new Error('refusing to broadcast: an output is not P2WPKH or PQ v2');
     }
     for (let i = 0; i < nIn; i++) {
       if (rdVar() !== 2) throw new Error('refusing to broadcast: a witness is not [signature, public key]');
@@ -453,6 +486,7 @@
 
   // ── choosing coins (vault-sweep: the "choose coins" block) ─────────────────
   const vsizeFor = (ins, outs) => Math.ceil(10.5 + 68 * ins + 31 * outs);
+  const vsizeForOutSizes = (ins, outSizes) => Math.ceil(10.5 + 68 * ins + outSizes.reduce((s, n) => s + n, 0));
 
   /** The refusals vault-sweep makes BEFORE it reads the chain, in its order:
    *  exchange without --change-to, wpcn-reserve without consent, then the
@@ -489,8 +523,10 @@
   function planTransaction(o) {
     const pre = precheck(o);
     const system = pre.system, feeRate = pre.feeRate, to = pre.to, changeTo = pre.changeTo;
-    const toHash = decodeAddress(to);
-    const changeToHash = changeTo ? decodeAddress(changeTo) : null;
+    const toInfo = decodeOutputAddress(to);
+    const changeToInfo = changeTo ? decodeOutputAddress(changeTo) : null;
+    const changeOutVsize = changeToInfo ? changeToInfo.outVsize : 31;
+    const changeMinSat = Math.max(CHANGE_MIN_SAT, changeToInfo ? changeToInfo.dustSat : DUST_SAT);
 
     const utxos = o.utxos || [];
     const available = utxos.reduce((s, u) => s + u.value, 0);
@@ -502,29 +538,29 @@
 
     if (o.sendAll) {
       chosen = utxos.slice();
-      fee = vsizeFor(chosen.length, 1) * feeRate;
+      fee = vsizeForOutSizes(chosen.length, [toInfo.outVsize]) * feeRate;
       const value = available - fee;
       if (value <= 0) throw refuse('the whole balance (' + sat(available) + ') does not cover the fee (' + sat(fee) + ')');
-      outs = [{ value: value, script: scriptPubKey(toHash), address: to, role: 'destination' }];
+      outs = [{ value: value, script: toInfo.script, address: to, role: 'destination' }];
     } else {
       const want = o.amountSat;
       if (!Number.isSafeInteger(want) || want <= 0) throw refuse(quote(o.amountText, /^[0-9.,eE+-]{0,24}$/) + ' is not a valid amount of PCN');
       let total = 0;
       for (const u of utxos) {
         chosen.push(u); total += u.value;
-        fee = vsizeFor(chosen.length, 2) * feeRate;
+        fee = vsizeForOutSizes(chosen.length, [toInfo.outVsize, changeOutVsize]) * feeRate;
         if (total >= want + fee) break;
       }
       if (total < want + fee) {
         throw refuse('not enough: asked for ' + sat(want) + ' + ' + sat(fee) + ' fee, but only ' + sat(total) + ' is spendable here');
       }
       const change = total - want - fee;
-      outs = [{ value: want, script: scriptPubKey(toHash), address: to, role: 'destination' }];
+      outs = [{ value: want, script: toInfo.script, address: to, role: 'destination' }];
       // Dust would cost more to spend than it is worth; give it to the fee.
-      if (change > CHANGE_MIN_SAT) {
+      if (change > changeMinSat) {
         // The proof-of-backing page counts the MAIN reserve address plus the
         // deposit addresses; change on a derived address is invisible to it.
-        if (system === 'wpcn-reserve' && !changeToHash) {
+        if (system === 'wpcn-reserve' && !changeToInfo) {
           throw refuse('this would leave ' + sat(change) + ' PCN as change at a derived address.\n'
             + 'The proof-of-backing page counts the MAIN reserve address plus\n'
             + 'the deposit addresses it handed out -- it does NOT scan the whole\n'
@@ -533,8 +569,8 @@
             + 'Send the change to the main reserve address so the remainder goes\n'
             + 'back where the page can see it.');
         }
-        if (changeToHash) {
-          outs.push({ value: change, script: scriptPubKey(changeToHash), address: changeTo, role: 'change' });
+        if (changeToInfo) {
+          outs.push({ value: change, script: changeToInfo.script, address: changeTo, role: 'change' });
         } else {
           const ch = C.HDKey.fromExtendedKey(o.xpub).deriveChild(1).deriveChild(0);
           outs.push({ value: change, script: scriptPubKey(hash160(ch.publicKey)), address: addressOf(ch.publicKey), role: 'change' });
@@ -560,8 +596,8 @@
       changeOut: outs[1] || null,
       // true when the change address was chosen (vault-sweep's --change-to),
       // false when it is the wallet's own m/84'/9444'/0'/1/0.
-      changeExplicit: Boolean(changeToHash),
-      estimatedVsize: vsizeFor(chosen.length, outs.length),
+      changeExplicit: Boolean(changeToInfo),
+      estimatedVsize: vsizeForOutSizes(chosen.length, outs.map((x) => (x.script.length === 34 ? 43 : 31))),
     };
     plan.tx = {
       ins: plan.chosen.map((u) => ({ txid: u.txid, vout: u.vout, value: u.value, branch: u.branch, index: u.index, address: u.address })),
@@ -583,8 +619,9 @@
   function pageGuards(plan, ctx) {
     const c = ctx || {};
     for (const x of plan.outs) {
-      if (x.value < DUST_SAT) {
-        throw refuse('the ' + x.role + ' output would be ' + x.value + ' sat, below the ' + DUST_SAT
+      const dustLimit = (x.script.length === 34 && x.script[0] === 0x52 && x.script[1] === 0x20) ? DUST_PQ_V2_SAT : DUST_SAT;
+      if (x.value < dustLimit) {
+        throw refuse('the ' + x.role + ' output would be ' + x.value + ' sat, below the ' + dustLimit
           + '-sat dust limit; no node would relay it');
       }
     }

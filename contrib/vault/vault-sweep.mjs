@@ -64,7 +64,7 @@ import { fileURLToPath } from 'node:url';
 import * as bip39 from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { HDKey } from '@scure/bip32';
-import { bech32 } from '@scure/base';
+import { bech32, bech32m } from '@scure/base';
 import { secp256k1 as secp } from '@noble/curves/secp256k1.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -130,16 +130,48 @@ function addressOf(pubkey) {
   return bech32.encode(HRP, [0, ...bech32.toWords(hash160(pubkey))]);
 }
 
-/** pc1q… → the 20-byte hash it pays. Refuses anything that is not v0/20. */
-function decodeAddress(addr) {
-  let d;
-  try { d = bech32.decode(addr); } catch { die(`"${addr}" is not a valid bech32 address`); }
+/** pc1q… (v0/20B) or pc1z… (v2/32B PQ) → { version, prog, script, canonical, dustSat, outVsize }. */
+function decodeOutputAddress(addr) {
+  let d, spec;
+  try { d = bech32.decode(addr); spec = 'bech32'; }
+  catch {
+    try { d = bech32m.decode(addr); spec = 'bech32m'; }
+    catch { die(`"${addr}" is not a valid bech32 address`); }
+  }
   if (d.prefix !== HRP) die(`"${addr}" is not a PCoin address (prefix ${d.prefix}, expected ${HRP})`);
   const [version, ...rest] = d.words;
-  if (version !== 0) die(`only version-0 (pc1q…) addresses are supported; that one is version ${version}`);
-  const prog = Buffer.from(bech32.fromWords(rest));
-  if (prog.length !== 20) die(`that address has a ${prog.length}-byte program; a pc1q… address has 20`);
-  return prog;
+  if (version === 0) {
+    if (spec !== 'bech32') die(`version-0 (pc1q…) addresses must use bech32, not bech32m`);
+    const prog = Buffer.from(bech32.fromWords(rest));
+    if (prog.length !== 20) die(`that address has a ${prog.length}-byte program; a pc1q… address has 20`);
+    return {
+      version: 0,
+      prog,
+      script: Buffer.concat([Buffer.from([0x00, 0x14]), prog]),
+      canonical: bech32.encode(HRP, [0, ...bech32.toWords(prog)]),
+      dustSat: 294,
+      outVsize: 31,
+    };
+  }
+  if (version === 2) {
+    if (spec !== 'bech32m') die(`version-2 (pc1z…) addresses must use bech32m, not bech32`);
+    const prog = Buffer.from(bech32m.fromWords(rest));
+    if (prog.length !== 32) die(`that address has a ${prog.length}-byte program; a pc1z… address has 32`);
+    return {
+      version: 2,
+      prog,
+      script: Buffer.concat([Buffer.from([0x52, 0x20]), prog]),
+      canonical: bech32m.encode(HRP, [2, ...bech32m.toWords(prog)]),
+      dustSat: 6252,
+      outVsize: 43,
+    };
+  }
+  die(`only version-0 (pc1q…) and version-2 (pc1z…) addresses are supported; that one is version ${version}`);
+}
+
+/** Backwards-compatible wrapper returning the decoded witness program bytes. */
+function decodeAddress(addr) {
+  return decodeOutputAddress(addr).prog;
 }
 
 // ── explorer ───────────────────────────────────────────────────────────────
@@ -333,13 +365,25 @@ function selftest() {
   }
 
   // Refusing a bad destination is a safety feature, so prove it refuses.
-  for (const bad of ['bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4', 'pc1zw508d6qejxtdg4y5r3zarvaryvg6kdaj', 'nonsense']) {
+  for (const bad of [
+    'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4',
+    'pc1zw508d6qejxtdg4y5r3zarvaryvg6kdaj',
+    bech32m.encode(HRP, [1, ...bech32m.toWords(Buffer.alloc(32, 0x11))]),
+    'nonsense',
+  ]) {
     let threw = false;
     const realExit = process.exit;
     process.exit = () => { threw = true; throw new Error('refused'); };
     try { decodeAddress(bad); } catch { /* expected */ }
     process.exit = realExit;
     ok(`refuses "${bad.slice(0, 22)}…"`, String(threw), 'true');
+  }
+
+  // Valid mainnet pc1z… PQ v2 address (canonical vector from doc/pq-v2-test-vectors.json)
+  {
+    const pqAddr = 'pc1zlrl4kr3u8mnvzg3c9zc9lwgmhtrx9hrwlh6d43re45p94encejks6eh4w9';
+    const d = decodeOutputAddress(pqAddr);
+    ok('accepts valid pc1z… (v2/32B bech32m)', `${d.version}:${d.prog.length}:${d.script.subarray(0, 2).toString('hex')}:${d.dustSat}`, '2:32:5220:6252');
   }
 
   console.log(bad ? `\n  ${bad} CHECK(S) FAILED\n` : '\n  ALL CHECKS PASSED\n');
@@ -641,10 +685,10 @@ if (!existsSync(xpubFile)) die(`no xpub for "${system}" (looked for ${xpubFile})
 if (!existsSync(seedFile)) die(`no encrypted seed for "${system}" (looked for ${seedFile})`);
 
 const xpub = readFileSync(xpubFile, 'utf8').trim();
-const toHash = decodeAddress(to);
+const toInfo = decodeOutputAddress(to);
 // Validated HERE, next to --to, so a typo fails before a passphrase is typed
 // rather than after the wallet has been decrypted.
-const changeToHash = changeToArg ? decodeAddress(changeToArg) : null;
+const changeToInfo = changeToArg ? decodeOutputAddress(changeToArg) : null;
 
 console.log(`\n  system      : ${system}`);
 console.log(`  destination : ${to}`);
@@ -670,7 +714,9 @@ console.log(`  available   : ${sat(available)} PCN\n`);
 // chain has no fee market to speak of, so the floor is what matters; 2 sat/vB
 // is comfortably above relay and still costs a fraction of a coin.
 const FEE_RATE = Number(process.env.VAULT_FEE_RATE || 2);
-const vsizeFor = (ins, outs) => Math.ceil(10.5 + 68 * ins + 31 * outs);
+const vsizeForOutSizes = (ins, outSizes) => Math.ceil(10.5 + 68 * ins + outSizes.reduce((s, n) => s + n, 0));
+const changeOutVsize = changeToInfo ? changeToInfo.outVsize : 31;
+const changeMinSat = Math.max(1000, changeToInfo ? changeToInfo.dustSat : 294);
 
 let chosen = [];
 let outs = [];
@@ -678,27 +724,27 @@ let fee = 0;
 
 if (sendAll) {
   chosen = utxos;
-  fee = vsizeFor(chosen.length, 1) * FEE_RATE;
+  fee = vsizeForOutSizes(chosen.length, [toInfo.outVsize]) * FEE_RATE;
   const value = available - fee;
   if (value <= 0) die(`the whole balance (${sat(available)}) does not cover the fee (${sat(fee)})`);
-  outs = [{ value, script: scriptPubKey(toHash) }];
+  outs = [{ value, script: toInfo.script }];
 } else {
   const want = Math.round(Number(amountArg) * 1e8);
   if (!Number.isFinite(want) || want <= 0) die(`"${amountArg}" is not a valid amount of PCN`);
   let total = 0;
   for (const u of utxos) {
     chosen.push(u); total += u.value;
-    fee = vsizeFor(chosen.length, 2) * FEE_RATE;
+    fee = vsizeForOutSizes(chosen.length, [toInfo.outVsize, changeOutVsize]) * FEE_RATE;
     if (total >= want + fee) break;
   }
   if (total < want + fee) {
     die(`not enough: asked for ${sat(want)} + ${sat(fee)} fee, but only ${sat(total)} is spendable here`);
   }
   const change = total - want - fee;
-  outs = [{ value: want, script: scriptPubKey(toHash) }];
+  outs = [{ value: want, script: toInfo.script }];
   // Dust would cost more to spend than it is worth; give it to the fee rather
   // than create an output nobody will ever economically move.
-  if (change > 1000) {
+  if (change > changeMinSat) {
     // ── WHERE THE REMAINDER LANDS IS A PUBLIC FACT FOR THE wPCN RESERVE ──
     //
     // An input is spent whole, so sending part of one returns the rest as
@@ -719,7 +765,7 @@ if (sendAll) {
     //
     // So this REFUSES rather than warning. A warning printed above a signed
     // transaction is read after the decision, not before it.
-    if (system === 'wpcn-reserve' && !changeToHash) {
+    if (system === 'wpcn-reserve' && !changeToInfo) {
       die('this would leave ' + sat(change) + ' PCN as change at a derived address.'
         + NL + '           The proof-of-backing page counts the MAIN reserve address plus'
         + NL + '           the deposit addresses it handed out -- it does NOT scan the whole'
@@ -728,8 +774,8 @@ if (sendAll) {
         + NL + NL + '           Re-run with --change-to <the main reserve address> so the'
         + NL + '           remainder goes back where the page can see it.');
     }
-    if (changeToHash) {
-      outs.push({ value: change, script: scriptPubKey(changeToHash), changeTo: changeToArg });
+    if (changeToInfo) {
+      outs.push({ value: change, script: changeToInfo.script, changeTo: changeToArg });
     } else {
       const ch = HDKey.fromExtendedKey(xpub).deriveChild(1).deriveChild(0);
       outs.push({ value: change, script: scriptPubKey(hash160(ch.publicKey)), changeTo: addressOf(ch.publicKey) });

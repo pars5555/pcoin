@@ -78,7 +78,7 @@
 //   (PowerShell: $env:NODE_PATH='../vault/node_modules'; then the same npx line.)
 //
 // SHA-256 of the committed bundle:
-//   e5aa7f36b5fd685f1fff2b1ebcf594d65c7116e380e957a9b4377fed7a9bec63
+//   eba0ad718e3ebb20aba9834a4d69956efdd701eaf38cec07150021cbd269b632
 //
 // That value is BUNDLE_SHA256 below and is enforced three times: the server
 // refuses to serve a bundle whose bytes differ (and renders no scripts at all);
@@ -91,7 +91,7 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { esc } from './ui.mjs';
 
-export const BUNDLE_SHA256 = 'e5aa7f36b5fd685f1fff2b1ebcf594d65c7116e380e957a9b4377fed7a9bec63';
+export const BUNDLE_SHA256 = 'eba0ad718e3ebb20aba9834a4d69956efdd701eaf38cec07150021cbd269b632';
 
 // The two files this page reads on the server. Neither holds a secret.
 export const DESTINATIONS_FILE = process.env.ADMIN_TRANSFER_DESTINATIONS

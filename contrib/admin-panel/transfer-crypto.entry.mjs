@@ -18,7 +18,7 @@
 //   mnemonicToSeedSync,
 //   validateMnemonic,
 //   wordlist                BIP39, exactly as vault-sweep calls it
-//   bech32                  pc1q... addresses, checksum included
+//   bech32, bech32m         pc1q... (v0) and pc1z... (v2 PQ) addresses, checksum included
 //
 // AES-256-GCM is NOT here: the browser's own WebCrypto does it (crypto.subtle),
 // so no third-party code touches the decryption key's use.
@@ -35,4 +35,4 @@ export { secp256k1 } from '@noble/curves/secp256k1.js';
 export { HDKey } from '@scure/bip32';
 export { mnemonicToSeedSync, validateMnemonic } from '@scure/bip39';
 export { wordlist } from '@scure/bip39/wordlists/english.js';
-export { bech32 } from '@scure/base';
+export { bech32, bech32m } from '@scure/base';

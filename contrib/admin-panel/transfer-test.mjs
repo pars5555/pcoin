@@ -427,10 +427,13 @@ try {
   addUtxo(R.addr(0, 2), 5_00000000);
   addUtxo(R.addr(1, 0), 1_00000000);                          // change branch: not counted by the proof page
 
+  const PQ_EXT = 'pc1zlrl4kr3u8mnvzg3c9zc9lwgmhtrx9hrwlh6d43re45p94encejks6eh4w9';
   const CASES = [
     { title: 'zzalpha: 1 input, change to its own m/.../1/0', w: A, o: { to: EXT, amount: '2' }, ins: 1, change: true },
     { title: 'zzalpha: 4 inputs, including the tie', w: A, o: { to: EXT, amount: '9.5' }, ins: 4, change: true },
     { title: 'zzalpha: sweep everything, no change', w: A, o: { to: EXT, all: true }, ins: 6, change: false },
+    { title: 'zzalpha: sweep everything to PQ v2 (pc1z…)', w: A, o: { to: PQ_EXT, all: true }, ins: 6, change: false },
+    { title: 'zzalpha: 1 input to PQ v2 (pc1z…), change to m/.../1/0', w: A, o: { to: PQ_EXT, amount: '2' }, ins: 1, change: true },
     { title: 'zzalpha: explicit change address (--change-to)', w: A, o: { to: EXT, amount: '2.5', changeTo: EXT2 }, ins: 1, change: true },
     { title: 'zzalpha: 500-sat change is fee, not an output', w: A, o: { to: EXT, amount: '4.99999218' }, ins: 1, change: false },
     { title: 'zzalpha: 5 sat/vB', w: A, o: { to: EXT, amount: '7.5', feeRate: 5 }, ins: 2, change: true },
@@ -554,12 +557,17 @@ try {
     const eChange = await refusalOf(() => K.planTransaction({ system: 'zzalpha', xpub: A.xpub, to: EXT, changeTo: BAD['pc1p (taproot, version 1)'], amountSat: 1e8, amountText: '1', used: [{}], utxos: [] }));
     ok('refuses a non-pc1q change address the same way', eChange && eChange.kind === 'refused');
     ok('an UPPERCASE pc1q address is accepted and written in its canonical lowercase', K.canonicalAddress(EXT.toUpperCase()) === EXT);
+    ok('an UPPERCASE pc1z address is accepted and written in its canonical lowercase', K.canonicalAddress(PQ_EXT.toUpperCase()) === PQ_EXT);
 
     // Dust: vault-sweep would sign an output no node relays.
     const dustPlan = K.planTransaction({ system: 'zzalpha', xpub: A.xpub, to: EXT, sendAll: true, feeRate: 2,
       used: [{}], utxos: [{ txid: 'aa'.repeat(32), vout: 0, value: 500, branch: 0, index: 0, address: A.addr(0, 0) }] });
     const eDust = await refusalOf(() => K.pageGuards(dustPlan, {}));
     ok('a 280-sat output is refused as dust', eDust && /dust/.test(eDust.message), eDust && eDust.message);
+    const pqDustPlan = K.planTransaction({ system: 'zzalpha', xpub: A.xpub, to: PQ_EXT, sendAll: true, feeRate: 2,
+      used: [{}], utxos: [{ txid: 'aa'.repeat(32), vout: 0, value: 6000, branch: 0, index: 0, address: A.addr(0, 0) }] });
+    const ePqDust = await refusalOf(() => K.pageGuards(pqDustPlan, {}));
+    ok('a <6252-sat pc1z output is refused as dust', ePqDust && /6252-sat dust/.test(ePqDust.message), ePqDust && ePqDust.message);
 
     // Rails: paying a service's deposit address needs an explicit tick.
     const rail = K.makeRailOf([{ name: 'checker', addr0: EXT, rail: null }, { name: 'wpcn-reserve', addr0: R.addr(0, 0), rail: null }]);
