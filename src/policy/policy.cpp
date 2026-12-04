@@ -11,8 +11,10 @@
 #include <consensus/amount.h>
 #include <consensus/consensus.h>
 #include <consensus/validation.h>
+#include <crypto/slh_dsa.h>
 #include <policy/feerate.h>
 #include <primitives/transaction.h>
+#include <pubkey.h>
 #include <script/interpreter.h>
 #include <script/script.h>
 #include <script/solver.h>
@@ -52,9 +54,16 @@ CAmount GetDustThreshold(const CTxOut& txout, const CFeeRate& dustRelayFeeIn)
     // kept to not further reduce the dust level.
     // See discussion in https://github.com/bitcoin/bitcoin/pull/22779 for details.
     if (txout.scriptPubKey.IsWitnessProgram(witnessversion, witnessprogram)) {
-        // sum the sizes of the parts of a transaction input
-        // with 75% segwit discount applied to the script size.
-        nSize += (32 + 4 + 1 + (107 / WITNESS_SCALE_FACTOR) + 4);
+        if (witnessversion == 2 && witnessprogram.size() == WITNESS_V2_PQ_SIZE) {
+            // Spending a SegWit v2 hybrid PQ output requires a 4-item witness:
+            // stack count (1) + ecdsa_sig (1 + 72) + ecdsa_pk (1 + 33)
+            // + pq_sig (3 + 7857) + pq_pk (1 + 32) = 8001 witness bytes.
+            nSize += (32 + 4 + 1 + (8001 / WITNESS_SCALE_FACTOR) + 4);
+        } else {
+            // sum the sizes of the parts of a transaction input
+            // with 75% segwit discount applied to the script size.
+            nSize += (32 + 4 + 1 + (107 / WITNESS_SCALE_FACTOR) + 4);
+        }
     } else {
         nSize += (32 + 4 + 1 + 107 + 4); // the 148 mentioned above
     }
@@ -339,6 +348,17 @@ bool IsWitnessStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
                 // 0 stack elements; this is already invalid by consensus rules
                 return false;
             }
+        }
+
+        // Check policy limits for SegWit v2 hybrid post-quantum spends:
+        // exact 4-item witness [ecdsa_sig (<=73B), ecdsa_pk (33B), pq_sig (7857B), pq_pk (32B)].
+        if (witnessversion == 2 && witnessprogram.size() == WITNESS_V2_PQ_SIZE && !p2sh) {
+            Span stack{tx.vin[i].scriptWitness.stack};
+            if (stack.size() != 4) return false;
+            if (stack[0].empty() || stack[0].size() > 73) return false;
+            if (stack[1].size() != CPubKey::COMPRESSED_SIZE) return false;
+            if (stack[2].size() != slh_dsa::SIG_SIZE + 1) return false;
+            if (stack[3].size() != slh_dsa::PK_SIZE) return false;
         }
     }
     return true;

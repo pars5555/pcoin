@@ -345,6 +345,7 @@ BASE_SCRIPTS = [
     'rpc_dumptxoutset.py',
     'feature_minchainwork.py',
     'feature_lwma.py',
+    'feature_pq_v2.py --descriptors',
     'rpc_estimatefee.py',
     'rpc_getblockstats.py',
     'feature_port.py',

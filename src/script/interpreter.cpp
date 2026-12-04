@@ -8,9 +8,12 @@
 #include <crypto/ripemd160.h>
 #include <crypto/sha1.h>
 #include <crypto/sha256.h>
+#include <crypto/slh_dsa.h>
 #include <pubkey.h>
 #include <script/script.h>
 #include <uint256.h>
+
+#include <string_view>
 
 typedef std::vector<unsigned char> valtype;
 
@@ -397,7 +400,8 @@ static bool EvalChecksig(const valtype& sig, const valtype& pubkey, CScript::con
     case SigVersion::TAPSCRIPT:
         return EvalChecksigTapscript(sig, pubkey, execdata, flags, checker, sigversion, serror, success);
     case SigVersion::TAPROOT:
-        // Key path spending in Taproot has no script, so this is unreachable.
+    case SigVersion::WITNESS_V2_PQ:
+        // Key path spending in Taproot and SegWit v2 PQ has no script, so this is unreachable.
         break;
     }
     assert(false);
@@ -1410,10 +1414,14 @@ void PrecomputedTransactionData::Init(const T& txTo, std::vector<CTxOut>&& spent
     bool uses_bip341_taproot = force;
     for (size_t inpos = 0; inpos < txTo.vin.size() && !(uses_bip143_segwit && uses_bip341_taproot); ++inpos) {
         if (!txTo.vin[inpos].scriptWitness.IsNull()) {
-            if (m_spent_outputs_ready && m_spent_outputs[inpos].scriptPubKey.size() == 2 + WITNESS_V1_TAPROOT_SIZE &&
-                m_spent_outputs[inpos].scriptPubKey[0] == OP_1) {
-                // Treat every witness-bearing spend with 34-byte scriptPubKey that starts with OP_1 as a Taproot
-                // spend. This only works if spent_outputs was provided as well, but if it wasn't, actual validation
+            if (m_spent_outputs_ready &&
+                ((m_spent_outputs[inpos].scriptPubKey.size() == 2 + WITNESS_V1_TAPROOT_SIZE &&
+                  m_spent_outputs[inpos].scriptPubKey[0] == OP_1) ||
+                 (m_spent_outputs[inpos].scriptPubKey.size() == 2 + WITNESS_V2_PQ_SIZE &&
+                  m_spent_outputs[inpos].scriptPubKey[0] == OP_2))) {
+                // Treat every witness-bearing spend with 34-byte scriptPubKey that starts with OP_1 (Taproot)
+                // or OP_2 (SegWit v2 PQ) as needing the BIP341-style precomputed spent-output hashes.
+                // This only works if spent_outputs was provided as well, but if it wasn't, actual validation
                 // will fail anyway. Note that this branch may trigger for scriptPubKeys that aren't actually segwit
                 // but in that case validation will fail as SCRIPT_ERR_WITNESS_UNEXPECTED anyway.
                 uses_bip341_taproot = true;
@@ -1461,6 +1469,18 @@ template PrecomputedTransactionData::PrecomputedTransactionData(const CMutableTr
 const HashWriter HASHER_TAPSIGHASH{TaggedHash("TapSighash")};
 const HashWriter HASHER_TAPLEAF{TaggedHash("TapLeaf")};
 const HashWriter HASHER_TAPBRANCH{TaggedHash("TapBranch")};
+const HashWriter HASHER_PQV2_PK{TaggedHash("PCoin/PQ/v2/pk")};
+const HashWriter HASHER_PQV2_SIGHASH{TaggedHash("PCoin/PQ/v2/sighash")};
+
+uint256 ComputePQV2Program(Span<const unsigned char> ecdsa_pk, Span<const unsigned char> pq_pk)
+{
+    assert(ecdsa_pk.size() == CPubKey::COMPRESSED_SIZE);
+    assert(pq_pk.size() == slh_dsa::PK_SIZE);
+    HashWriter ss{HASHER_PQV2_PK};
+    ss.write(MakeByteSpan(ecdsa_pk));
+    ss.write(MakeByteSpan(pq_pk));
+    return ss.GetSHA256();
+}
 
 static bool HandleMissingData(MissingDataBehavior mdb)
 {
@@ -1563,6 +1583,73 @@ bool SignatureHashSchnorr(uint256& hash_out, ScriptExecutionData& execdata, cons
     hash_out = ss.GetSHA256();
     return true;
 }
+
+template<typename T>
+bool SignatureHashWitnessV2PQ(uint256& hash_out, ScriptExecutionData& execdata, const T& tx_to, uint32_t in_pos, uint8_t hash_type, const PrecomputedTransactionData& cache, MissingDataBehavior mdb)
+{
+    assert(in_pos < tx_to.vin.size());
+    if (!(cache.m_bip341_taproot_ready && cache.m_spent_outputs_ready)) {
+        return HandleMissingData(mdb);
+    }
+
+    // Only canonical explicit sighash types are valid (no 0x00 alias for 0x01).
+    const uint8_t output_type = hash_type & SIGHASH_OUTPUT_MASK;
+    const uint8_t input_type = hash_type & SIGHASH_INPUT_MASK;
+    if (!((hash_type >= SIGHASH_ALL && hash_type <= SIGHASH_SINGLE) ||
+          (hash_type >= (SIGHASH_ANYONECANPAY | SIGHASH_ALL) && hash_type <= (SIGHASH_ANYONECANPAY | SIGHASH_SINGLE)))) {
+        return false;
+    }
+
+    HashWriter ss{HASHER_PQV2_SIGHASH};
+
+    // Epoch (0x00)
+    static constexpr uint8_t EPOCH = 0;
+    ss << EPOCH;
+
+    // Hash type (1 byte)
+    ss << hash_type;
+
+    // Transaction level data (BIP-341 field layout)
+    ss << tx_to.version;
+    ss << tx_to.nLockTime;
+    if (input_type != SIGHASH_ANYONECANPAY) {
+        ss << cache.m_prevouts_single_hash;
+        ss << cache.m_spent_amounts_single_hash;
+        ss << cache.m_spent_scripts_single_hash;
+        ss << cache.m_sequences_single_hash;
+    }
+    if (output_type == SIGHASH_ALL) {
+        ss << cache.m_outputs_single_hash;
+    }
+
+    // Spend type (0x00 = hybrid ECDSA + SLH-DSA-SHA2-128s key-path spend, no annex)
+    static constexpr uint8_t SPEND_TYPE = 0;
+    ss << SPEND_TYPE;
+    if (input_type == SIGHASH_ANYONECANPAY) {
+        ss << tx_to.vin[in_pos].prevout;
+        ss << cache.m_spent_outputs[in_pos];
+        ss << tx_to.vin[in_pos].nSequence;
+    } else {
+        ss << in_pos;
+    }
+
+    // Single output commitment (if SIGHASH_SINGLE)
+    if (output_type == SIGHASH_SINGLE) {
+        if (in_pos >= tx_to.vout.size()) return false;
+        if (!execdata.m_output_hash) {
+            HashWriter sha_single_output{};
+            sha_single_output << tx_to.vout[in_pos];
+            execdata.m_output_hash = sha_single_output.GetSHA256();
+        }
+        ss << execdata.m_output_hash.value();
+    }
+
+    hash_out = ss.GetSHA256();
+    return true;
+}
+
+template bool SignatureHashWitnessV2PQ(uint256&, ScriptExecutionData&, const CTransaction&, uint32_t, uint8_t, const PrecomputedTransactionData&, MissingDataBehavior);
+template bool SignatureHashWitnessV2PQ(uint256&, ScriptExecutionData&, const CMutableTransaction&, uint32_t, uint8_t, const PrecomputedTransactionData&, MissingDataBehavior);
 
 int SigHashCache::CacheIndex(int32_t hash_type) const noexcept
 {
@@ -1683,6 +1770,18 @@ bool GenericTransactionSignatureChecker<T>::VerifySchnorrSignature(Span<const un
     return pubkey.VerifySchnorr(sighash, sig);
 }
 
+static constexpr std::string_view PQV2_SIG_CTX{"PCoin/PQ/v2/sig"};
+
+template <class T>
+bool GenericTransactionSignatureChecker<T>::VerifySLHDSASignature(Span<const unsigned char> sig, Span<const unsigned char> pubkey, const uint256& sighash) const
+{
+    return slh_dsa::Verify(
+        Span<const uint8_t>{sighash.begin(), sighash.size()},
+        Span<const uint8_t>{reinterpret_cast<const uint8_t*>(PQV2_SIG_CTX.data()), PQV2_SIG_CTX.size()},
+        sig,
+        pubkey);
+}
+
 template <class T>
 bool GenericTransactionSignatureChecker<T>::CheckECDSASignature(const std::vector<unsigned char>& vchSigIn, const std::vector<unsigned char>& vchPubKey, const CScript& scriptCode, SigVersion sigversion) const
 {
@@ -1733,6 +1832,40 @@ bool GenericTransactionSignatureChecker<T>::CheckSchnorrSignature(Span<const uns
         return set_error(serror, SCRIPT_ERR_SCHNORR_SIG_HASHTYPE);
     }
     if (!VerifySchnorrSignature(sig, pubkey, sighash)) return set_error(serror, SCRIPT_ERR_SCHNORR_SIG);
+    return true;
+}
+
+template <class T>
+bool GenericTransactionSignatureChecker<T>::CheckWitnessV2PQSignature(Span<const unsigned char> ecdsa_sig, Span<const unsigned char> ecdsa_pk, Span<const unsigned char> pq_sig, Span<const unsigned char> pq_pk, ScriptExecutionData& execdata, ScriptError* serror) const
+{
+    assert(ecdsa_pk.size() == CPubKey::COMPRESSED_SIZE);
+    assert(pq_pk.size() == slh_dsa::PK_SIZE);
+    assert(pq_sig.size() == slh_dsa::SIG_SIZE + 1);
+    assert(!ecdsa_sig.empty());
+    assert(ecdsa_sig.back() == pq_sig.back());
+
+    const uint8_t hash_type = ecdsa_sig.back();
+    CPubKey pubkey{ecdsa_pk};
+    if (!pubkey.IsValid()) {
+        return set_error(serror, SCRIPT_ERR_WITNESS_PUBKEYTYPE);
+    }
+
+    uint256 sighash;
+    if (!this->txdata) return HandleMissingData(m_mdb);
+    if (!SignatureHashWitnessV2PQ(sighash, execdata, *txTo, nIn, hash_type, *this->txdata, m_mdb)) {
+        return set_error(serror, SCRIPT_ERR_PQ_SIG_HASHTYPE);
+    }
+
+    std::vector<unsigned char> ecdsa_sig_der(ecdsa_sig.begin(), ecdsa_sig.end() - 1);
+    Span<const unsigned char> pq_sig_raw = pq_sig.first(slh_dsa::SIG_SIZE);
+
+    // Verify fast classical ECDSA (~50 us) before SLH-DSA (~1 ms) to minimize wasted CPU on forged inputs.
+    if (!VerifyECDSASignature(ecdsa_sig_der, pubkey, sighash)) {
+        return set_error(serror, SCRIPT_ERR_EVAL_FALSE);
+    }
+    if (!VerifySLHDSASignature(pq_sig_raw, pq_pk, sighash)) {
+        return set_error(serror, SCRIPT_ERR_PQ_SIG);
+    }
     return true;
 }
 
@@ -1982,6 +2115,50 @@ static bool VerifyWitnessProgram(const CScriptWitness& witness, int witversion, 
             }
             return set_success(serror);
         }
+    } else if (witversion == 2 && program.size() == WITNESS_V2_PQ_SIZE && !is_p2sh) {
+        // PCoin SegWit v2 hybrid post-quantum spend:
+        // 32-byte non-P2SH witness v2 program = TaggedHash("PCoin/PQ/v2/pk", ecdsa_pk(33B) || pq_pk(32B)).
+        if (!(flags & SCRIPT_VERIFY_WITNESS_V2_PQ)) {
+            if (flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM) {
+                return set_error(serror, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM);
+            }
+            return set_success(serror);
+        }
+        if (stack.empty()) {
+            return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_WITNESS_EMPTY);
+        }
+        if (stack.size() != 4) {
+            return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
+        }
+        const valtype& ecdsa_sig = stack[0];
+        const valtype& ecdsa_pk = stack[1];
+        const valtype& pq_sig = stack[2];
+        const valtype& pq_pk = stack[3];
+
+        if (!IsCompressedPubKey(ecdsa_pk) || pq_pk.size() != slh_dsa::PK_SIZE) {
+            return set_error(serror, SCRIPT_ERR_WITNESS_PUBKEYTYPE);
+        }
+        if (pq_sig.size() != slh_dsa::SIG_SIZE + 1) {
+            return set_error(serror, SCRIPT_ERR_PQ_SIG_SIZE);
+        }
+        if (ecdsa_sig.empty() || !IsValidSignatureEncoding(ecdsa_sig)) {
+            return set_error(serror, SCRIPT_ERR_SIG_DER);
+        }
+        if (!IsLowDERSignature(ecdsa_sig, serror)) {
+            return false; // serror is set to SCRIPT_ERR_SIG_HIGH_S
+        }
+        const uint8_t hash_type = ecdsa_sig.back();
+        if (pq_sig.back() != hash_type || !IsDefinedHashtypeSignature(ecdsa_sig)) {
+            return set_error(serror, SCRIPT_ERR_PQ_SIG_HASHTYPE);
+        }
+        const uint256 expected_prog = ComputePQV2Program(ecdsa_pk, pq_pk);
+        if (memcmp(expected_prog.begin(), program.data(), WITNESS_V2_PQ_SIZE) != 0) {
+            return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
+        }
+        if (!checker.CheckWitnessV2PQSignature(ecdsa_sig, ecdsa_pk, pq_sig, pq_pk, execdata, serror)) {
+            return false; // serror is set
+        }
+        return set_success(serror);
     } else if (!is_p2sh && CScript::IsPayToAnchor(witversion, program)) {
         return true;
     } else {

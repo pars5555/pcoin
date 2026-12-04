@@ -119,6 +119,8 @@ public:
         // Expect a one-off ~2x difficulty DROP at this height; that is correct
         // behaviour (the chain is currently running ~2.2x slower than target).
         consensus.lwmaHeight = 2800;
+        // PCoin: SegWit v2 hybrid post-quantum soft fork (inactive on mainnet during prototype).
+        consensus.pqWitnessV2Height = std::numeric_limits<int>::max();
         // N trades recovery speed against difficulty noise, and it is baked into
         // consensus -- it cannot be retuned without another fork, so it is
         // chosen deliberately rather than inherited. Measured on the integer
@@ -267,6 +269,7 @@ public:
         consensus.nLwmaAveragingWindow = 60;
         consensus.nLwmaMaxSolvetime = 12 * consensus.nPowTargetSpacing;
         consensus.nLwmaMaxFutureBlockTime = LWMA_MAX_FUTURE_BLOCK_TIME;
+        consensus.pqWitnessV2Height = std::numeric_limits<int>::max();
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].bit = 28;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
@@ -351,6 +354,7 @@ public:
         consensus.nLwmaAveragingWindow = 60;
         consensus.nLwmaMaxSolvetime = 12 * consensus.nPowTargetSpacing;
         consensus.nLwmaMaxFutureBlockTime = LWMA_MAX_FUTURE_BLOCK_TIME;
+        consensus.pqWitnessV2Height = std::numeric_limits<int>::max();
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].bit = 28;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
@@ -467,6 +471,7 @@ public:
         consensus.nLwmaAveragingWindow = 60;
         consensus.nLwmaMaxSolvetime = 12 * consensus.nPowTargetSpacing;
         consensus.nLwmaMaxFutureBlockTime = LWMA_MAX_FUTURE_BLOCK_TIME;
+        consensus.pqWitnessV2Height = std::numeric_limits<int>::max();
         consensus.MinBIP9WarningHeight = 0;
         consensus.powLimit = uint256{"000fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"};
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].bit = 28;
@@ -546,6 +551,9 @@ public:
         consensus.nLwmaAveragingWindow = 60;
         consensus.nLwmaMaxSolvetime = 12 * consensus.nPowTargetSpacing;
         consensus.nLwmaMaxFutureBlockTime = LWMA_MAX_FUTURE_BLOCK_TIME;
+        // PCoin: SegWit v2 hybrid PQ active from height 1 on regtest;
+        // override with -testactivationheight=pqv2@<height>.
+        consensus.pqWitnessV2Height = 1;
 
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].bit = 28;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nStartTime = 0;
@@ -588,6 +596,9 @@ public:
                 break;
             case Consensus::BuriedDeployment::DEPLOYMENT_LWMA:
                 consensus.lwmaHeight = int{height};
+                break;
+            case Consensus::BuriedDeployment::DEPLOYMENT_PQ_V2:
+                consensus.pqWitnessV2Height = int{height};
                 break;
             }
         }

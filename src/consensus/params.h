@@ -28,8 +28,10 @@ enum BuriedDeployment : int16_t {
     DEPLOYMENT_SEGWIT,
     // PCoin: LWMA difficulty adjustment. Buried/height-activated hard fork.
     DEPLOYMENT_LWMA,
+    // PCoin: SegWit v2 hybrid post-quantum outputs (ECDSA + NIST FIPS 205 SLH-DSA-SHA2-128s).
+    DEPLOYMENT_PQ_V2,
 };
-constexpr bool ValidDeployment(BuriedDeployment dep) { return dep <= DEPLOYMENT_LWMA; }
+constexpr bool ValidDeployment(BuriedDeployment dep) { return dep <= DEPLOYMENT_PQ_V2; }
 
 enum DeploymentPos : uint16_t {
     DEPLOYMENT_TESTDUMMY,
@@ -152,6 +154,13 @@ struct Params {
      * transient a forward-stamping miner can create.
      */
     int64_t nLwmaMaxFutureBlockTime;
+    /**
+     * PCoin: First block height at which SegWit v2 hybrid post-quantum outputs
+     * (ECDSA + NIST FIPS 205 SLH-DSA-SHA2-128s, Bech32m pc1z...) are enforced.
+     * std::numeric_limits<int>::max() keeps the soft fork inactive until a
+     * coordinated network activation height is scheduled.
+     */
+    int pqWitnessV2Height;
     std::chrono::seconds PowTargetSpacing() const
     {
         return std::chrono::seconds{nPowTargetSpacing};
@@ -184,6 +193,8 @@ struct Params {
             return SegwitHeight;
         case DEPLOYMENT_LWMA:
             return lwmaHeight;
+        case DEPLOYMENT_PQ_V2:
+            return pqWitnessV2Height;
         } // no default case, so the compiler can warn about missing cases
         return std::numeric_limits<int>::max();
     }

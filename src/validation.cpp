@@ -1240,7 +1240,10 @@ bool MemPoolAccept::PolicyScriptChecks(const ATMPArgs& args, Workspace& ws)
     const CTransaction& tx = *ws.m_ptx;
     TxValidationState& state = ws.m_state;
 
-    constexpr unsigned int scriptVerifyFlags = STANDARD_SCRIPT_VERIFY_FLAGS;
+    unsigned int scriptVerifyFlags = STANDARD_SCRIPT_VERIFY_FLAGS;
+    if (DeploymentActiveAfter(m_active_chainstate.m_chain.Tip(), m_active_chainstate.m_chainman, Consensus::DEPLOYMENT_PQ_V2)) {
+        scriptVerifyFlags |= SCRIPT_VERIFY_WITNESS_V2_PQ;
+    }
 
     // Check input scripts and signatures.
     // This is done last to help prevent CPU exhaustion denial-of-service attacks.
@@ -2415,6 +2418,11 @@ static unsigned int GetBlockScriptFlags(const CBlockIndex& block_index, const Ch
     // Enforce BIP147 NULLDUMMY (activated simultaneously with segwit)
     if (DeploymentActiveAt(block_index, chainman, Consensus::DEPLOYMENT_SEGWIT)) {
         flags |= SCRIPT_VERIFY_NULLDUMMY;
+    }
+
+    // PCoin: Enforce SegWit v2 hybrid post-quantum signatures (ECDSA + SLH-DSA-SHA2-128s)
+    if (DeploymentActiveAt(block_index, chainman, Consensus::DEPLOYMENT_PQ_V2)) {
+        flags |= SCRIPT_VERIFY_WITNESS_V2_PQ;
     }
 
     return flags;

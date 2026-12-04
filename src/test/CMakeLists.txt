@@ -72,6 +72,7 @@ add_executable(test_bitcoin
   policyestimator_tests.cpp
   pool_tests.cpp
   pow_tests.cpp
+  pq_v2_tests.cpp
   prevector_tests.cpp
   raii_event_tests.cpp
   random_tests.cpp
@@ -94,6 +95,7 @@ add_executable(test_bitcoin
   sighash_tests.cpp
   sigopcount_tests.cpp
   skiplist_tests.cpp
+  slh_dsa_tests.cpp
   sock_tests.cpp
   span_tests.cpp
   streams_tests.cpp
