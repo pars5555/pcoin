@@ -80,7 +80,7 @@ public enum Base58 {
     }
 }
 
-/// Bech32 (BIP173) for P2WPKH addresses.
+/// Bech32 (BIP173, witness v0) and Bech32m (BIP350, witness v1–v16).
 ///
 /// Both directions, unlike the Android wallet, which only encodes. That is not a
 /// gratuitous addition: Android hands a typed address to its own node and asks
@@ -89,21 +89,22 @@ public enum Base58 {
 /// accepts a typo, so decoding is a requirement of the light-client shape rather
 /// than a nicety.
 ///
-/// Only witness version 0 is produced. Bech32m (BIP350, witness version 1+) is
-/// implemented for DECODING only, and solely so a taproot address can be
-/// recognised and refused with an accurate reason instead of "not an address".
+/// Witness version 0 (`pc1q...`) uses Bech32 (const `1`); witness version 1+
+/// including PCoin SegWit v2 Post-Quantum (`pc1z...`) uses Bech32m (const `0x2bc830a3`).
 public enum Bech32 {
 
     private static let charset = Array("qpzry9x8gf2tvdw0s3jn54khce6mua7l")
 
     /// PCoin mainnet HRP, from chainparams.cpp: bech32_hrp = "pc".
     public static let hrpMainnet = "pc"
-    /// Regtest/testnet HRP, for completeness.
+    /// PCoin testnet HRP, from chainparams.cpp: bech32_hrp = "tpc".
+    public static let hrpTestnet = "tpc"
+    /// PCoin regtest HRP, from chainparams.cpp: bech32_hrp = "pcrt".
     public static let hrpRegtest = "pcrt"
 
-    public enum Variant { case bech32, bech32m }
+    public enum Variant: Equatable { case bech32, bech32m }
 
-    public struct Decoded {
+    public struct Decoded: Equatable {
         public let hrp: String
         public let witnessVersion: UInt8
         public let program: [UInt8]
@@ -114,6 +115,23 @@ public enum Bech32 {
         precondition(pubKeyHash.count == 20, "P2WPKH program must be 20 bytes")
         let data: [UInt8] = [0] + convertBits(pubKeyHash, from: 8, to: 5, pad: true)!
         return encode(hrp: hrp, data: data, variant: .bech32)
+    }
+
+    /// Encode a PCoin SegWit v2 Post-Quantum (`pc1z...` / `tpc1z...` / `pcrt1z...`)
+    /// address using Bech32m (BIP350, witness version 2, 32-byte witness program).
+    public static func encodePqV2(hrp: String, program32: [UInt8]) -> String {
+        precondition(program32.count == 32, "PQ v2 witness program must be 32 bytes")
+        let data: [UInt8] = [2] + convertBits(program32, from: 8, to: 5, pad: true)!
+        return encode(hrp: hrp, data: data, variant: .bech32m)
+    }
+
+    /// Encode any SegWit witness program (v0 -> Bech32, v1..v16 -> Bech32m).
+    public static func encodeWitness(hrp: String, version: UInt8, program: [UInt8]) -> String? {
+        guard version <= 16, program.count >= 2, program.count <= 40 else { return nil }
+        if version == 0 && !(program.count == 20 || program.count == 32) { return nil }
+        guard let words = convertBits(program, from: 8, to: 5, pad: true) else { return nil }
+        let variant: Variant = (version == 0) ? .bech32 : .bech32m
+        return encode(hrp: hrp, data: [version] + words, variant: variant)
     }
 
     /// Decode a segwit address. nil for anything that is not one.

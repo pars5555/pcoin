@@ -152,28 +152,53 @@ public extension PcoinDerivation {
 
     /// Everything the wallet needs to WATCH itself: derive addresses, total a
     /// balance, list history. It can sign nothing.
+    ///
+    /// Because PQ v2 (`m/861'`) uses hardened leaf derivation, public `pc1z...`
+    /// addresses cannot be derived from an xpub alone; instead, pre-derived public
+    /// `PqPublicAddress` entries are cached here alongside the BIP-84 xpub so
+    /// balance refresh scans both `pc1q...` and `pc1z...` without prompting for Face ID.
     struct WatchOnlyKeys {
         public let network: Network
         public let masterFingerprintHex: String
         private let accountKey: Bip32.ExtendedPublicKey
+        public let pqAddresses: [PcoinDerivation.PqPublicAddress]
 
         public init(
-            network: Network, masterFingerprintHex: String, accountKey: Bip32.ExtendedPublicKey
+            network: Network,
+            masterFingerprintHex: String,
+            accountKey: Bip32.ExtendedPublicKey,
+            pqAddresses: [PcoinDerivation.PqPublicAddress] = []
         ) {
             self.network = network
             self.masterFingerprintHex = masterFingerprintHex
             self.accountKey = accountKey
+            self.pqAddresses = pqAddresses
         }
 
-        /// Rebuild from what was cached: the xpub string and the fingerprint.
+        /// Rebuild from what was cached: the xpub string, fingerprint, and optional PQ addresses.
         public static func parse(
-            xpub: String, masterFingerprintHex: String, network: Network = .mainnet
+            xpub: String,
+            masterFingerprintHex: String,
+            network: Network = .mainnet,
+            pqAddresses: [PcoinDerivation.PqPublicAddress] = []
         ) -> WatchOnlyKeys? {
             guard let k = Bip32.ExtendedPublicKey.parse(
                 xpub, versionBytes: network.extPublicKeyVersion
             ) else { return nil }
             return WatchOnlyKeys(
-                network: network, masterFingerprintHex: masterFingerprintHex, accountKey: k
+                network: network,
+                masterFingerprintHex: masterFingerprintHex,
+                accountKey: k,
+                pqAddresses: pqAddresses
+            )
+        }
+
+        public func withPqAddresses(_ addresses: [PcoinDerivation.PqPublicAddress]) -> WatchOnlyKeys {
+            WatchOnlyKeys(
+                network: network,
+                masterFingerprintHex: masterFingerprintHex,
+                accountKey: accountKey,
+                pqAddresses: addresses
             )
         }
 
@@ -192,6 +217,14 @@ public extension PcoinDerivation {
             try address(chain: chainExternal, index: 0)
         }
 
+        public func pqAddress(chain: UInt32, index: UInt32) -> String? {
+            pqAddresses.first { $0.chain == chain && $0.index == index }?.address
+        }
+
+        public func pqReceiveAddress() -> String? {
+            pqAddress(chain: chainExternal, index: 0)
+        }
+
         public func publicDescriptor(chain: UInt32) -> String {
             let origin = originString(
                 masterFingerprintHex: masterFingerprintHex, network: network
@@ -203,11 +236,12 @@ public extension PcoinDerivation {
 
 public extension PcoinDerivation.AccountKeys {
     /// The watch-only half of this wallet. Safe to persist ungated.
-    func watchOnly() -> PcoinDerivation.WatchOnlyKeys? {
+    func watchOnly(pqAddresses: [PcoinDerivation.PqPublicAddress] = []) -> PcoinDerivation.WatchOnlyKeys? {
         PcoinDerivation.WatchOnlyKeys.parse(
             xpub: accountXpub(),
             masterFingerprintHex: masterFingerprintHex,
-            network: network
+            network: network,
+            pqAddresses: pqAddresses
         )
     }
 }

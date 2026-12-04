@@ -20,8 +20,12 @@ public enum Amounts {
 
     public static let satsPerCoin: Int64 = 100_000_000
 
-    /// The dust threshold for P2WPKH: an output below this is unspendable.
+    /// The dust threshold for P2WPKH (`pc1q...`): an output below this is unspendable.
     public static let dustSat: Int64 = 294
+
+    /// The dust threshold for SegWit v2 Post-Quantum (`pc1z...`) at 3000 sat/kvB:
+    /// (43 output bytes + 2041 spending input vbytes) * 3 = 6252 sat.
+    public static let pqV2DustSat: Int64 = 6_252
 
     /// 21 M, in satoshis. Anything past it cannot exist.
     public static let maxSupplySat: Int64 = 21_000_000 * 100_000_000
@@ -81,8 +85,19 @@ public enum Amounts {
         return .ok(sat)
     }
 
-    /// Would this output be unspendable? Asked at send time, not at parse time.
+    /// Would this P2WPKH output be unspendable? Asked at send time, not at parse time.
     public static func isDust(_ sat: Int64) -> Bool { sat < dustSat }
+
+    /// Would an output of `sat` satoshis to `destination` be unspendable dust?
+    /// Accounts for the 6,252 sat dust floor of `pc1z...` vs 294 sat for `pc1q...`.
+    public static func isDust(_ sat: Int64, for destination: Address) -> Bool {
+        sat < destination.dustLimitSat
+    }
+
+    /// Would an output of `sat` satoshis with `scriptPubKey` be unspendable dust?
+    public static func isDust(_ sat: Int64, scriptPubKey: [UInt8]) -> Bool {
+        sat < Address.dustLimitSat(forScriptPubKey: scriptPubKey)
+    }
 
     /// Satoshis to the exact fixed-point string, e.g. "1.50000000".
     ///

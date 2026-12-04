@@ -133,6 +133,12 @@ public struct Transaction {
         Array(Hashes.doubleSha256(serializedNoWitness()).reversed()).hex
     }
 
+    /// The witness transaction id (BIP141): double-SHA256 of the full BIP144
+    /// serialization including witnesses, displayed big-endian hex.
+    public var wtxid: String {
+        Array(Hashes.doubleSha256(serialized()).reversed()).hex
+    }
+
     public var weight: Int {
         let base = serializedNoWitness().count
         let total = serialized().count

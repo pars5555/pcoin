@@ -70,6 +70,13 @@ struct MainView: View {
                     .multilineTextAlignment(.center)
             }
 
+            if let s = store.snapshot, s.hasPqBalance {
+                Text("Post-quantum (pc1z): \(Fmt.coinsSat(s.pqSpendableSat))")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+
             Text(checkedLine)
                 .font(.caption)
                 // Spelled out as `Color` rather than the leading-dot shorthand:
@@ -171,12 +178,17 @@ struct MainView: View {
     private var receiveCard: some View {
         VStack(spacing: 12) {
             Text(S.receiveTitle).font(.headline)
+            if store.pqV2ReceiveEnabled && store.pqReceiveAddress != nil {
+                Text("Post-quantum (PQ v2)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             Text(S.receiveHint)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
 
-            if let a = store.receiveAddress {
+            if let a = store.activeReceiveAddress {
                 QRCodeView(text: PaymentUri.build(address: a))
                     .frame(width: 200, height: 200)
                     .accessibilityLabel(S.qrDescription)

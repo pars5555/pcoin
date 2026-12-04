@@ -28,9 +28,11 @@ final class Prefs {
 
     private enum Key {
         static let feeRate = "pref.feeRate.v1"
+        static let pqV2Enabled = "pref.pqV2Enabled.v1"
         static let walletCreatedAt = "intent.walletCreatedAt.v1"
         static let phraseWrittenDown = "intent.phraseWrittenDown.v1"
         static let receiveAddress = "intent.receiveAddress.v1"
+        static let pqReceiveAddress = "intent.pqReceiveAddress.v1"
         static let masterFingerprint = "intent.masterFingerprint.v1"
         static let lastGoodReadAt = "display.lastGoodReadAt.v1"
         static let lastKnownHeight = "display.lastKnownHeight.v1"
@@ -40,6 +42,13 @@ final class Prefs {
     var defaultFeeRate: FeeRate {
         get { FeeRate(rawValue: defaults.integer(forKey: Key.feeRate)) ?? .normal }
         set { defaults.set(newValue.rawValue, forKey: Key.feeRate) }
+    }
+
+    /// Whether the Receive card displays the wallet's SegWit v2 Post-Quantum
+    /// (`pc1z...`) address by default. Off by default until PQ v2 activation.
+    var pqV2Enabled: Bool {
+        get { defaults.bool(forKey: Key.pqV2Enabled) }
+        set { defaults.set(newValue, forKey: Key.pqV2Enabled) }
     }
 
     /// When the wallet was set up. Set once, by the setup flow.
@@ -74,6 +83,15 @@ final class Prefs {
         set {
             guard let v = newValue, !v.isEmpty else { return }
             defaults.set(v, forKey: Key.receiveAddress)
+        }
+    }
+
+    /// Cached PQ v2 (`pc1z...`) receive address (index 0). Same one-way guard.
+    var pqReceiveAddress: String? {
+        get { defaults.string(forKey: Key.pqReceiveAddress) }
+        set {
+            guard let v = newValue, !v.isEmpty else { return }
+            defaults.set(v, forKey: Key.pqReceiveAddress)
         }
     }
 
@@ -117,6 +135,8 @@ final class Prefs {
     /// error handler.
     func clearWalletIdentity() {
         defaults.removeObject(forKey: Key.receiveAddress)
+        defaults.removeObject(forKey: Key.pqReceiveAddress)
+        defaults.removeObject(forKey: Key.pqV2Enabled)
         defaults.removeObject(forKey: Key.masterFingerprint)
         defaults.removeObject(forKey: Key.walletCreatedAt)
         defaults.removeObject(forKey: Key.phraseWrittenDown)

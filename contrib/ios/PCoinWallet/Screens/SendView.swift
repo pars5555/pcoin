@@ -26,6 +26,7 @@ struct SendView: View {
 
     var prefilledAddress: String?
     var prefilledAmountSat: Int64?
+    var sendEverythingInitially: Bool = false
 
     @State private var address = ""
     @State private var amountText = ""
@@ -76,6 +77,9 @@ struct SendView: View {
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             if address.isEmpty, let a = prefilledAddress { address = a }
+            if sendEverythingInitially && prefilledAmountSat == nil {
+                sendEverything = true
+            }
             // Prefilled ONLY when the link actually named an amount. A link with
             // no amount must not write 0.00000000 into the box.
             if amountText.isEmpty, let sat = prefilledAmountSat, sat > 0 {
@@ -160,11 +164,16 @@ struct SendView: View {
             }
             if !address.isEmpty {
                 switch Address.parse(address) {
-                case .success:
+                case .success(let parsed):
                     if let n = store.addressBook.name(for: address) {
                         Text(S.knownAddress(n)).font(.footnote).foregroundStyle(.secondary)
                     } else {
                         Text(S.unknownAddress).font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if parsed.isPqV2 {
+                        Text("Post-quantum (PQ v2) address \u{00B7} minimum \(Fmt.coinsSat(store.pqV2DustSat))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 case .failure(let f):
                     Text(WalletStore.describe(addressFailure: f))
@@ -333,6 +342,12 @@ struct ReviewView: View {
                         Text("\(plan.vsize) vbytes at \(String(format: "%.2f", plan.effectiveSatPerVbyte)) sat/vbyte")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                        if plan.destination.isPqV2
+                            || plan.inputs.contains(where: { $0.scriptKind == .pqv2 }) {
+                            Text("Post-quantum (PQ v2) hybrid transaction")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
 
                     Button(S.sendConfirm) { done(true); dismiss() }

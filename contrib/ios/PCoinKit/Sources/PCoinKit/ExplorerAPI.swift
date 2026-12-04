@@ -180,6 +180,52 @@ public struct StatusResponse: Decodable {
     }
 }
 
+/// Response from `GET /api/fees`, including relay fee floors and per-output-type
+/// dust thresholds (`p2wpkh` = 294 sat, `pqv2` = 6252 sat at 3000 sat/kvB).
+public struct FeesResponse: Decodable, Equatable {
+    public let index: IndexStatus
+    public let relayFloor: FeeLevel?
+    public let mempoolMin: FeeLevel?
+    public let incrementalRelay: FeeLevel?
+    public let effectiveFloor: FeeLevel?
+    public let recommended: FeeLevel?
+    public let dustThresholdsSat: DustThresholds?
+    public let dustThresholdsNote: String?
+    public let noFeeMarket: Bool?
+
+    public struct FeeLevel: Decodable, Equatable {
+        public let satPerKvb: Int64?
+        public let satPerVb: String?
+        public let pcnPerKvb: String?
+        public let known: Bool?
+        public let source: String?
+    }
+
+    public struct DustThresholds: Decodable, Equatable {
+        public let p2wpkh: Int64?
+        public let p2tr: Int64?
+        public let p2pkh: Int64?
+        public let p2sh: Int64?
+        public let p2wsh: Int64?
+        public let pqv2: Int64?
+
+        /// PQ v2 dust threshold from the explorer, defaulting to 6252 sat if omitted.
+        public var pqv2Effective: Int64 { pqv2 ?? Amounts.pqV2DustSat }
+        /// P2WPKH dust threshold from the explorer, defaulting to 294 sat if omitted.
+        public var p2wpkhEffective: Int64 { p2wpkh ?? Amounts.dustSat }
+    }
+
+    /// Resolved PQ v2 (`pc1z...`) dust threshold in satoshis (defaults to 6252).
+    public var pqv2DustSat: Int64 {
+        dustThresholdsSat?.pqv2Effective ?? Amounts.pqV2DustSat
+    }
+
+    /// Resolved P2WPKH (`pc1q...`) dust threshold in satoshis (defaults to 294).
+    public var p2wpkhDustSat: Int64 {
+        dustThresholdsSat?.p2wpkhEffective ?? Amounts.dustSat
+    }
+}
+
 /// What the broadcast endpoint says.
 ///
 /// It answers a bigger question than "did a node take this": it says whether the
@@ -338,6 +384,10 @@ public actor ExplorerClient {
 
     public func status() async throws -> StatusResponse {
         try await get("status", as: StatusResponse.self)
+    }
+
+    public func fees() async throws -> FeesResponse {
+        try await get("fees", as: FeesResponse.self)
     }
 
     public func address(_ addr: String, historyLimit: Int = 25) async throws -> AddressResponse {

@@ -101,17 +101,20 @@ public enum PaymentUri {
         return Target(address: address, amountSat: amountFrom(query))
     }
 
-    /// Fold a bech32 address to lower case; leave anything else exactly as it is.
+    /// Fold a bech32/bech32m address (`pc1q...`, `pc1z...`, `tpc1...`, `pcrt1...`)
+    /// to lower case; leave anything else exactly as it is.
     ///
     /// Base58 IS case-sensitive, so folding it would corrupt a legitimate
     /// address into a different one. Mixed case is left alone because it cannot
     /// be valid bech32 anyway, and the validator will say so.
     private static func normalise(_ a: String) -> String {
-        guard a.count >= 3 else { return a }
-        guard a.prefix(3).lowercased() == "pc1" else { return a }
+        let lower = a.lowercased()
+        guard lower.hasPrefix("pc1") || lower.hasPrefix("tpc1") || lower.hasPrefix("pcrt1") else {
+            return a
+        }
         let hasUpper = a.contains(where: { $0.isUppercase })
         let hasLower = a.contains(where: { $0.isLowercase })
-        return (hasUpper && hasLower) ? a : a.lowercased()
+        return (hasUpper && hasLower) ? a : lower
     }
 
     /// The amount, if the code states one readably.

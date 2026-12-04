@@ -21,20 +21,46 @@ final class WatchOnlyStore {
     private let service = "am.pc.pcoinwallet.watch"
     private let account = "accountxpub.v1"
     private let fingerprintAccount = "fingerprint.v1"
+    private let pqAddressesAccount = "pqaddresses.v1"
 
     struct Cached {
         let xpub: String
         let masterFingerprintHex: String
+        let pqAddresses: [PcoinDerivation.PqPublicAddress]
     }
 
-    func save(xpub: String, masterFingerprintHex: String) {
+    func save(
+        xpub: String,
+        masterFingerprintHex: String,
+        pqAddresses: [PcoinDerivation.PqPublicAddress]? = nil
+    ) {
         write(account, xpub)
         write(fingerprintAccount, masterFingerprintHex)
+        if let pq = pqAddresses {
+            savePqAddresses(pq)
+        }
+    }
+
+    /// Cache pre-derived public PQ v2 (`pc1z...`) addresses so watch-only
+    /// balance refreshes can scan them without prompting for Face ID.
+    func savePqAddresses(_ addresses: [PcoinDerivation.PqPublicAddress]) {
+        guard let data = try? JSONEncoder().encode(addresses),
+              let json = String(data: data, encoding: .utf8) else { return }
+        write(pqAddressesAccount, json)
+    }
+
+    func loadPqAddresses() -> [PcoinDerivation.PqPublicAddress] {
+        guard let json = read(pqAddressesAccount),
+              let data = json.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode(
+                  [PcoinDerivation.PqPublicAddress].self, from: data
+              ) else { return [] }
+        return decoded
     }
 
     func load() -> Cached? {
         guard let xpub = read(account), let fp = read(fingerprintAccount) else { return nil }
-        return Cached(xpub: xpub, masterFingerprintHex: fp)
+        return Cached(xpub: xpub, masterFingerprintHex: fp, pqAddresses: loadPqAddresses())
     }
 
     /// The watch-only keys, ready to derive addresses.
@@ -46,13 +72,17 @@ final class WatchOnlyStore {
     func keys(network: PcoinDerivation.Network = .mainnet) -> PcoinDerivation.WatchOnlyKeys? {
         guard let c = load() else { return nil }
         return PcoinDerivation.WatchOnlyKeys.parse(
-            xpub: c.xpub, masterFingerprintHex: c.masterFingerprintHex, network: network
+            xpub: c.xpub,
+            masterFingerprintHex: c.masterFingerprintHex,
+            network: network,
+            pqAddresses: c.pqAddresses
         )
     }
 
     func destroy() {
         delete(account)
         delete(fingerprintAccount)
+        delete(pqAddressesAccount)
     }
 
     // MARK: - keychain

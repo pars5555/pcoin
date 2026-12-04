@@ -25,10 +25,23 @@ final class WalletStore: ObservableObject {
     /// Set when a read failed. Stands until a newer read succeeds.
     @Published private(set) var lastFailure: String?
     @Published private(set) var isRefreshing = false
-    /// The receive address, available before any network call.
+    /// The receive address (`pc1q...`), available before any network call.
     @Published private(set) var receiveAddress: String?
+    /// The SegWit v2 Post-Quantum receive address (`pc1z...`), cached once derived.
+    @Published private(set) var pqReceiveAddress: String?
+    /// Whether the Receive card shows `pc1z...` by default. Off until PQ v2 activation.
+    @Published var pqV2ReceiveEnabled: Bool {
+        didSet { prefs.pqV2Enabled = pqV2ReceiveEnabled }
+    }
+    /// Dust threshold for PQ v2 (`pc1z...`) outputs, parsed from `/api/fees` (default 6252).
+    @Published private(set) var pqV2DustSat: Int64 = Amounts.pqV2DustSat
     /// True once a wallet exists on this phone.
     @Published private(set) var hasWallet: Bool
+
+    /// Address displayed on the Receive card (`pc1q...` by default until PQ v2 is enabled).
+    var activeReceiveAddress: String? {
+        pqV2ReceiveEnabled ? (pqReceiveAddress ?? receiveAddress) : receiveAddress
+    }
 
     let addressBook: AddressBookStore
     let prefs: Prefs
@@ -52,6 +65,8 @@ final class WalletStore: ObservableObject {
         self.addressBook = addressBook
         self.hasWallet = seedStore.exists()
         self.receiveAddress = prefs.receiveAddress
+        self.pqReceiveAddress = prefs.pqReceiveAddress
+        self.pqV2ReceiveEnabled = prefs.pqV2Enabled
 
         #if DEBUG
         // The ONE test hook in this app, and it is compiled out of every
@@ -69,6 +84,8 @@ final class WalletStore: ObservableObject {
             prefs.clearWalletIdentity()
             self.hasWallet = false
             self.receiveAddress = nil
+            self.pqReceiveAddress = nil
+            self.pqV2ReceiveEnabled = false
         }
         #endif
     }
@@ -78,7 +95,10 @@ final class WalletStore: ObservableObject {
     /// Does a wallet exist? Asked without any prompt -- see `SeedStore.exists`.
     func refreshWalletPresence() {
         hasWallet = seedStore.exists()
-        if !hasWallet { receiveAddress = nil }
+        if !hasWallet {
+            receiveAddress = nil
+            pqReceiveAddress = nil
+        }
     }
 
     /// Create a brand new wallet and return its twelve words, once, for writing
@@ -120,36 +140,96 @@ final class WalletStore: ObservableObject {
         let keys = try PcoinDerivation.accountKeys(
             bip39: bip39, mnemonic: words, network: .mainnet
         )
-        defer { keys.wipe() }
-        let address = try keys.receiveAddress()
-
-        try seedStore.save(mnemonic: words, replacingExisting: replacingExisting)
+        let address: String
+        do {
+            address = try keys.receiveAddress()
+            try seedStore.save(mnemonic: words, replacingExisting: replacingExisting)
+        } catch {
+            keys.wipe()
+            throw error
+        }
 
         if prefs.masterFingerprint != nil, prefs.masterFingerprint != keys.masterFingerprintHex {
             // A different wallet was restored over this one. Its cached address
             // and its "written down" claim belong to the old wallet and would be
             // wrong here, so they go -- deliberately, from a user action.
             prefs.clearWalletIdentity()
+            pqReceiveAddress = nil
+            pqV2ReceiveEnabled = false
         }
         // The watch-only half, cached ungated so reading a balance never
         // prompts. See WatchOnlyStore for why that is safe and what it costs.
         if let watch = keys.watchOnly() {
             watchStore.save(
-                xpub: watch.accountXpub(), masterFingerprintHex: keys.masterFingerprintHex
+                xpub: watch.accountXpub(),
+                masterFingerprintHex: keys.masterFingerprintHex,
+                pqAddresses: []
             )
         }
-        prefs.masterFingerprint = keys.masterFingerprintHex
+        let fingerprint = keys.masterFingerprintHex
+        prefs.masterFingerprint = fingerprint
         prefs.receiveAddress = address
         prefs.walletCreatedAt = prefs.walletCreatedAt ?? Date()
         receiveAddress = address
         hasWallet = true
         snapshot = nil
         lastFailure = nil
+
+        // Pre-derive the initial conservative PQ v2 (pc1z...) watch window
+        // (8 receive + 8 change) off the main thread so wallet creation returns
+        // immediately while subsequent balance refreshes scan pc1z... without
+        // prompting for Face ID. `keys` is wiped as soon as derivation completes.
+        let watchStoreRef = self.watchStore
+        Task.detached(priority: .utility) { [weak self] in
+            defer { keys.wipe() }
+            guard let pqAddrs = try? keys.pqWatchAddresses(
+                externalCount: PcoinDerivation.pqScanFloor,
+                internalCount: PcoinDerivation.pqScanFloor
+            ) else { return }
+            let pqRecv = pqAddrs.first {
+                $0.chain == PcoinDerivation.chainExternal && $0.index == 0
+            }?.address
+            await MainActor.run {
+                guard let self, self.hasWallet, self.prefs.masterFingerprint == fingerprint else {
+                    return
+                }
+                watchStoreRef.savePqAddresses(pqAddrs)
+                if let pqRecv {
+                    self.prefs.pqReceiveAddress = pqRecv
+                    self.pqReceiveAddress = pqRecv
+                }
+            }
+        }
     }
 
     /// Read the twelve words back. Prompts.
     func revealMnemonic(reason: String = S.backupGateReason) throws -> [String] {
         try seedStore.loadMnemonic(reason: reason)
+    }
+
+    /// Unlock once to derive and cache this wallet's PQ v2 (`pc1z...`) watch window
+    /// if it was not already cached (e.g., on an upgrade from a pre-PQ build).
+    func ensurePqAddressesReady() throws {
+        if pqReceiveAddress != nil && !watchStore.loadPqAddresses().isEmpty { return }
+        let words = try seedStore.loadMnemonic(
+            reason: "Unlock to derive your post-quantum address"
+        )
+        let bip39 = try Bip39.english()
+        let keys = try PcoinDerivation.accountKeys(
+            bip39: bip39, mnemonic: words, network: .mainnet
+        )
+        defer { keys.wipe() }
+        let pqAddrs = try keys.pqWatchAddresses(
+            externalCount: PcoinDerivation.pqScanFloor,
+            internalCount: PcoinDerivation.pqScanFloor
+        )
+        watchStore.savePqAddresses(pqAddrs)
+        if let pqRecv = pqAddrs.first(where: {
+            $0.chain == PcoinDerivation.chainExternal && $0.index == 0
+        })?.address {
+            prefs.pqReceiveAddress = pqRecv
+            pqReceiveAddress = pqRecv
+        }
     }
 
     func forgetWallet() {
@@ -159,6 +239,8 @@ final class WalletStore: ObservableObject {
         snapshot = nil
         lastFailure = nil
         receiveAddress = nil
+        pqReceiveAddress = nil
+        pqV2ReceiveEnabled = false
         hasWallet = false
     }
 
@@ -184,11 +266,13 @@ final class WalletStore: ObservableObject {
             }
             do {
                 // WATCH-ONLY. Reading a balance must never prompt for Face ID,
-                // and it never needs to: the account xpub derives every address
-                // this wallet owns and can spend nothing.
+                // and it never needs to: the account xpub and cached public PQ
+                // addresses derive/scan every address this wallet owns and can
+                // spend nothing.
                 let keys = try self.watchOnlyKeys()
                 let scanner = WalletScanner(client: self.client, keys: keys)
                 let snap = try await scanner.scan()
+                let fees = try? await self.client.fees()
                 await MainActor.run {
                     self.snapshot = snap
                     self.lastFailure = nil
@@ -196,6 +280,13 @@ final class WalletStore: ObservableObject {
                     self.prefs.lastKnownHeight = snap.index.indexedHeight
                     self.prefs.receiveAddress = snap.receiveAddress
                     self.receiveAddress = snap.receiveAddress
+                    if let pqRecv = snap.pqReceiveAddress {
+                        self.prefs.pqReceiveAddress = pqRecv
+                        self.pqReceiveAddress = pqRecv
+                    }
+                    if let fees {
+                        self.pqV2DustSat = fees.pqv2DustSat
+                    }
                 }
             } catch {
                 await MainActor.run { self.lastFailure = WalletStore.describe(error) }
@@ -217,12 +308,22 @@ final class WalletStore: ObservableObject {
             bip39: bip39, mnemonic: words, network: .mainnet
         )
         defer { keys.wipe() }
-        guard let watch = keys.watchOnly() else {
+        let pqAddrs = (try? keys.pqWatchAddresses(
+            externalCount: PcoinDerivation.pqScanFloor,
+            internalCount: PcoinDerivation.pqScanFloor
+        )) ?? []
+        guard let watch = keys.watchOnly(pqAddresses: pqAddrs) else {
             throw SeedStore.StoreError.corrupted("the account key would not serialise")
         }
         watchStore.save(
-            xpub: watch.accountXpub(), masterFingerprintHex: keys.masterFingerprintHex
+            xpub: watch.accountXpub(),
+            masterFingerprintHex: keys.masterFingerprintHex,
+            pqAddresses: pqAddrs
         )
+        if let pqRecv = watch.pqReceiveAddress() {
+            prefs.pqReceiveAddress = pqRecv
+            pqReceiveAddress = pqRecv
+        }
         return watch
     }
 
@@ -291,13 +392,77 @@ final class WalletStore: ObservableObject {
         let keys = try PcoinDerivation.accountKeys(bip39: bip39, mnemonic: words, network: .mainnet)
         defer { keys.wipe() }
 
+        // Backfill watch-only PQ address cache if missing (e.g. upgraded wallet).
+        if watchStore.loadPqAddresses().isEmpty {
+            if let pqAddrs = try? keys.pqWatchAddresses(
+                externalCount: PcoinDerivation.pqScanFloor,
+                internalCount: PcoinDerivation.pqScanFloor
+            ) {
+                watchStore.savePqAddresses(pqAddrs)
+                if let pqRecv = pqAddrs.first(where: {
+                    $0.chain == PcoinDerivation.chainExternal && $0.index == 0
+                })?.address {
+                    prefs.pqReceiveAddress = pqRecv
+                    pqReceiveAddress = pqRecv
+                }
+            }
+        }
+
+        // Keep pc1q... change pre-activation; route change to pc1z... only once
+        // PQ v2 receive mode is enabled and paying a PQ v2 destination.
+        let changeAddress: String
+        if pqV2ReceiveEnabled && destination.isPqV2, let pqChange = snap.nextPqChangeAddress {
+            changeAddress = pqChange
+        } else {
+            changeAddress = snap.nextChangeAddress
+        }
+
         return try TxBuilder.plan(
             utxos: snap.utxos,
             to: destination,
             amountSat: amountSat,
             feeRate: feeRate,
-            changeAddress: snap.nextChangeAddress,
-            signer: { chain, index in try keys.privateKey(chain: chain, index: index) }
+            changeAddress: changeAddress,
+            keys: keys
+        )
+    }
+
+    /// Build and sign a migration transaction sweeping all classical (`pc1q...`)
+    /// coins into this wallet's own Post-Quantum (`pc1z...`) receive address.
+    func prepareMigrateToPqV2(feeRate: FeeRate) async throws -> PlannedSend {
+        guard let snap = snapshot else { throw SendError.balanceNotRead }
+        guard snap.index.isTrustworthy else {
+            throw SendError.indexNotCurrent(snap.index.untrustworthyReason ?? "unknown")
+        }
+
+        let words = try seedStore.loadMnemonic(reason: S.gateSubtitle)
+        let bip39 = try Bip39.english()
+        let keys = try PcoinDerivation.accountKeys(bip39: bip39, mnemonic: words, network: .mainnet)
+        defer { keys.wipe() }
+
+        let pqAddrText = try keys.pqReceiveAddress()
+        if watchStore.loadPqAddresses().isEmpty {
+            if let pqAddrs = try? keys.pqWatchAddresses(
+                externalCount: PcoinDerivation.pqScanFloor,
+                internalCount: PcoinDerivation.pqScanFloor
+            ) {
+                watchStore.savePqAddresses(pqAddrs)
+            }
+        }
+        prefs.pqReceiveAddress = pqAddrText
+        pqReceiveAddress = pqAddrText
+
+        let destination: Address
+        switch Address.parse(pqAddrText) {
+        case .success(let a): destination = a
+        case .failure(let f): throw SendError.badAddress(f)
+        }
+
+        return try TxBuilder.planMigrateToPqV2(
+            utxos: snap.utxos,
+            to: destination,
+            feeRate: feeRate,
+            keys: keys
         )
     }
 

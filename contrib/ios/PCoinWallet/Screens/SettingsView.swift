@@ -13,6 +13,8 @@ struct SettingsView: View {
 
     @EnvironmentObject private var store: WalletStore
     @State private var showForget = false
+    @State private var showCopiedPq = false
+    @State private var pqError: String?
 
     var body: some View {
         List {
@@ -29,6 +31,8 @@ struct SettingsView: View {
                 }
                 Text(S.feeBody).font(.footnote).foregroundStyle(.secondary)
             }
+
+            pqSection
 
             Section(S.phraseTitle) {
                 NavigationLink(S.backupAction) { BackupView() }
@@ -51,6 +55,51 @@ struct SettingsView: View {
             Button(S.bookCancel, role: .cancel) { }
         } message: {
             Text("This deletes the recovery phrase from this iPhone. If you have not written the twelve words down, the coins are gone.")
+        }
+        .alert(S.copied, isPresented: $showCopiedPq) {
+            Button("OK", role: .cancel) { }
+        }
+    }
+
+    private var pqSection: some View {
+        Section("Post-Quantum (PQ v2)") {
+            if let pqAddr = store.pqReceiveAddress {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Your pc1z\u{2026} address")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(pqAddr)
+                        .font(.system(.footnote, design: .monospaced))
+                        .textSelection(.enabled)
+                }
+                Button {
+                    UIPasteboard.general.string = pqAddr
+                    showCopiedPq = true
+                } label: {
+                    Label("Copy post-quantum address", systemImage: "doc.on.doc")
+                }
+                Toggle("Receive to pc1z\u{2026} by default", isOn: $store.pqV2ReceiveEnabled)
+                if let snap = store.snapshot, snap.hasClassicalBalance {
+                    NavigationLink("Move classical coins to pc1z\u{2026}") {
+                        SendView(prefilledAddress: pqAddr, sendEverythingInitially: true)
+                    }
+                }
+            } else {
+                Button("Prepare post-quantum address") {
+                    pqError = nil
+                    do {
+                        try store.ensurePqAddressesReady()
+                    } catch {
+                        pqError = WalletStore.describe(error)
+                    }
+                }
+            }
+            if let err = pqError {
+                ErrorLine(err)
+            }
+            Text("Keep standard pc1q\u{2026} receiving until SegWit v2 Post-Quantum is active on the network. Minimum pc1z\u{2026} output is \(Fmt.coinsSat(store.pqV2DustSat)).")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
         }
     }
 

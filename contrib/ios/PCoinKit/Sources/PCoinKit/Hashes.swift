@@ -37,6 +37,56 @@ public enum Hashes {
         return Array(mac.finalize())
     }
 
+    /// RFC 5869 HKDF-SHA256 (Extract + Expand).
+    ///
+    /// Used by PCoin SegWit v2 Post-Quantum key derivation to expand a 32-byte
+    /// hardened BIP-32 key into a 48-byte SLH-DSA-SHA2-128s seed.
+    public static func hkdfSha256(
+        ikm: [UInt8],
+        salt: [UInt8],
+        info: [UInt8],
+        length: Int
+    ) -> [UInt8] {
+        precondition(length > 0 && length <= 255 * 32, "HKDF-SHA256 length must be in 1...8160")
+
+        // HKDF-Extract: PRK = HMAC-SHA256(salt, IKM)
+        // RFC 5869 §2.2: an empty salt defaults to HashLen (32) zero bytes.
+        let effectiveSalt = salt.isEmpty ? [UInt8](repeating: 0, count: 32) : salt
+        var prk = hmacSha256(key: effectiveSalt, data: ikm)
+        defer { Redact.wipe(&prk) }
+
+        // HKDF-Expand: T(i) = HMAC-SHA256(PRK, T(i-1) || info || i)
+        let prkKey = SymmetricKey(data: prk)
+        var out = [UInt8]()
+        out.reserveCapacity(length)
+        var t = [UInt8]()
+        defer { Redact.wipe(&t) }
+        var counter: UInt8 = 1
+
+        while out.count < length {
+            var mac = HMAC<SHA256>(key: prkKey)
+            if !t.isEmpty { mac.update(data: t) }
+            if !info.isEmpty { mac.update(data: info) }
+            mac.update(data: [counter])
+            Redact.wipe(&t)
+            t = Array(mac.finalize())
+            let take = min(t.count, length - out.count)
+            out.append(contentsOf: t[0..<take])
+            counter &+= 1
+        }
+        return out
+    }
+
+    /// BIP-340 / PCoin tagged SHA-256: SHA256(SHA256(tag) || SHA256(tag) || data).
+    public static func taggedHash(tag: String, data: [UInt8]) -> [UInt8] {
+        let tagHash = sha256(Array(tag.utf8))
+        var hasher = SHA256()
+        hasher.update(data: tagHash)
+        hasher.update(data: tagHash)
+        hasher.update(data: data)
+        return Array(hasher.finalize())
+    }
+
     /// HASH160 = RIPEMD160(SHA256(x)). The Bitcoin pubkey-hash function.
     public static func hash160(_ data: [UInt8]) -> [UInt8] {
         RIPEMD160.hash(sha256(data))
