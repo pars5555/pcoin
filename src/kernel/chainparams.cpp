@@ -269,7 +269,9 @@ public:
         consensus.nLwmaAveragingWindow = 60;
         consensus.nLwmaMaxSolvetime = 12 * consensus.nPowTargetSpacing;
         consensus.nLwmaMaxFutureBlockTime = LWMA_MAX_FUTURE_BLOCK_TIME;
-        consensus.pqWitnessV2Height = std::numeric_limits<int>::max();
+        // PCoin: SegWit v2 post-quantum hybrid (ECDSA + SLH-DSA-SHA2-128s) active
+        // from block 1 on testnet3/testnet4/signet for full ecosystem rehearsal.
+        consensus.pqWitnessV2Height = 1;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].bit = 28;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
@@ -354,7 +356,7 @@ public:
         consensus.nLwmaAveragingWindow = 60;
         consensus.nLwmaMaxSolvetime = 12 * consensus.nPowTargetSpacing;
         consensus.nLwmaMaxFutureBlockTime = LWMA_MAX_FUTURE_BLOCK_TIME;
-        consensus.pqWitnessV2Height = std::numeric_limits<int>::max();
+        consensus.pqWitnessV2Height = 1;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].bit = 28;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
@@ -471,7 +473,7 @@ public:
         consensus.nLwmaAveragingWindow = 60;
         consensus.nLwmaMaxSolvetime = 12 * consensus.nPowTargetSpacing;
         consensus.nLwmaMaxFutureBlockTime = LWMA_MAX_FUTURE_BLOCK_TIME;
-        consensus.pqWitnessV2Height = std::numeric_limits<int>::max();
+        consensus.pqWitnessV2Height = 1;
         consensus.MinBIP9WarningHeight = 0;
         consensus.powLimit = uint256{"000fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"};
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].bit = 28;
