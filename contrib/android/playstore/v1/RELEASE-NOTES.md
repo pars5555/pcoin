@@ -1,5 +1,19 @@
 # PCoin Wallet — release notes
 
+## 0.3.0 (versionCode 25) — submitted 2026-12-04
+
+Play copy (en-US):
+
+```
+Quantum-resistant SegWit v2 (pc1z) upgrade:
+- Adds lattice-free, hash-based post-quantum support (ECDSA + NIST FIPS 205 SLH-DSA-SHA2-128s) scheduled for mainnet block 24,000.
+- Smooth upgrade: your wallet, recovery phrase, saved addresses, and pc1q receiving stay completely untouched before block 24,000.
+- After block 24,000, unlocks pc1z receiving and 1-click migration using your same recovery phrase.
+- Bundles the updated block-24,000 full node.
+```
+
+Verified on real Android 16 hardware (`SM-F731U` Galaxy Z Flip 5): caught and fixed a fresh-install `MainActivity.onDestroy()` crash (`lateinit gate` before `SetupActivity` redirect, commit `a7544d2`), then verified fresh install, 12-word restore, live 16 KB-aligned `libbitcoind.so` startup/sync, Send/History/Address Book/Settings screens, and in-place `adb install -r` upgrade preserving the wallet cleanly.
+
 ## 0.2.21 (versionCode 24) — submitted 2026-11-24
 
 Play copy (en-US):
