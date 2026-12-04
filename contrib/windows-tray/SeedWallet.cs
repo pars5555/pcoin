@@ -30,6 +30,7 @@ namespace PCoinTray
     {
         public string Wallet = "";
         public string Address0 = "";
+        public string PqAddress0 = "";
         public string Fingerprint = "";
         public string Network = "";
         public string Path = "";
@@ -41,6 +42,8 @@ namespace PCoinTray
             var sb = new StringBuilder();
             sb.Append("wallet=").Append(Wallet).Append("\r\n");
             sb.Append("address0=").Append(Address0).Append("\r\n");
+            if (!string.IsNullOrEmpty(PqAddress0))
+                sb.Append("pqaddress0=").Append(PqAddress0).Append("\r\n");
             sb.Append("fingerprint=").Append(Fingerprint).Append("\r\n");
             sb.Append("network=").Append(Network).Append("\r\n");
             sb.Append("path=").Append(Path).Append("\r\n");
@@ -61,6 +64,7 @@ namespace PCoinTray
                 {
                     case "wallet": r.Wallet = v; break;
                     case "address0": r.Address0 = v; break;
+                    case "pqaddress0": r.PqAddress0 = v; break;
                     case "fingerprint": r.Fingerprint = v; break;
                     case "network": r.Network = v; break;
                     case "path": r.Path = v; break;
@@ -98,6 +102,9 @@ namespace PCoinTray
         public bool Ok;
         public string Error;            // already sanitised, safe to display
         public string Address;          // m/84'/coin'/0'/0/0
+        public string PqAddress = "";   // m/860'/coin'/0'/0/0 + m/861'/coin'/0'/0'/0' (pc1z...)
+        public bool PqReady;            // true when pqv2 descriptors are installed and verified
+        public string PqNote = "";      // non-fatal note (e.g. older pcoind without pqv2)
         public string Wallet;
         public string Network;          // the chain the node reported
         public string Fingerprint;      // master key fingerprint, hex
@@ -128,7 +135,8 @@ namespace PCoinTray
         //! hour window from whatever it is given.
         public const long GENESIS_TIME = 1785600628;
 
-        public const int IMPORT_RANGE = 999;      // 1000 addresses per chain
+        public const int IMPORT_RANGE = 999;      // 1000 BIP-84 addresses per chain
+        public const int PQ_IMPORT_RANGE = 15;    // 16 PQ v2 addresses per chain (fast SLH-DSA keygen; pcoind auto-tops up)
 
         readonly RpcClient _rpc;
 
@@ -240,6 +248,95 @@ namespace PCoinTray
         }
 
         /**
+         * True iff the node reports deployments.pqv2.active == true via getdeploymentinfo.
+         * Fails closed (returns false) on any RPC error, parse issue, or older node binary.
+         */
+        public bool IsPqV2Active()
+        {
+            bool active;
+            long height;
+            return GetPqV2DeploymentInfo(out active, out height) && active;
+        }
+
+        /**
+         * Read deployments.pqv2 from getdeploymentinfo. Returns true if the node
+         * reported the pqv2 deployment entry; false on RPC error or an older node.
+         */
+        public bool GetPqV2DeploymentInfo(out bool active, out long activationHeight)
+        {
+            active = false;
+            activationHeight = -1L;
+            try
+            {
+                var r = _rpc.Call(null, "getdeploymentinfo", "[]", 15000);
+                if (!r.Ok || r.Result == null) return false;
+                var deps = Json.Field(r.Result, "deployments");
+                var pqv2 = Json.Field(deps, "pqv2");
+                if (pqv2 == null) return false;
+                bool? act = Json.Bool(pqv2, "active");
+                active = act.HasValue && act.Value;
+                double? h = Json.Number(pqv2, "height");
+                if (h.HasValue && h.Value >= 0 && h.Value < int.MaxValue)
+                    activationHeight = (long)h.Value;
+                return true;
+            }
+            catch
+            {
+                active = false;
+                activationHeight = -1L;
+                return false;
+            }
+        }
+
+        /**
+         * True iff @p wallet has both an active external and an active internal
+         * pqv2(...) descriptor installed. Fails closed (returns false) on error.
+         */
+        public bool HasPqDescriptors(string wallet)
+        {
+            try
+            {
+                var r = _rpc.Call(wallet, "listdescriptors", "[]", 20000);
+                if (!r.Ok || r.Result == null) return false;
+                var arr = Json.Arr(Json.Field(r.Result, "descriptors"));
+                if (arr == null) return false;
+                bool hasExt = false, hasInt = false;
+                foreach (var o in arr)
+                {
+                    if (Json.Bool(o, "active") != true) continue;
+                    string d = Json.Str(o, "desc");
+                    if (d == null || !d.StartsWith("pqv2(", StringComparison.Ordinal)) continue;
+                    if (Json.Bool(o, "internal") == true) hasInt = true;
+                    else hasExt = true;
+                }
+                return hasExt && hasInt;
+            }
+            catch { return false; }
+        }
+
+        /**
+         * Decide whether a descriptor returned by listdescriptors belongs to our
+         * mnemonic's master fingerprint and derivation paths (BIP-84 wpkh or PQ v2 pqv2).
+         * Pure so SeedSelfTest can pin every foreign-descriptor case.
+         */
+        internal static bool IsOurDescriptor(string desc, string wpkhOrigin, string pqEcdsaOrigin, string pqSeedOrigin)
+        {
+            if (string.IsNullOrEmpty(desc)) return false;
+            string norm = desc.Replace("'", "h");
+            if (norm.StartsWith("wpkh(", StringComparison.Ordinal))
+                return norm.Contains(wpkhOrigin);
+            if (norm.StartsWith("pqv2(", StringComparison.Ordinal))
+                return norm.Contains(pqEcdsaOrigin) && norm.Contains(pqSeedOrigin);
+            return false;
+        }
+
+        internal static bool IsPqV2ScriptHex(string scriptHex)
+        {
+            return scriptHex != null && scriptHex.Length == 68 &&
+                   scriptHex.StartsWith("5220", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /**
          * Create or restore the phrase-backed wallet.
          *
          * @param mnemonic  the phrase; never logged, never leaves this process
@@ -267,18 +364,22 @@ namespace PCoinTray
                 o.Path = "m/" + acct.OriginPath;
                 o.Fingerprint = acct.MasterFingerprint;
                 string localAddress = acct.Address(0, 0);
-                string origin = "[" + acct.MasterFingerprint + "/" + acct.OriginPath + "]";
+                string localPqAddress = acct.PqAddress(0, 0);
+                string wpkhOrigin = "[" + acct.MasterFingerprint + "/" + acct.OriginPath + "]";
+                string pqEcdsaOrigin = "[" + acct.MasterFingerprint + "/" + acct.PqEcdsaOriginPath + "]";
+                string pqSeedOrigin = "[" + acct.MasterFingerprint + "/" + acct.PqSeedOriginPath + "]";
 
                 // blank: no HD seed of the node's own choosing. The only keys
                 // this wallet ever holds are the ones derived from the phrase.
                 string err = EnsureWallet(HD_WALLET, true, true);
                 if (err != null) { o.Error = "Could not create the wallet: " + err; return o; }
 
-                // If this wallet already holds these exact keys, there is
-                // nothing to do and re-importing would be pointless churn. If it
-                // holds somebody else's keys, stop: silently layering a second
-                // set of active descriptors over them is how a wallet ends up
-                // paying to keys its owner does not have.
+                // If this wallet already holds these exact keys (wpkh alone or
+                // wpkh + pqv2 from the SAME master fingerprint), recognise it as
+                // ours. If it holds somebody else's keys or an unknown descriptor
+                // type, stop: silently layering a second set of active descriptors
+                // over them is how a wallet ends up paying to keys its owner does
+                // not have.
                 var existing = Descriptors(HD_WALLET);
                 if (existing == null)
                 {
@@ -286,9 +387,11 @@ namespace PCoinTray
                               "nothing was imported into it. Make sure the node is running and try again.";
                     return o;
                 }
+                bool hasWpkh = false;
+                bool hasPq = false;
                 if (existing.Count > 0)
                 {
-                    bool ours = existing.TrueForAll(d => d.Contains(origin));
+                    bool ours = existing.TrueForAll(d => IsOurDescriptor(d, wpkhOrigin, pqEcdsaOrigin, pqSeedOrigin));
                     if (!ours)
                     {
                         o.Error = "The wallet \"" + HD_WALLET + "\" already exists on this machine and was made " +
@@ -296,10 +399,18 @@ namespace PCoinTray
                                   "that wallet before restoring a different phrase.";
                         return o;
                     }
-                    o.AlreadySetUp = true;
+                    hasWpkh = existing.Exists(d => d.StartsWith("wpkh(", StringComparison.Ordinal));
+                    hasPq = existing.Exists(d => d.StartsWith("pqv2(", StringComparison.Ordinal));
+                    if (hasWpkh) o.AlreadySetUp = true;
                 }
 
-                if (!o.AlreadySetUp)
+                // "now" for a phrase generated a moment ago: those keys
+                // provably never existed before, so there is nothing to scan
+                // for. Genesis for a restore, because the coins may be as
+                // old as the chain.
+                string ts = restore ? GENESIS_TIME.ToString(CultureInfo.InvariantCulture) : "\"now\"";
+
+                if (!hasWpkh)
                 {
                     string extDesc, intDesc;
                     err = Checksummed(acct.Descriptor(0), out extDesc);
@@ -307,14 +418,9 @@ namespace PCoinTray
                     err = Checksummed(acct.Descriptor(1), out intDesc);
                     if (err != null) { o.Error = err; return o; }
 
-                    // "now" for a phrase generated a moment ago: those keys
-                    // provably never existed before, so there is nothing to scan
-                    // for. Genesis for a restore, because the coins may be as
-                    // old as the chain.
-                    string ts = restore ? GENESIS_TIME.ToString(CultureInfo.InvariantCulture) : "\"now\"";
                     string body = "[[" +
-                        DescRequest(extDesc, false, ts) + "," +
-                        DescRequest(intDesc, true, ts) + "]]";
+                        DescRequest(extDesc, false, ts, IMPORT_RANGE) + "," +
+                        DescRequest(intDesc, true, ts, IMPORT_RANGE) + "]]";
 
                     var imp = _rpc.Call(HD_WALLET, "importdescriptors", body, 600000);
                     if (!imp.Ok) { o.Error = "Import failed: " + imp.Error; return o; }
@@ -324,23 +430,29 @@ namespace PCoinTray
                     // that imported the receive descriptor but not the change
                     // one can take coins and cannot build change - invisible
                     // until the first send.
-                    var results = Json.Arr(imp.Result);
-                    if (results == null || results.Count != 2)
+                    err = CheckImportResults(imp.Result, 2);
+                    if (err != null) { o.Error = err; return o; }
+                }
+
+                // Install PQ v2 descriptors (range [0, 15]) alongside BIP-84.
+                // On an older pcoind binary that does not yet know pqv2(...),
+                // getdescriptorinfo rejects it; skip PQ gracefully so BIP-84
+                // setup still succeeds cleanly.
+                if (!hasPq)
+                {
+                    bool pqUnsupported;
+                    string pqErr = TryImportPqDescriptors(acct, ts, out pqUnsupported);
+                    if (pqUnsupported)
                     {
-                        o.Error = "Import returned an unexpected result; the wallet may be incomplete. " +
-                                  "Do not use it - check with listdescriptors.";
-                        return o;
+                        o.PqNote = "Node does not support pqv2 descriptors yet; skipped PQ v2 import.";
                     }
-                    foreach (var r in results)
+                    else if (pqErr != null)
                     {
-                        bool? ok = Json.Bool(r, "success");
-                        if (ok != true)
-                        {
-                            string msg = Json.Str(Json.Field(r, "error"), "message");
-                            o.Error = "A descriptor failed to import: " + RpcClient.Sanitize(msg ?? "unknown error") +
-                                      ". The wallet is incomplete and must not be used.";
-                            return o;
-                        }
+                        o.PqNote = "PQ v2 descriptor import skipped: " + pqErr;
+                    }
+                    else
+                    {
+                        hasPq = true;
                     }
                 }
 
@@ -356,18 +468,34 @@ namespace PCoinTray
 
                 var desc = _rpc.Call(HD_WALLET, "listdescriptors", "[]", 30000);
                 var darr = Json.Arr(Json.Field(desc.Result, "descriptors"));
-                int active = 0, internalActive = 0;
+                int active = 0, wpkhActive = 0, wpkhInternal = 0, pqActive = 0, pqInternal = 0;
                 if (darr != null)
+                {
                     foreach (var d in darr)
                     {
                         if (Json.Bool(d, "active") != true) continue;
                         active++;
-                        if (Json.Bool(d, "internal") == true) internalActive++;
+                        string ds = Json.Str(d, "desc") ?? "";
+                        bool isInt = Json.Bool(d, "internal") == true;
+                        if (ds.StartsWith("wpkh(", StringComparison.Ordinal))
+                        {
+                            wpkhActive++;
+                            if (isInt) wpkhInternal++;
+                        }
+                        else if (ds.StartsWith("pqv2(", StringComparison.Ordinal))
+                        {
+                            pqActive++;
+                            if (isInt) pqInternal++;
+                        }
                     }
-                if (active != 2 || internalActive != 1)
+                }
+                bool wpkhOk = (wpkhActive == 2 && wpkhInternal == 1);
+                bool pqCountOk = (pqActive == 0) || (pqActive == 2 && pqInternal == 1);
+                if (!wpkhOk || !pqCountOk || active != wpkhActive + pqActive)
                 {
-                    o.Error = "The wallet does not have exactly one receive and one change descriptor active " +
-                              "(found " + active + " active, " + internalActive + " internal). Do not use it.";
+                    o.Error = "The wallet does not have the expected active receive and change descriptors " +
+                              "(found " + active + " active: " + wpkhActive + " wpkh/" + wpkhInternal +
+                              " internal, " + pqActive + " pqv2/" + pqInternal + " internal). Do not use it.";
                     return o;
                 }
 
@@ -417,6 +545,23 @@ namespace PCoinTray
                     }
                 }
 
+                // Cross-verify the PQ v2 receive-0 address whenever pqv2 descriptors are active.
+                if (pqActive == 2)
+                {
+                    var pqAi = _rpc.Call(HD_WALLET, "getaddressinfo", "[" + Json.Quote(localPqAddress) + "]", 30000);
+                    if (!pqAi.Ok) { o.Error = "Could not verify the quantum-resistant address with the node: " + pqAi.Error; return o; }
+                    if (Json.Bool(pqAi.Result, "ismine") != true)
+                    {
+                        o.Error = "STOP. The node does not recognise the quantum-resistant (pc1z) address " +
+                                  "derived from these words as its own.\n\n" +
+                                  "words: " + localPqAddress + "\n\n" +
+                                  "The wallet has not been put into use. Report this before going any further.";
+                        return o;
+                    }
+                    o.PqAddress = localPqAddress;
+                    o.PqReady = true;
+                }
+
                 // Cosmetic, and allowed to fail: it only labels the address in
                 // the node's own wallet listings.
                 _rpc.Call(HD_WALLET, "setlabel", "[" + Json.Quote(localAddress) + ",\"mining\"]", 20000);
@@ -434,12 +579,277 @@ namespace PCoinTray
             }
         }
 
-        static string DescRequest(string descWithChecksum, bool isInternal, string timestampJson)
+        /**
+         * Upgrade helper for an existing pcoin-hd wallet that holds BIP-84 wpkh(...)
+         * descriptors from @p mnemonic but does not yet have pqv2(...) descriptors.
+         *
+         * Adds the two pqv2(...) descriptors (range [0, 15]) without deactivating wpkh,
+         * and cross-verifies both the legacy pc1q and PQ pc1z index-0 addresses.
+         */
+        public SetupOutcome EnsurePqDescriptors(string mnemonic, bool restore)
+        {
+            var o = new SetupOutcome { Wallet = HD_WALLET };
+
+            string why;
+            string chain = DetectChain(out why);
+            if (chain == null)
+            {
+                o.Error = "The PCoin node is not answering (" + RpcClient.Sanitize(why ?? "no answer") + ").";
+                return o;
+            }
+            var net = PCoinNetwork.ByChain(chain);
+            if (net == null) { o.Error = "Unrecognised network \"" + chain + "\"."; return o; }
+
+            o.Network = chain;
+            using (var acct = SeedAccount.FromMnemonic(mnemonic, net))
+            {
+                o.Path = "m/" + acct.OriginPath;
+                o.Fingerprint = acct.MasterFingerprint;
+                string localAddress = acct.Address(0, 0);
+                string localPqAddress = acct.PqAddress(0, 0);
+                string wpkhOrigin = "[" + acct.MasterFingerprint + "/" + acct.OriginPath + "]";
+                string pqEcdsaOrigin = "[" + acct.MasterFingerprint + "/" + acct.PqEcdsaOriginPath + "]";
+                string pqSeedOrigin = "[" + acct.MasterFingerprint + "/" + acct.PqSeedOriginPath + "]";
+
+                string err = EnsureWallet(HD_WALLET, false, false);
+                if (err != null) { o.Error = "Could not load wallet \"" + HD_WALLET + "\": " + err; return o; }
+
+                var existing = Descriptors(HD_WALLET);
+                if (existing == null) { o.Error = "Could not read existing descriptors from \"" + HD_WALLET + "\"."; return o; }
+                if (existing.Count == 0) { o.Error = "Wallet \"" + HD_WALLET + "\" has no descriptors yet."; return o; }
+
+                if (!existing.TrueForAll(d => IsOurDescriptor(d, wpkhOrigin, pqEcdsaOrigin, pqSeedOrigin)))
+                {
+                    o.Error = "The wallet \"" + HD_WALLET + "\" belongs to a different recovery phrase. Nothing has been changed.";
+                    return o;
+                }
+
+                bool hasPq = HasPqDescriptors(HD_WALLET);
+                if (hasPq)
+                {
+                    o.AlreadySetUp = true;
+                }
+                else
+                {
+                    string ts = restore ? GENESIS_TIME.ToString(CultureInfo.InvariantCulture) : "\"now\"";
+                    bool pqUnsupported;
+                    string pqErr = TryImportPqDescriptors(acct, ts, out pqUnsupported);
+                    if (pqUnsupported)
+                    {
+                        o.Address = localAddress;
+                        o.PqReady = false;
+                        o.PqNote = "This node does not support pqv2 descriptors yet.";
+                        o.Ok = true;
+                        return o;
+                    }
+                    if (pqErr != null)
+                    {
+                        o.Error = pqErr;
+                        return o;
+                    }
+                }
+
+                // Verify wpkh is still mine AND pqv2 receive-0 is mine.
+                var ai = _rpc.Call(HD_WALLET, "getaddressinfo", "[" + Json.Quote(localAddress) + "]", 30000);
+                if (!ai.Ok || Json.Bool(ai.Result, "ismine") != true)
+                {
+                    o.Error = "Legacy receive address verification failed after PQ v2 upgrade.";
+                    return o;
+                }
+                var pqAi = _rpc.Call(HD_WALLET, "getaddressinfo", "[" + Json.Quote(localPqAddress) + "]", 30000);
+                if (!pqAi.Ok || Json.Bool(pqAi.Result, "ismine") != true)
+                {
+                    o.Error = "STOP. The node does not recognise the quantum-resistant (pc1z) address " +
+                              "derived from these words as its own (" + localPqAddress + ").";
+                    return o;
+                }
+
+                o.Address = localAddress;
+                o.PqAddress = localPqAddress;
+                o.PqReady = true;
+                o.Ok = true;
+                return o;
+            }
+        }
+
+        /**
+         * Obtain a receive address from @p wallet:
+         *  - Post-activation (IsPqV2Active() && HasPqDescriptors): prefers getnewaddress "" "pqv2" (pc1z...)
+         *  - Pre-activation (or no pqv2 descriptors): returns getnewaddress "" "bech32" (pc1q...)
+         *    so users never receive to unactivated pc1z addresses before soft-fork activation.
+         */
+        public string GetReceiveAddress(string wallet)
+        {
+            if (IsPqV2Active() && HasPqDescriptors(wallet))
+            {
+                var r = _rpc.Call(wallet, "getnewaddress", "[\"\",\"pqv2\"]", 30000);
+                string addr = r.Ok ? (r.Result as string) : null;
+                if (!string.IsNullOrEmpty(addr) && Bech32.IsPqV2Address(addr)) return addr;
+            }
+            var legacy = _rpc.Call(wallet, "getnewaddress", "[\"\",\"bech32\"]", 30000);
+            string legacyAddr = legacy.Ok ? (legacy.Result as string) : null;
+            return string.IsNullOrEmpty(legacyAddr) ? null : legacyAddr;
+        }
+
+        /**
+         * Sum confirmed spendable UTXOs (confirmations >= 1, spendable && safe) split
+         * into legacy (non-PQ-v2) and quantum-resistant (PQ v2) balances in satoshis.
+         */
+        public bool GetLegacyVsPqBalances(string wallet, out long legacySat, out long pqSat)
+        {
+            legacySat = 0L;
+            pqSat = 0L;
+            var r = _rpc.Call(wallet, "listunspent", "[1,9999999]", 30000);
+            if (!r.Ok) return false;
+            var arr = Json.Arr(r.Result);
+            if (arr == null) return false;
+            foreach (var u in arr)
+            {
+                if (Json.Bool(u, "spendable") != true) continue;
+                if (Json.Bool(u, "safe") != true) continue;
+                double? amt = Json.Number(u, "amount");
+                if (!amt.HasValue || amt.Value <= 0.0) continue;
+                long sat = ForwardPolicy.ToSat(amt.Value);
+                string addr = Json.Str(u, "address") ?? "";
+                string spk = Json.Str(u, "scriptPubKey") ?? "";
+                if (IsPqV2ScriptHex(spk) || Bech32.IsPqV2Address(addr))
+                    pqSat += sat;
+                else
+                    legacySat += sat;
+            }
+            return true;
+        }
+
+        /**
+         * Sweep all confirmed spendable coins in @p wallet into a fresh quantum-resistant
+         * pc1z... address using sendtoaddress with subtractfeefromamount=true.
+         *
+         * Refuses (fail closed) unless IsPqV2Active() is true and the wallet has active
+         * pqv2 descriptors and confirmed legacy coins above the PQ v2 dust floor.
+         */
+        public bool MigrateToPqV2(string wallet, out string destAddress, out string txid, out string error)
+        {
+            destAddress = null;
+            txid = null;
+            error = null;
+
+            if (!IsPqV2Active())
+            {
+                error = "Quantum-resistant (pc1z) addresses are not active on the network yet.";
+                return false;
+            }
+            if (!HasPqDescriptors(wallet))
+            {
+                error = "This wallet does not have quantum-resistant (pqv2) descriptors installed yet.";
+                return false;
+            }
+
+            long legacySat, pqSat;
+            if (!GetLegacyVsPqBalances(wallet, out legacySat, out pqSat))
+            {
+                error = "Could not read confirmed spendable coins from the wallet.";
+                return false;
+            }
+            if (legacySat <= 0L)
+            {
+                error = pqSat > 0L
+                    ? "All confirmed spendable coins are already on quantum-resistant (pc1z) addresses."
+                    : "There are no confirmed spendable coins to move yet.";
+                return false;
+            }
+            long sweepSat = legacySat + pqSat;
+            if (sweepSat < SlhDsa.DUST_SAT)
+            {
+                error = "Confirmed spendable balance is below the quantum-resistant output dust floor (0.00006252 PCN).";
+                return false;
+            }
+
+            var na = _rpc.Call(wallet, "getnewaddress", "[\"\",\"pqv2\"]", 30000);
+            string dest = na.Ok ? (na.Result as string) : null;
+            if (string.IsNullOrEmpty(dest) || !Bech32.IsPqV2Address(dest))
+            {
+                error = "Could not obtain a valid quantum-resistant (pc1z) address" +
+                        (na.Ok ? "." : ": " + RpcClient.Sanitize(na.Error ?? "unknown error"));
+                return false;
+            }
+
+            // Positional args: address, amount, comment, comment_to, subtractfeefromamount,
+            // replaceable, conf_target, estimate_mode, avoid_reuse, fee_rate (1.0 sat/vB)
+            string amountJson = Amounts.ToNodeString(sweepSat);
+            string paramsJson = "[" + Json.Quote(dest) + "," + amountJson +
+                                ",\"Migrate to quantum-resistant (PQ v2)\",\"\",true,null,null,\"unset\",null,1.0]";
+            var send = _rpc.Call(wallet, "sendtoaddress", paramsJson, 120000);
+            if (!send.Ok)
+            {
+                error = "Migration transaction failed: " + RpcClient.Sanitize(send.Error ?? "unknown error");
+                return false;
+            }
+            string sentTxid = send.Result as string;
+            if (string.IsNullOrEmpty(sentTxid))
+            {
+                error = "The node did not return a transaction ID.";
+                return false;
+            }
+
+            destAddress = dest;
+            txid = sentTxid;
+            return true;
+        }
+
+        string TryImportPqDescriptors(SeedAccount acct, string timestampJson, out bool unsupported)
+        {
+            unsupported = false;
+            string pqExtDesc, pqIntDesc;
+            string err = Checksummed(acct.PqDescriptor(0), out pqExtDesc);
+            if (err != null)
+            {
+                // Older pcoind binaries reject pqv2(...) in getdescriptorinfo.
+                unsupported = true;
+                return err;
+            }
+            err = Checksummed(acct.PqDescriptor(1), out pqIntDesc);
+            if (err != null)
+            {
+                unsupported = true;
+                return err;
+            }
+
+            string body = "[[" +
+                DescRequest(pqExtDesc, false, timestampJson, PQ_IMPORT_RANGE) + "," +
+                DescRequest(pqIntDesc, true, timestampJson, PQ_IMPORT_RANGE) + "]]";
+
+            var imp = _rpc.Call(HD_WALLET, "importdescriptors", body, 600000);
+            if (!imp.Ok) return "PQ v2 import failed: " + imp.Error;
+            return CheckImportResults(imp.Result, 2);
+        }
+
+        static string CheckImportResults(object resultObj, int expectedCount)
+        {
+            var results = Json.Arr(resultObj);
+            if (results == null || results.Count != expectedCount)
+            {
+                return "Import returned an unexpected result; the wallet may be incomplete. " +
+                       "Do not use it - check with listdescriptors.";
+            }
+            foreach (var r in results)
+            {
+                bool? ok = Json.Bool(r, "success");
+                if (ok != true)
+                {
+                    string msg = Json.Str(Json.Field(r, "error"), "message");
+                    return "A descriptor failed to import: " + RpcClient.Sanitize(msg ?? "unknown error") +
+                           ". The wallet is incomplete and must not be used.";
+                }
+            }
+            return null;
+        }
+
+        static string DescRequest(string descWithChecksum, bool isInternal, string timestampJson, int rangeEnd)
         {
             // No label on the internal descriptor: ProcessImport rejects that.
             return "{\"desc\":" + Json.Quote(descWithChecksum) +
                    ",\"active\":true,\"internal\":" + (isInternal ? "true" : "false") +
-                   ",\"range\":[0," + IMPORT_RANGE.ToString(CultureInfo.InvariantCulture) + "]" +
+                   ",\"range\":[0," + rangeEnd.ToString(CultureInfo.InvariantCulture) + "]" +
                    ",\"next_index\":0,\"timestamp\":" + timestampJson + "}";
         }
 

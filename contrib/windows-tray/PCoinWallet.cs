@@ -349,9 +349,11 @@ namespace PCoinTray
         volatile bool _quitting;
         volatile string _nodeStatus = "Starting the PCoin node...";
         volatile string _addressWarning = "";
+        volatile string _activePqAddress = "";
         volatile WalletSnapshot _last = new WalletSnapshot();
         bool _setupRunning;
         bool _setupOffered;
+        bool _pqUpgradeAttempted;
         bool _bookWarned;
         int _pollFailures;
 
@@ -465,6 +467,7 @@ namespace PCoinTray
                 {
                     Wallet = string.IsNullOrEmpty(rec.Wallet) ? SeedWallet.HD_WALLET : rec.Wallet,
                     Address0 = rec.Address0,
+                    PqAddress0 = rec.PqAddress0,
                     Network = rec.Network,
                     Path = rec.Path,
                     Fingerprint = rec.Fingerprint,
@@ -495,6 +498,7 @@ namespace PCoinTray
                 () => OnSetup(),
                 () => { try { Process.Start("explorer.exe", _dir); } catch { } },
                 () => OnSettings(),
+                () => OnMigratePq(),
                 () => Quit());
             _window.Show();
             _window.Apply(Snapshot());
@@ -649,6 +653,16 @@ namespace PCoinTray
             s.PendingSat = prev.PendingSat;
             s.ImmatureSat = prev.ImmatureSat;
             s.BalanceTrustworthy = prev.BalanceTrustworthy;
+            s.PqV2Active = prev.PqV2Active;
+            s.PqV2ActivationHeight = prev.PqV2ActivationHeight;
+            s.HasPqDescriptors = prev.HasPqDescriptors;
+            s.PqAddress = !string.IsNullOrEmpty(prev.PqAddress)
+                ? prev.PqAddress
+                : (!string.IsNullOrEmpty(_activePqAddress)
+                    ? _activePqAddress
+                    : (_phrase != null ? _phrase.PqAddress0 : ""));
+            s.LegacyBalanceSat = prev.LegacyBalanceSat;
+            s.PqBalanceSat = prev.PqBalanceSat;
             return s;
         }
 
@@ -686,6 +700,7 @@ namespace PCoinTray
                     string e = _seed.EnsureWallet(_phrase.Wallet, false, false);
                     if (e != null) WalletProgram.Note("loadwallet " + _phrase.Wallet + ": " + e);
                     VerifyAddress();
+                    TryAutoUpgradePqDescriptors();
                 }
                 // The phrase-backed wallet is the only wallet this app uses;
                 // the config keys a send depends on are written at startup, but
@@ -845,6 +860,19 @@ namespace PCoinTray
             var c = _rpc.Call(null, "getconnectioncount", "[]", 5000);
             if (c.Ok && c.Result is double) s.Peers = (int)(double)c.Result;
 
+            bool pqActive;
+            long pqHeight;
+            if (_seed.GetPqV2DeploymentInfo(out pqActive, out pqHeight))
+            {
+                s.PqV2Active = pqActive;
+                s.PqV2ActivationHeight = pqHeight;
+            }
+            else
+            {
+                s.PqV2Active = false;
+                s.PqV2ActivationHeight = -1;
+            }
+
             if (_phrase != null)
             {
                 var b = _rpc.Call(_phrase.Wallet, "getbalances", "[]", 10000);
@@ -865,6 +893,34 @@ namespace PCoinTray
                     // -18 RPC_WALLET_NOT_FOUND: not loaded. Load it and read
                     // again next time round.
                     _seed.EnsureWallet(_phrase.Wallet, false, false);
+                }
+
+                s.HasPqDescriptors = _seed.HasPqDescriptors(_phrase.Wallet);
+                long legacySat, pqSat;
+                if (_seed.GetLegacyVsPqBalances(_phrase.Wallet, out legacySat, out pqSat))
+                {
+                    s.LegacyBalanceSat = legacySat;
+                    s.PqBalanceSat = pqSat;
+                }
+                if (s.HasPqDescriptors)
+                {
+                    if (!string.IsNullOrEmpty(_phrase.PqAddress0))
+                    {
+                        s.PqAddress = _phrase.PqAddress0;
+                    }
+                    else if (!string.IsNullOrEmpty(_activePqAddress))
+                    {
+                        s.PqAddress = _activePqAddress;
+                    }
+                    else if (s.PqV2Active)
+                    {
+                        string pqRecv = _seed.GetReceiveAddress(_phrase.Wallet);
+                        if (!string.IsNullOrEmpty(pqRecv) && Bech32.IsPqV2Address(pqRecv))
+                        {
+                            _activePqAddress = pqRecv;
+                            s.PqAddress = pqRecv;
+                        }
+                    }
                 }
             }
             s.BalanceTrustworthy = s.ChainKnown && !s.Ibd && s.Blocks >= 0 && s.Headers >= 0 && s.Blocks >= s.Headers;
@@ -895,6 +951,43 @@ namespace PCoinTray
                                   "Do not receive to it until this is resolved - see pcoin-wallet.log.";
             else _addressWarning = "Could not verify the receive address with the node yet.";
             if (mine != true) WalletProgram.Note("verify: getaddressinfo ismine=" + (mine.HasValue ? mine.Value.ToString() : "unknown") + " for the stored address");
+        }
+
+        /**
+         * Best-effort upgrade of an existing BIP-84 wallet to also hold PQ v2
+         * descriptors from the stored recovery phrase. Runs once per launch,
+         * never alters wpkh descriptors, and silently skips older nodes.
+         */
+        void TryAutoUpgradePqDescriptors()
+        {
+            if (_pqUpgradeAttempted || _phrase == null) return;
+            _pqUpgradeAttempted = true;
+            try
+            {
+                if (_seed.HasPqDescriptors(_phrase.Wallet)) return;
+                bool active;
+                long height;
+                if (!_seed.GetPqV2DeploymentInfo(out active, out height)) return; // older node
+                if (!SeedStore.Exists(_dir)) return;
+                var rec = SeedStore.Load(_dir);
+                if (rec == null || string.IsNullOrEmpty(rec.Mnemonic)) return;
+                var upg = _seed.EnsurePqDescriptors(rec.Mnemonic, false);
+                if (upg != null && upg.Ok && upg.PqReady && !string.IsNullOrEmpty(upg.PqAddress))
+                {
+                    _phrase.PqAddress0 = upg.PqAddress;
+                    _activePqAddress = upg.PqAddress;
+                    try { PhraseInfo.Save(_dir, _phrase); } catch { }
+                    WalletProgram.Note("pqv2: upgraded wallet " + _phrase.Wallet + " with PQ v2 descriptors (" + upg.PqAddress + ")");
+                }
+                else if (upg != null && !string.IsNullOrEmpty(upg.Error))
+                {
+                    WalletProgram.Note("pqv2: upgrade skipped: " + RpcClient.Sanitize(upg.Error));
+                }
+            }
+            catch (Exception ex)
+            {
+                WalletProgram.Note("pqv2: auto-upgrade skipped: " + RpcClient.Sanitize(ex.Message));
+            }
         }
 
         bool BalanceTrustworthy() { return _last.BalanceTrustworthy; }
@@ -929,12 +1022,132 @@ namespace PCoinTray
          */
         void OpenSend(string prefillAddress, long prefillAmountSat = 0)
         {
+            string ownPq = !string.IsNullOrEmpty(_last.PqAddress) ? _last.PqAddress : (_phrase != null ? _phrase.PqAddress0 : "");
             using (var f = new SendForm(_engine, _phrase.Wallet, _book, _phrase.Address0, _settings,
-                                        prefillAddress, prefillAmountSat))
+                                        prefillAddress, prefillAmountSat, ownPq))
             {
                 f.ShowDialog();
             }
             // A send changes the balance: refresh now rather than on the next tick.
+            var t = new Thread(() => { try { Poll(); } catch { } }) { IsBackground = true };
+            t.Start();
+        }
+
+        void OnMigratePq()
+        {
+            if (_phrase == null) { OnSetup(); return; }
+            if (!_nodeUp)
+            {
+                MessageBox.Show("The PCoin node is not running yet. Wait for it to start.",
+                                "PCoin Wallet", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            bool pqActive = false;
+            bool hasPq = false;
+            long legacySat = 0, pqSat = 0;
+            bool readBalances = false;
+            var checkEx = BusyForm.Run("Checking quantum-resistant (PQ v2) status...", () =>
+            {
+                pqActive = _seed.IsPqV2Active();
+                if (!pqActive) return;
+                hasPq = _seed.HasPqDescriptors(_phrase.Wallet);
+                if (hasPq) readBalances = _seed.GetLegacyVsPqBalances(_phrase.Wallet, out legacySat, out pqSat);
+            });
+            if (checkEx != null)
+            {
+                MessageBox.Show("Could not check quantum-resistant status: " + RpcClient.Sanitize(checkEx.Message),
+                                "PCoin Wallet", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (!pqActive)
+            {
+                MessageBox.Show("Quantum-resistant (pc1z) addresses are not active on the network yet. " +
+                                "Your wallet will enable migration automatically once PQ v2 activates.",
+                                "PCoin Wallet", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            if (!hasPq)
+            {
+                if (!SeedStore.Exists(_dir))
+                {
+                    MessageBox.Show("This wallet does not have quantum-resistant (pqv2) descriptors installed, " +
+                                    "and no recovery phrase file was found on this PC. Restore from your paper copy " +
+                                    "to install PQ v2 keys.",
+                                    "PCoin Wallet", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                PhraseRecord rec;
+                try { rec = SeedStore.Load(_dir); }
+                catch (Exception ex)
+                {
+                    MessageBox.Show("Could not read the stored recovery phrase to install PQ v2 keys: " + ex.Message,
+                                    "PCoin Wallet", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                if (rec == null || string.IsNullOrEmpty(rec.Mnemonic))
+                {
+                    MessageBox.Show("No stored recovery phrase is available to install PQ v2 keys.",
+                                    "PCoin Wallet", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
+                SetupOutcome upg = null;
+                var upgEx = BusyForm.Run("Installing quantum-resistant (pc1z) keys from your recovery phrase...", () =>
+                {
+                    upg = _seed.EnsurePqDescriptors(rec.Mnemonic, false);
+                    if (upg != null && upg.Ok && upg.PqReady)
+                    {
+                        hasPq = true;
+                        readBalances = _seed.GetLegacyVsPqBalances(_phrase.Wallet, out legacySat, out pqSat);
+                    }
+                });
+                if (upgEx != null || upg == null || !upg.Ok || !upg.PqReady)
+                {
+                    string why = upgEx != null ? RpcClient.Sanitize(upgEx.Message)
+                               : (upg != null && !string.IsNullOrEmpty(upg.Error) ? upg.Error
+                               : (upg != null && !string.IsNullOrEmpty(upg.PqNote) ? upg.PqNote : "Upgrade did not complete."));
+                    MessageBox.Show("Could not install quantum-resistant (pc1z) keys:\r\n\r\n" + why,
+                                    "PCoin Wallet", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
+                if (!string.IsNullOrEmpty(upg.PqAddress))
+                {
+                    _phrase.PqAddress0 = upg.PqAddress;
+                    _activePqAddress = upg.PqAddress;
+                    try { PhraseInfo.Save(_dir, _phrase); } catch { }
+                }
+                WalletProgram.Note("pqv2: installed PQ v2 descriptors on demand (" + upg.PqAddress + ")");
+            }
+
+            if (!readBalances)
+            {
+                MessageBox.Show("Could not read confirmed spendable coins from the wallet. Try again in a moment.",
+                                "PCoin Wallet", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (legacySat <= 0L)
+            {
+                MessageBox.Show(pqSat > 0L
+                    ? "All confirmed spendable coins (" + WalletUi.Coins(pqSat) + ") are already on quantum-resistant (pc1z) addresses."
+                    : "There are no confirmed spendable legacy coins to move yet.",
+                    "PCoin Wallet", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            if (legacySat + pqSat < SlhDsa.DUST_SAT)
+            {
+                MessageBox.Show("Your confirmed spendable balance is below the quantum-resistant output dust floor (0.00006252 PCN).",
+                                "PCoin Wallet", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            using (var f = new MigratePqForm(_seed, _phrase.Wallet, legacySat, pqSat))
+            {
+                f.ShowDialog();
+                if (f.Migrated)
+                {
+                    WalletProgram.Note("pqv2: migrated confirmed balance to " + f.DestAddress + " txid=" + f.Txid);
+                }
+            }
             var t = new Thread(() => { try { Poll(); } catch { } }) { IsBackground = true };
             t.Start();
         }
@@ -1132,6 +1345,7 @@ namespace PCoinTray
                 {
                     Wallet = outcome.Wallet,
                     Address0 = outcome.Address,
+                    PqAddress0 = outcome.PqAddress ?? "",
                     Network = outcome.Network,
                     Path = outcome.Path,
                     Fingerprint = outcome.Fingerprint,
@@ -1145,6 +1359,7 @@ namespace PCoinTray
                     Path = info.Path,
                     Wallet = info.Wallet,
                     Address0 = info.Address0,
+                    PqAddress0 = info.PqAddress0,
                     Fingerprint = info.Fingerprint,
                     BirthTime = SeedWallet.GENESIS_TIME,
                     BirthHeight = 0,
@@ -1254,12 +1469,16 @@ namespace PCoinTray
                                 "PCoin Wallet", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
+            string pqLine = !string.IsNullOrEmpty(rec.PqAddress0)
+                ? "First PQ v2 address: " + rec.PqAddress0 + "\r\n"
+                : "";
             using (var show = new PhraseShowForm(rec.Mnemonic.Split(' '),
                 "Your PCoin recovery phrase",
                 "These " + rec.WordCount + " words rebuild this wallet on any machine, including the " +
                 "Android PCoin Wallet app. Check them against your paper.\r\n\r\n" +
                 "First address: " + rec.Address0 + "\r\n" +
-                "Derivation: " + rec.Path + "  (BIP84 / BIP39, documented in PCOIN.md)",
+                pqLine +
+                "Derivation: " + rec.Path + " (BIP84) & m/860h + m/861h (PQ v2)",
                 "Close"))
             {
                 show.ShowDialog();

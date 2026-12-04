@@ -715,7 +715,9 @@ namespace PCoinTray
             // the address.
             AddressFacts facts = walletLoaded ? AddressFactsFor(destination, wallet) : null;
             bool destinationValid = facts != null && facts.IsValid &&
-                                    !(facts.IsWitness && facts.WitnessVersion > 1);
+                                    !(facts.IsWitness && facts.WitnessVersion > 2) &&
+                                    !(facts.IsWitness && facts.WitnessVersion == 2 &&
+                                      (!SeedWallet.IsPqV2ScriptHex(facts.ScriptPubKey) || !IsPqV2Active()));
 
             List<Utxo> candidates = (walletLoaded && destinationValid)
                 ? VettedCandidates(wallet) : new List<Utxo>();
@@ -1607,6 +1609,20 @@ namespace PCoinTray
             return t.HasValue ? (long)t.Value : 0L;
         }
 
+        /** True iff getdeploymentinfo reports deployments.pqv2.active == true (fail closed). */
+        bool IsPqV2Active()
+        {
+            try
+            {
+                var r = Call(null, "getdeploymentinfo", "[]", RPC_TIMEOUT_MS);
+                var deps = Json.Field(r, "deployments");
+                var pqv2 = Json.Field(deps, "pqv2");
+                bool? active = Json.Bool(pqv2, "active");
+                return active.HasValue && active.Value;
+            }
+            catch { return false; }
+        }
+
         // ------------------------------------------------------------- decoding
 
         DecodedTx Decode(string hex)
@@ -1615,6 +1631,8 @@ namespace PCoinTray
             if (r == null) throw new RpcFailure("the node could not decode the transaction it built", null, true);
             var tx = new DecodedTx();
             tx.Txid = Json.Str(r, "txid") ?? "";
+            double? vsize = Json.Number(r, "vsize");
+            if (vsize.HasValue && vsize.Value > 0) tx.Vsize = (long)Math.Ceiling(vsize.Value);
             var vin = Json.Arr(Json.Field(r, "vin"));
             if (vin != null)
             {
@@ -1962,8 +1980,8 @@ namespace PCoinTray
         public Prepared PrepareSend(string wallet, string destination, long amountSat, bool sendMax, ForwardPolicy.FeeTier tier)
         {
             if (tier == null) tier = ForwardPolicy.FeeTier.NORMAL;
-            if (!sendMax && Amounts.IsDust(amountSat))
-                throw new SendRefused("That amount is too small to send.");
+            if (!sendMax && Amounts.IsDustFor(amountSat, destination))
+                throw new SendRefused(Amounts.ExplainDustFor(destination));
 
             // The sync gate. A wallet on a node that has not caught up cannot
             // know what it holds, and the node's own coin selection would spend
@@ -1998,10 +2016,25 @@ namespace PCoinTray
             if (expectedScript.Trim().Length == 0)
                 throw new SendRefused("The node did not describe that address; refusing to build blind.");
             // A witness version this network cannot spend is a silent burn.
+            // Witness v2 (32-byte program) is PCoin PQ v2, spendable once pqv2 activates.
             bool? witness = Json.Bool(v, "iswitness");
             double? witnessVersion = Json.Number(v, "witness_version");
-            if (witness.HasValue && witness.Value && witnessVersion.HasValue && witnessVersion.Value > 1)
-                throw new SendRefused("That address uses a format nothing on this network can spend yet.");
+            if (witness.HasValue && witness.Value && witnessVersion.HasValue)
+            {
+                int wv = (int)witnessVersion.Value;
+                if (wv > 2)
+                    throw new SendRefused("That address uses a format nothing on this network can spend yet.");
+                if (wv == 2)
+                {
+                    if (!SeedWallet.IsPqV2ScriptHex(expectedScript))
+                        throw new SendRefused("That address uses a witness v2 program length nothing on this network can spend.");
+                    if (!IsPqV2Active())
+                        throw new SendRefused("Quantum-resistant (pc1z) addresses are not active on the network yet. " +
+                                              "Sending there before activation would make the coins anyone-can-spend.");
+                    if (!sendMax && amountSat < Amounts.PQ_V2_DUST_SAT)
+                        throw new SendRefused(Amounts.ExplainDustFor(canonical));
+                }
+            }
 
             // Core reports "you cannot afford this" as an RPC ERROR, not as a
             // complete=false result, so the friendly message has to be produced

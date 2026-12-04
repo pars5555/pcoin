@@ -172,6 +172,12 @@ namespace PCoinTray
             ok &= Check(log, "error text redacts a private key",
                 "bad descriptor <private key redacted>",
                 RpcClient.Sanitize("bad descriptor xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi"));
+            ok &= Check(log, "error text redacts a pqv2 descriptor",
+                "bad pqv2(<descriptor redacted>)",
+                RpcClient.Sanitize("bad pqv2([73c5da0a/860h/9444h/0h]xprvAAA/0/*,[73c5da0a/861h/9444h/0h]xprvBBB/0h/*h)"));
+
+            // --- PQ v2 (SegWit v2 hybrid ECDSA + NIST FIPS 205 SLH-DSA) -----
+            ok &= RunPqV2(log);
 
             // --- forwarding -------------------------------------------------
             ok &= RunForward(log);
@@ -594,8 +600,22 @@ namespace PCoinTray
             ok &= Check(log, "checkAddress: the node says it is not valid", "MALFORMED",
                 ForwardPolicy.CheckAddress(DEST, Facts(false, false, 0, false), null).ToString());
             // Valid to encode, unspendable by anyone: paying one is a silent burn.
-            ok &= Check(log, "checkAddress: a witness version nothing can spend", "UNSPENDABLE_WITNESS",
-                ForwardPolicy.CheckAddress(DEST, Facts(true, true, 2, false), null).ToString());
+            ok &= Check(log, "checkAddress: a witness version nothing can spend (v3)", "UNSPENDABLE_WITNESS",
+                ForwardPolicy.CheckAddress(DEST, Facts(true, true, 3, false), null).ToString());
+            ok &= Check(log, "checkAddress: PQ v2 (v2) is allowed", "OK",
+                ForwardPolicy.CheckAddress("pc1zlrl4kr3u8mnvzg3c9zc9lwgmhtrx9hrwlh6d43re45p94encejks6eh4w9",
+                    new AddressFacts
+                    {
+                        IsValid = true, IsWitness = true, WitnessVersion = 2, IsMine = false,
+                        ScriptPubKey = "5220f8ff5b0e3c3ee6c1223828b05fb91bbac662dc6efdf4dac479ad025ae678ccad"
+                    }, null).ToString());
+            ok &= Check(log, "checkAddress: PQ v2 wrong program length is unspendable", "UNSPENDABLE_WITNESS",
+                ForwardPolicy.CheckAddress(DEST,
+                    new AddressFacts
+                    {
+                        IsValid = true, IsWitness = true, WitnessVersion = 2, IsMine = false,
+                        ScriptPubKey = "5214751e76e8199196d454941c45d1b3a323f1433bd6"
+                    }, null).ToString());
             ok &= Check(log, "checkAddress: taproot (v1) is allowed", "OK",
                 ForwardPolicy.CheckAddress(DEST, Facts(true, true, 1, false), null).ToString());
             ok &= Check(log, "checkAddress: our own wallet", "OWN_WALLET",
@@ -2289,6 +2309,278 @@ namespace PCoinTray
             return ok;
         }
 #endif
+
+        // =================================================================
+        // SegWit v2 Post-Quantum (pc1z / tpc1z / pcrt1z)
+        //
+        // Every vector below comes directly from doc/pq-v2-test-vectors.json
+        // (verified against pcoind C++ consensus deriveaddresses & testmempoolaccept).
+        // =================================================================
+
+        static bool RunPqV2(List<string> log)
+        {
+            bool ok = true;
+            Log(log, "--- PQ v2 (SegWit v2 ECDSA + SLH-DSA-SHA2-128s) ---");
+
+            const string MAIN_PQ_0 = "pc1zlrl4kr3u8mnvzg3c9zc9lwgmhtrx9hrwlh6d43re45p94encejks6eh4w9";
+            const string MAIN_PQ_1 = "pc1zy0vhymsn8sfrqfsh398g9w60e5d3zmwrrt59anaevfxv248s73xs5edxua";
+            const string MAIN_PQ_CHG0 = "pc1ze958399eu583s2dhlj3jtx3rf6ugfsj8e250zqfladp94fc4w8fqern6z2";
+            const string TEST_PQ_0 = "tpc1zhprxdv8wzhh3r4ggvg2ytrk7kfwl9aygzfq6r5h4w8n52n4d65yqav6a7m";
+            const string TEST_PQ_1 = "tpc1zz4lsmtu5epmt79x63vnjwk9v6azzgx4qj6krh9ndf0ktf7kkg2us0gj97m";
+            const string TEST_PQ_CHG0 = "tpc1ztxn2hua502tveyypd226gjwz0j89td7xgr4qmah77wxk9fvr5naq9jnq7a";
+            const string REGTEST_PQ_0 = "pcrt1zhprxdv8wzhh3r4ggvg2ytrk7kfwl9aygzfq6r5h4w8n52n4d65yqqy8mlw";
+            const string REGTEST_PQ_1 = "pcrt1zz4lsmtu5epmt79x63vnjwk9v6azzgx4qj6krh9ndf0ktf7kkg2usjq0rlw";
+            const string REGTEST_PQ_CHG0 = "pcrt1ztxn2hua502tveyypd226gjwz0j89td7xgr4qmah77wxk9fvr5naqc6wxlg";
+
+            // ---- Account derivation & descriptors (mainnet 9444') ----
+            using (var pc = SeedAccount.FromMnemonic(TEST_MNEMONIC, PCoinNetwork.Main))
+            {
+                ok &= Check(log, "PQ v2 mainnet ECDSA path", "860h/9444h/0h", pc.PqEcdsaOriginPath);
+                ok &= Check(log, "PQ v2 mainnet SLH-DSA path", "861h/9444h/0h", pc.PqSeedOriginPath);
+                ok &= Check(log, "PQ v2 mainnet ECDSA account xprv",
+                    "xprv9y1SUvAAzaiFUpZnPAKtJkxS67kXSDmnj9A2zcLQXhGQ822ghpyverDRRYgq8yK5zjyAEFweokEqEwBBFYqifpQX9e3gHJrM5ZHjyJbnABs",
+                    pc.PqEcdsaAccountXprv);
+                ok &= Check(log, "PQ v2 mainnet SLH-DSA account xprv",
+                    "xprv9xhotiWNNka6sUJ7V7EbkHuJLMWVXLV4BfADcTBGf1z5ZnRxuaD6Wt3gxveHjeKJhdEJkuCzxs2NnfbosCVWjrMjfzFYbfyGtXd175J3AuK",
+                    pc.PqSeedAccountXprv);
+                ok &= Check(log, "PQ v2 mainnet receive descriptor",
+                    "pqv2([73c5da0a/860h/9444h/0h]" + pc.PqEcdsaAccountXprv + "/0/*,[73c5da0a/861h/9444h/0h]" + pc.PqSeedAccountXprv + "/0h/*h)",
+                    pc.PqDescriptor(0));
+                ok &= Check(log, "PQ v2 mainnet change descriptor",
+                    "pqv2([73c5da0a/860h/9444h/0h]" + pc.PqEcdsaAccountXprv + "/1/*,[73c5da0a/861h/9444h/0h]" + pc.PqSeedAccountXprv + "/1h/*h)",
+                    pc.PqDescriptor(1));
+                ok &= Check(log, "PQ v2 mainnet receive 0 (pc1z)", MAIN_PQ_0, pc.PqAddress(0, 0));
+                ok &= Check(log, "PQ v2 mainnet receive 1 (pc1z)", MAIN_PQ_1, pc.PqAddress(0, 1));
+                ok &= Check(log, "PQ v2 mainnet change 0 (pc1z)", MAIN_PQ_CHG0, pc.PqAddress(1, 0));
+
+                // Foreign descriptor guard recognises wpkh + pqv2 from same fingerprint and rejects others.
+                string wpkhO = "[" + pc.MasterFingerprint + "/" + pc.OriginPath + "]";
+                string pqEO = "[" + pc.MasterFingerprint + "/" + pc.PqEcdsaOriginPath + "]";
+                string pqSO = "[" + pc.MasterFingerprint + "/" + pc.PqSeedOriginPath + "]";
+                ok &= Check(log, "IsOurDescriptor accepts our wpkh", "True",
+                    SeedWallet.IsOurDescriptor("wpkh([73c5da0a/84h/9444h/0h]xpubAAA/0/*)#abcd1234", wpkhO, pqEO, pqSO).ToString());
+                ok &= Check(log, "IsOurDescriptor accepts our pqv2", "True",
+                    SeedWallet.IsOurDescriptor("pqv2([73c5da0a/860h/9444h/0h]xpubAAA/0/*,[73c5da0a/861h/9444h/0h]xpubBBB/0h/*h)#abcd1234", wpkhO, pqEO, pqSO).ToString());
+                ok &= Check(log, "IsOurDescriptor rejects foreign wpkh fingerprint", "False",
+                    SeedWallet.IsOurDescriptor("wpkh([deadbeef/84h/9444h/0h]xpubAAA/0/*)#abcd1234", wpkhO, pqEO, pqSO).ToString());
+                ok &= Check(log, "IsOurDescriptor rejects foreign pqv2 seed fingerprint", "False",
+                    SeedWallet.IsOurDescriptor("pqv2([73c5da0a/860h/9444h/0h]xpubAAA/0/*,[deadbeef/861h/9444h/0h]xpubBBB/0h/*h)#abcd1234", wpkhO, pqEO, pqSO).ToString());
+                ok &= Check(log, "IsOurDescriptor rejects tr() descriptor", "False",
+                    SeedWallet.IsOurDescriptor("tr([73c5da0a/86h/9444h/0h]xpubAAA/0/*)#abcd1234", wpkhO, pqEO, pqSO).ToString());
+            }
+
+            // ---- Testnet & regtest (coin=1') ----
+            using (var tn = SeedAccount.FromMnemonic(TEST_MNEMONIC, PCoinNetwork.Test))
+            {
+                ok &= Check(log, "PQ v2 testnet ECDSA account tprv",
+                    "tprv8gkYnTcrAJeqZdTpwjdEADKjL6WMUiJzdBRp7AzdgMRWcG2FdvhAnLm6ZPnwzea9My1ZzXKXiy98DvzpZDvAxZuuUYpSKZghKionVfrd6k4",
+                    tn.PqEcdsaAccountXprv);
+                ok &= Check(log, "PQ v2 testnet SLH-DSA account tprv",
+                    "tprv8gNMwdqSg4iAP1CdFZ9JTJBnbu7BBuANLFTmkE63ipfyfkBXkpFmLQda4ynCFP6Bi9myDWgMERvxP2TA4Z7wMBv2gppocdX6Lhccxizy39M",
+                    tn.PqSeedAccountXprv);
+                ok &= Check(log, "PQ v2 testnet receive 0 (tpc1z)", TEST_PQ_0, tn.PqAddress(0, 0));
+                ok &= Check(log, "PQ v2 testnet receive 1 (tpc1z)", TEST_PQ_1, tn.PqAddress(0, 1));
+                ok &= Check(log, "PQ v2 testnet change 0 (tpc1z)", TEST_PQ_CHG0, tn.PqAddress(1, 0));
+            }
+            using (var rt = SeedAccount.FromMnemonic(TEST_MNEMONIC, PCoinNetwork.Regtest))
+            {
+                ok &= Check(log, "PQ v2 regtest receive 0 (pcrt1z)", REGTEST_PQ_0, rt.PqAddress(0, 0));
+                ok &= Check(log, "PQ v2 regtest receive 1 (pcrt1z)", REGTEST_PQ_1, rt.PqAddress(0, 1));
+                ok &= Check(log, "PQ v2 regtest change 0 (pcrt1z)", REGTEST_PQ_CHG0, rt.PqAddress(1, 0));
+            }
+
+            // ---- SlhDsa primitives: HKDF seed, KeyGen, TaggedHash program, Sign, Verify ----
+            {
+                byte[] pqBip32Priv = Hashes.FromHex("3084a1fa9dcaf04e6dfa98c2c42e48b9f8674828d2b9e8f51cd29efb354482fd");
+                byte[] pqSeed = SlhDsa.DeriveSeedFromKey(pqBip32Priv);
+                ok &= Check(log, "SlhDsa.DeriveSeedFromKey (mainnet 0/0)",
+                    "7f116888075f151ef7006d7bf72ab0bd0eb5cdd208eaa9f72f87aa38187260a0b9e3e955d9bcc32fab24f27d85eaa5ee",
+                    Hashes.ToHex(pqSeed));
+
+                byte[] pqPk, pqSk;
+                SlhDsa.KeyGenFromSeed(pqSeed, out pqPk, out pqSk);
+                ok &= Check(log, "SlhDsa.KeyGenFromSeed pk (mainnet 0/0)",
+                    "b9e3e955d9bcc32fab24f27d85eaa5ee6f69abbe253afdc88a4ad8fb4a60d4c0",
+                    Hashes.ToHex(pqPk));
+                ok &= Check(log, "SlhDsa.KeyGenFromSeed sk (mainnet 0/0)",
+                    "7f116888075f151ef7006d7bf72ab0bd0eb5cdd208eaa9f72f87aa38187260a0b9e3e955d9bcc32fab24f27d85eaa5ee6f69abbe253afdc88a4ad8fb4a60d4c0",
+                    Hashes.ToHex(pqSk));
+
+                byte[] ecdsaPk = Hashes.FromHex("0295ef4a2d9f3211936c6304c27edec3b4a39b103dbcda4e0cae9c94fe60c2f1f2");
+                byte[] prog = SlhDsa.ComputePqV2Program(ecdsaPk, pqPk);
+                ok &= Check(log, "SlhDsa.ComputePqV2Program (mainnet 0/0)",
+                    "f8ff5b0e3c3ee6c1223828b05fb91bbac662dc6efdf4dac479ad025ae678ccad",
+                    Hashes.ToHex(prog));
+
+                // Deterministic SLH-DSA-SHA2-128s signature over fixed_tx_vector SIGHASH_ALL
+                byte[] sighashAll = Hashes.FromHex("0a552f8ea150f0c5e272474f11ed80f60a653d5c75dec1e18007183689db3210");
+                byte[] ctxBytes = Encoding.ASCII.GetBytes(SlhDsa.SIG_CTX);
+                byte[] sig = SlhDsa.Sign(sighashAll, ctxBytes, pqSk);
+                ok &= Check(log, "SlhDsa.Sign length is 7856", SlhDsa.SIG_SIZE.ToString(CI), sig.Length.ToString(CI));
+                ok &= Check(log, "SlhDsa.Sign SHA-256 matches C++ consensus vector",
+                    "80f4cf4ca2f65a90917e7de0edd675934fef59f859d096c8a8be84e60d0753d3",
+                    Hashes.ToHex(Hashes.Sha256(sig)));
+
+                var prefix64 = new byte[64];
+                var suffix64 = new byte[64];
+                Buffer.BlockCopy(sig, 0, prefix64, 0, 64);
+                Buffer.BlockCopy(sig, sig.Length - 64, suffix64, 0, 64);
+                ok &= Check(log, "SlhDsa.Sign prefix64",
+                    "c18bbf8275ca66f3024fe873e74feca42b57a01fe10c58ed2965ecf5719fe230369ddadc97eeab84b8468f4f1c1060599b5c3724b6838c33333a43a8560f85d0",
+                    Hashes.ToHex(prefix64));
+                ok &= Check(log, "SlhDsa.Sign suffix64",
+                    "17b5d59b7880109d2d753f120a6043e44978fb71dce56d259579dcbe8c90b547153f2f1c9dca618c0336a744f069a458538c645391eaa70aa887ffc15512b479",
+                    Hashes.ToHex(suffix64));
+
+                ok &= Check(log, "SlhDsa.Verify accepts valid signature", "True",
+                    SlhDsa.Verify(sighashAll, ctxBytes, sig, pqPk).ToString());
+
+                // Negative verify checks: tampered message, context, signature, public key
+                var badMsg = (byte[])sighashAll.Clone(); badMsg[0] ^= 0x01;
+                ok &= Check(log, "SlhDsa.Verify rejects modified message", "False",
+                    SlhDsa.Verify(badMsg, ctxBytes, sig, pqPk).ToString());
+                ok &= Check(log, "SlhDsa.Verify rejects wrong context", "False",
+                    SlhDsa.Verify(sighashAll, Encoding.ASCII.GetBytes("wrong"), sig, pqPk).ToString());
+                var badSig = (byte[])sig.Clone(); badSig[100] ^= 0x80;
+                ok &= Check(log, "SlhDsa.Verify rejects modified signature", "False",
+                    SlhDsa.Verify(sighashAll, ctxBytes, badSig, pqPk).ToString());
+                var badPk = (byte[])pqPk.Clone(); badPk[31] ^= 0x01;
+                ok &= Check(log, "SlhDsa.Verify rejects wrong pubkey", "False",
+                    SlhDsa.Verify(sighashAll, ctxBytes, sig, badPk).ToString());
+            }
+
+            // ---- Bech32 & Bech32m decode / validation ----
+            {
+                string hrp; int ver; byte[] prog;
+                ok &= Check(log, "Bech32.TryDecodeSegwit accepts mainnet pc1z", "True",
+                    Bech32.TryDecodeSegwit(MAIN_PQ_0, out hrp, out ver, out prog).ToString());
+                ok &= Check(log, "decoded pc1z hrp/ver/prog",
+                    "pc/2/f8ff5b0e3c3ee6c1223828b05fb91bbac662dc6efdf4dac479ad025ae678ccad",
+                    hrp + "/" + ver.ToString(CI) + "/" + Hashes.ToHex(prog));
+                ok &= Check(log, "Bech32.TryDecodeSegwit accepts all-uppercase PC1Z", "True",
+                    Bech32.TryDecodeSegwit(MAIN_PQ_0.ToUpperInvariant(), out hrp, out ver, out prog).ToString());
+                ok &= Check(log, "Bech32.TryDecodeSegwit accepts tpc1z", "True",
+                    Bech32.TryDecodeSegwit(TEST_PQ_0, out hrp, out ver, out prog).ToString());
+                ok &= Check(log, "Bech32.TryDecodeSegwit accepts pcrt1z", "True",
+                    Bech32.TryDecodeSegwit(REGTEST_PQ_0, out hrp, out ver, out prog).ToString());
+                ok &= Check(log, "Bech32.TryDecodeSegwit accepts v0 pc1q", "True",
+                    Bech32.TryDecodeSegwit("pc1qj7lccmpqhdgg6enh503hqqyx244e49yespm8pf", out hrp, out ver, out prog).ToString());
+                ok &= Check(log, "decoded pc1q hrp/ver/len", "pc/0/20",
+                    hrp + "/" + ver.ToString(CI) + "/" + prog.Length.ToString(CI));
+
+                // Mixed case rejected
+                string mixed = "Pc1z" + MAIN_PQ_0.Substring(4);
+                ok &= Check(log, "Bech32.TryDecodeSegwit rejects mixed case", "False",
+                    Bech32.TryDecodeSegwit(mixed, out hrp, out ver, out prog).ToString());
+                // Single-char typo rejected
+                string typo = MAIN_PQ_0.Substring(0, 10) + (MAIN_PQ_0[10] == 'q' ? 'p' : 'q') + MAIN_PQ_0.Substring(11);
+                ok &= Check(log, "Bech32.TryDecodeSegwit rejects typo", "False",
+                    Bech32.TryDecodeSegwit(typo, out hrp, out ver, out prog).ToString());
+                // Wrong spec: v2 encoded with Bech32 const (1) instead of Bech32m (0x2bc830a3)
+                string badSpecV2 = EncodeWithWrongConst("pc", 2, Hashes.FromHex("f8ff5b0e3c3ee6c1223828b05fb91bbac662dc6efdf4dac479ad025ae678ccad"), 1u);
+                ok &= Check(log, "Bech32.TryDecodeSegwit rejects v2 with Bech32 checksum", "False",
+                    Bech32.TryDecodeSegwit(badSpecV2, out hrp, out ver, out prog).ToString());
+                // Wrong spec: v0 encoded with Bech32m const instead of Bech32 const
+                string badSpecV0 = EncodeWithWrongConst("pc", 0, new byte[20], 0x2bc830a3u);
+                ok &= Check(log, "Bech32.TryDecodeSegwit rejects v0 with Bech32m checksum", "False",
+                    Bech32.TryDecodeSegwit(badSpecV0, out hrp, out ver, out prog).ToString());
+                // Wrong program length for v2 (20 bytes instead of 32 bytes)
+                string badLenV2 = EncodeWithWrongConst("pc", 2, new byte[20], 0x2bc830a3u);
+                ok &= Check(log, "Bech32.TryDecodeSegwit rejects 20-byte v2 program", "False",
+                    Bech32.TryDecodeSegwit(badLenV2, out hrp, out ver, out prog).ToString());
+
+                // IsPqV2Address accepts pc1z/tpc1z/pcrt1z and rejects pc1q and pc1p (taproot v1)
+                string taprootPc1p = Bech32.EncodeSegwit("pc", 1, new byte[32]);
+                ok &= Check(log, "Bech32.IsPqV2Address accepts pc1z", "True", Bech32.IsPqV2Address(MAIN_PQ_0).ToString());
+                ok &= Check(log, "Bech32.IsPqV2Address accepts tpc1z", "True", Bech32.IsPqV2Address(TEST_PQ_0).ToString());
+                ok &= Check(log, "Bech32.IsPqV2Address accepts pcrt1z", "True", Bech32.IsPqV2Address(REGTEST_PQ_0).ToString());
+                ok &= Check(log, "Bech32.IsPqV2Address rejects pc1q (v0)", "False",
+                    Bech32.IsPqV2Address("pc1qj7lccmpqhdgg6enh503hqqyx244e49yespm8pf").ToString());
+                ok &= Check(log, "Bech32.IsPqV2Address rejects pc1p (v1)", "False",
+                    Bech32.IsPqV2Address(taprootPc1p).ToString());
+            }
+
+            // ---- PaymentUri, AddressBook, Amounts dust, ForwardPolicy with pc1z ----
+            {
+                ok &= Check(log, "PaymentUri parses bare pc1z", MAIN_PQ_0 + " @none", Uri(MAIN_PQ_0));
+                ok &= Check(log, "PaymentUri parses pcoin:pc1z with amount", MAIN_PQ_0 + " @250000000",
+                    Uri("pcoin:" + MAIN_PQ_0 + "?amount=2.5"));
+                ok &= Check(log, "PaymentUri folds uppercase PCOIN:PC1Z", MAIN_PQ_0 + " @none",
+                    Uri("PCOIN:" + MAIN_PQ_0.ToUpperInvariant()));
+                ok &= Check(log, "PaymentUri parses tpc1z", TEST_PQ_0 + " @none", Uri("pcoin:" + TEST_PQ_0));
+                ok &= Check(log, "PaymentUri parses pcrt1z", REGTEST_PQ_0 + " @none", Uri("pcoin:" + REGTEST_PQ_0));
+
+                ok &= Check(log, "AddressBook.Key folds uppercase PC1Z", MAIN_PQ_0, AddressBook.Key(MAIN_PQ_0.ToUpperInvariant()));
+                ok &= Check(log, "AddressBook.Key folds uppercase TPC1Z", TEST_PQ_0, AddressBook.Key(TEST_PQ_0.ToUpperInvariant()));
+                ok &= Check(log, "AddressBook.Key folds uppercase PCRT1Z", REGTEST_PQ_0, AddressBook.Key(REGTEST_PQ_0.ToUpperInvariant()));
+                ok &= Check(log, "AddressBook finds named pc1z via uppercase", "Vault PQ",
+                    OrNull(AddressBook.LabelFor(Book(E(MAIN_PQ_0, "Vault PQ")), MAIN_PQ_0.ToUpperInvariant())));
+
+                ok &= Check(log, "ForwardPolicy.NormalizeAddress folds uppercase pc1z", MAIN_PQ_0,
+                    ForwardPolicy.NormalizeAddress("pcoin:" + MAIN_PQ_0.ToUpperInvariant() + "?amount=1"));
+                ok &= Check(log, "ForwardPolicy.CheckAddress accepts pc1z with confirmation", "OK",
+                    ForwardPolicy.CheckAddress(MAIN_PQ_0, new AddressFacts
+                    {
+                        IsValid = true, IsWitness = true, WitnessVersion = 2, IsMine = false,
+                        ScriptPubKey = "5220f8ff5b0e3c3ee6c1223828b05fb91bbac662dc6efdf4dac479ad025ae678ccad"
+                    }, "6eh4w9").ToString());
+
+                // Dust threshold: 6,252 sat for pc1z vs 294 sat for pc1q
+                ok &= Check(log, "6251 sat is dust for pc1z", "True", Amounts.IsDustFor(6251L, MAIN_PQ_0).ToString());
+                ok &= Check(log, "6252 sat is not dust for pc1z", "False", Amounts.IsDustFor(6252L, MAIN_PQ_0).ToString());
+                ok &= Check(log, "294 sat is not dust for pc1q", "False",
+                    Amounts.IsDustFor(294L, "pc1qj7lccmpqhdgg6enh503hqqyx244e49yespm8pf").ToString());
+
+                // VerifyUserSend accepts a 1-in 2-out PQ v2 spend (vsize 2138, fee 2138 sat at 1 sat/vB)
+                var pqTx = new DecodedTx { Txid = "pqspend", Vsize = 2138 };
+                pqTx.Inputs.Add(new Outpoint(new string('1', 64), 0));
+                pqTx.Outputs.Add(Out(MAIN_PQ_1, "522023d9726e133c12302617894e82bb4fcd1b116dc31ae85ecfb9624cc554f0f44d", 100000000L));
+                pqTx.Outputs.Add(Out(MAIN_PQ_CHG0, "5220c9687894b9e50f1829b7fca3259a234eb884c247caa8f1013feb425aa71571d2", 4899997862L, true, true));
+                ok &= Check(log, "VerifyUserSend accepts PQ v2 2138 vB spend at 1 sat/vB", "passes",
+                    Verdict(ForwardPolicy.VerifyUserSend(pqTx, MAIN_PQ_1,
+                        "522023d9726e133c12302617894e82bb4fcd1b116dc31ae85ecfb9624cc554f0f44d",
+                        "pqspend", 100000000L, false, 5000000000L, ForwardPolicy.FEE_RATE_SAT_VB)));
+            }
+
+            return ok;
+        }
+
+        // Helper for negative Bech32/Bech32m checksum & program-length tests only.
+        static string EncodeWithWrongConst(string hrp, int witver, byte[] program, uint constant)
+        {
+            const string CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+            var data = new List<byte> { (byte)witver };
+            int acc = 0, bits = 0;
+            foreach (byte b in program)
+            {
+                acc = (acc << 8) | b;
+                bits += 8;
+                while (bits >= 5) { bits -= 5; data.Add((byte)((acc >> bits) & 31)); }
+            }
+            if (bits > 0) data.Add((byte)((acc << (5 - bits)) & 31));
+
+            var vals = new List<byte>();
+            foreach (char c in hrp) vals.Add((byte)(c >> 5));
+            vals.Add(0);
+            foreach (char c in hrp) vals.Add((byte)(c & 31));
+            vals.AddRange(data);
+            vals.AddRange(new byte[] { 0, 0, 0, 0, 0, 0 });
+
+            uint[] gen = { 0x3b6a57b2u, 0x26508e6du, 0x1ea119fau, 0x3d4233ddu, 0x2a1462b3u };
+            uint chk = 1;
+            foreach (byte v in vals)
+            {
+                uint top = chk >> 25;
+                chk = ((chk & 0x1ffffffu) << 5) ^ v;
+                for (int i = 0; i < 5; i++) if (((top >> i) & 1u) != 0) chk ^= gen[i];
+            }
+            uint pm = chk ^ constant;
+            var sb = new StringBuilder(hrp);
+            sb.Append('1');
+            foreach (byte b in data) sb.Append(CHARSET[b]);
+            for (int i = 0; i < 6; i++) sb.Append(CHARSET[(int)((pm >> (5 * (5 - i))) & 31)]);
+            return sb.ToString();
+        }
 
         static bool Check(List<string> log, string what, string expect, string got)
         {

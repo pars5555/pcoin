@@ -35,9 +35,80 @@ namespace PCoinTray
                 return rmd.ComputeHash(sha.ComputeHash(data));
         }
 
+        public static byte[] HmacSha256(byte[] key, byte[] data)
+        {
+            using (var h = new HMACSHA256(key)) return h.ComputeHash(data);
+        }
+
         public static byte[] HmacSha512(byte[] key, byte[] data)
         {
             using (var h = new HMACSHA512(key)) return h.ComputeHash(data);
+        }
+
+        /**
+         * RFC 5869 HKDF-SHA256 (Extract + Expand).
+         *
+         * Used to derive the 48-byte NIST FIPS 205 SLH-DSA-SHA2-128s seed from
+         * the hardened m/861'/<coin>'/0'/<change>'/<index>' BIP-32 private key.
+         */
+        public static byte[] HkdfSha256(byte[] ikm, byte[] salt, byte[] info, int len)
+        {
+            if (ikm == null) throw new ArgumentNullException("ikm");
+            if (len < 0 || len > 255 * 32) throw new ArgumentOutOfRangeException("len");
+            if (len == 0) return new byte[0];
+
+            byte[] actualSalt = (salt != null && salt.Length > 0) ? salt : new byte[32];
+            byte[] actualInfo = info ?? new byte[0];
+            byte[] prk = HmacSha256(actualSalt, ikm);
+            byte[] okm = new byte[len];
+            byte[] prevT = new byte[0];
+            byte[] input = null;
+            try
+            {
+                int offset = 0;
+                int counter = 1;
+                while (offset < len)
+                {
+                    input = new byte[prevT.Length + actualInfo.Length + 1];
+                    if (prevT.Length > 0) Buffer.BlockCopy(prevT, 0, input, 0, prevT.Length);
+                    if (actualInfo.Length > 0) Buffer.BlockCopy(actualInfo, 0, input, prevT.Length, actualInfo.Length);
+                    input[input.Length - 1] = (byte)counter;
+
+                    byte[] nextT = HmacSha256(prk, input);
+                    Wipe(input);
+                    input = null;
+                    Wipe(prevT);
+                    prevT = nextT;
+
+                    int take = Math.Min(32, len - offset);
+                    Buffer.BlockCopy(prevT, 0, okm, offset, take);
+                    offset += take;
+                    counter++;
+                }
+                return okm;
+            }
+            finally
+            {
+                Wipe(prk);
+                Wipe(prevT);
+                Wipe(input);
+            }
+        }
+
+        /**
+         * BIP-340 / PCoin domain-separated tagged hash:
+         * SHA256(SHA256(tag) || SHA256(tag) || msg).
+         */
+        public static byte[] TaggedHash(string tag, byte[] msg)
+        {
+            if (tag == null) throw new ArgumentNullException("tag");
+            if (msg == null) throw new ArgumentNullException("msg");
+            byte[] tagHash = Sha256(Encoding.UTF8.GetBytes(tag));
+            byte[] buf = new byte[64 + msg.Length];
+            Buffer.BlockCopy(tagHash, 0, buf, 0, 32);
+            Buffer.BlockCopy(tagHash, 0, buf, 32, 32);
+            if (msg.Length > 0) Buffer.BlockCopy(msg, 0, buf, 64, msg.Length);
+            return Sha256(buf);
         }
 
         /**
@@ -138,6 +209,8 @@ namespace PCoinTray
     static class Bech32
     {
         const string CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+        const uint BECH32_CONST = 1u;
+        const uint BECH32M_CONST = 0x2bc830a3u;
 
         static uint Polymod(List<byte> values)
         {
@@ -154,7 +227,7 @@ namespace PCoinTray
 
         static List<byte> HrpExpand(string hrp)
         {
-            var r = new List<byte>();
+            var r = new List<byte>(hrp.Length * 2 + 1);
             foreach (char c in hrp) r.Add((byte)(c >> 5));
             r.Add(0);
             foreach (char c in hrp) r.Add((byte)(c & 31));
@@ -167,37 +240,132 @@ namespace PCoinTray
             var ret = new List<byte>();
             foreach (byte value in data)
             {
+                if ((value >> from) != 0) return null;
                 acc = (acc << from) | value;
                 bits += from;
                 while (bits >= to) { bits -= to; ret.Add((byte)((acc >> bits) & maxv)); }
             }
-            if (pad && bits > 0) ret.Add((byte)((acc << (to - bits)) & maxv));
+            if (pad)
+            {
+                if (bits > 0) ret.Add((byte)((acc << (to - bits)) & maxv));
+            }
+            else if (bits >= from || ((acc << (to - bits)) & maxv) != 0)
+            {
+                return null;
+            }
             return ret;
         }
 
         /**
          * Encode a segwit output. Witness version 0 uses the Bech32 constant 1
-         * (BIP173); versions 1+ use Bech32m's 0x2bc830a3 (BIP350). PCoin only
-         * needs v0 here because the wallet is wpkh-only, but the constant is
-         * selected properly rather than hardcoded so a future tr() address does
-         * not silently come out wrong.
+         * (BIP173); versions 1..16 use Bech32m's 0x2bc830a3 (BIP350), including
+         * PCoin's SegWit v2 post-quantum addresses (pc1z / tpc1z / pcrt1z).
          */
         public static string EncodeSegwit(string hrp, int witver, byte[] program)
         {
+            if (string.IsNullOrEmpty(hrp)) throw new ArgumentException("empty hrp");
+            if (witver < 0 || witver > 16) throw new ArgumentOutOfRangeException("witver");
+            if (program == null || program.Length < 2 || program.Length > 40)
+                throw new ArgumentException("invalid witness program length");
+            if (witver == 0 && program.Length != 20 && program.Length != 32)
+                throw new ArgumentException("witness v0 program must be 20 or 32 bytes");
+            if (witver == 2 && program.Length != 32)
+                throw new ArgumentException("witness v2 PQ program must be 32 bytes");
+
+            string lowerHrp = hrp.ToLowerInvariant();
             var data = new List<byte> { (byte)witver };
             data.AddRange(ConvertBits(program, 8, 5, true));
 
-            uint constant = witver == 0 ? 1u : 0x2bc830a3u;
-            var values = HrpExpand(hrp);
+            uint constant = witver == 0 ? BECH32_CONST : BECH32M_CONST;
+            var values = HrpExpand(lowerHrp);
             values.AddRange(data);
             values.AddRange(new byte[] { 0, 0, 0, 0, 0, 0 });
             uint polymod = Polymod(values) ^ constant;
 
-            var sb = new StringBuilder(hrp);
+            var sb = new StringBuilder(lowerHrp);
             sb.Append('1');
             foreach (byte b in data) sb.Append(CHARSET[b]);
             for (int i = 0; i < 6; i++) sb.Append(CHARSET[(int)((polymod >> (5 * (5 - i))) & 31)]);
             return sb.ToString();
+        }
+
+        /**
+         * Strictly decode and validate a Bech32 (v0) or Bech32m (v1..v16) segwit
+         * address per BIP173 / BIP350 and PCoin SegWit v2 PQ rules:
+         *  - length 8..90, printable ASCII 33..126, no mixed case
+         *  - exact Bech32 checksum for witness v0 (20B or 32B program)
+         *  - exact Bech32m checksum for witness v1..v16 (and 32B program for v2)
+         *  - strict 5->8 bit conversion with zero-padding check
+         */
+        public static bool TryDecodeSegwit(string addr, out string hrp, out int version, out byte[] program)
+        {
+            hrp = null;
+            version = -1;
+            program = null;
+            if (string.IsNullOrEmpty(addr) || addr.Length < 8 || addr.Length > 90) return false;
+
+            bool hasUpper = false, hasLower = false;
+            for (int i = 0; i < addr.Length; i++)
+            {
+                char c = addr[i];
+                if (c < 33 || c > 126) return false;
+                if (c >= 'A' && c <= 'Z') hasUpper = true;
+                else if (c >= 'a' && c <= 'z') hasLower = true;
+            }
+            if (hasUpper && hasLower) return false;
+
+            string lower = addr.ToLowerInvariant();
+            int pos = lower.LastIndexOf('1');
+            if (pos < 1 || pos + 7 > lower.Length) return false;
+
+            string candidateHrp = lower.Substring(0, pos);
+            int dataLen = lower.Length - pos - 1;
+            var data = new List<byte>(dataLen);
+            for (int i = pos + 1; i < lower.Length; i++)
+            {
+                int idx = CHARSET.IndexOf(lower[i]);
+                if (idx < 0) return false;
+                data.Add((byte)idx);
+            }
+
+            var values = HrpExpand(candidateHrp);
+            values.AddRange(data);
+            uint polymod = Polymod(values);
+            bool isBech32 = (polymod == BECH32_CONST);
+            bool isBech32m = (polymod == BECH32M_CONST);
+            if (!isBech32 && !isBech32m) return false;
+
+            int witver = data[0];
+            if (witver < 0 || witver > 16) return false;
+            if (witver == 0 && !isBech32) return false;
+            if (witver >= 1 && !isBech32m) return false;
+
+            int payloadLen = dataLen - 7;
+            if (payloadLen <= 0) return false;
+            var payload5 = new byte[payloadLen];
+            for (int i = 0; i < payloadLen; i++) payload5[i] = data[i + 1];
+
+            var progList = ConvertBits(payload5, 5, 8, false);
+            if (progList == null) return false;
+            if (progList.Count < 2 || progList.Count > 40) return false;
+            if (witver == 0 && progList.Count != 20 && progList.Count != 32) return false;
+            if (witver == 2 && progList.Count != 32) return false;
+
+            hrp = candidateHrp;
+            version = witver;
+            program = progList.ToArray();
+            return true;
+        }
+
+        /** True iff @p addr is a syntactically and checksum-valid PCoin SegWit v2 PQ address. */
+        public static bool IsPqV2Address(string addr)
+        {
+            string hrp;
+            int version;
+            byte[] program;
+            if (!TryDecodeSegwit(addr, out hrp, out version, out program)) return false;
+            return version == 2 && program.Length == 32 &&
+                   (hrp == "pc" || hrp == "tpc" || hrp == "pcrt");
         }
     }
 

@@ -140,8 +140,19 @@ namespace PCoinTray
          */
         public const int LOOKS_LIKE_ADDRESS = 20;
 
-        /** The bech32 human-readable part, plus its separator. PCOIN.md section 1. */
-        const string BECH32_PREFIX = "pc1";
+        /** The bech32 / bech32m human-readable parts, plus their separator. */
+        static readonly string[] BECH32_PREFIXES = { "pc1", "tpc1", "pcrt1" };
+
+        static bool HasBech32Prefix(string a)
+        {
+            foreach (string p in BECH32_PREFIXES)
+            {
+                if (a.Length >= p.Length &&
+                    string.Equals(a.Substring(0, p.Length), p, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
+        }
 
         /**
          * The identity of an address for lookup purposes.
@@ -157,9 +168,7 @@ namespace PCoinTray
         public static string Key(string address)
         {
             string a = (address ?? "").Trim();
-            if (a.Length < BECH32_PREFIX.Length ||
-                !string.Equals(a.Substring(0, BECH32_PREFIX.Length), BECH32_PREFIX, StringComparison.OrdinalIgnoreCase))
-                return a;
+            if (!HasBech32Prefix(a)) return a;
             bool hasUpper = false, hasLower = false;
             foreach (char c in a)
             {

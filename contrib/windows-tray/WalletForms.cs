@@ -181,6 +181,7 @@ namespace PCoinTray
         readonly string _wallet;
         readonly AddressBookStore _book;
         readonly string _ownAddress;
+        readonly string _ownPqAddress;
         readonly WalletSettings _settings;
 
         readonly Panel _compose = new Panel();
@@ -222,12 +223,14 @@ namespace PCoinTray
         //! field is ordinary, editable, and re-validated, and nothing is sent
         //! until the person confirms.
         public SendForm(ForwardEngine engine, string wallet, AddressBookStore book, string ownAddress,
-                        WalletSettings settings, string prefillAddress, long prefillAmountSat = 0)
+                        WalletSettings settings, string prefillAddress, long prefillAmountSat = 0,
+                        string ownPqAddress = "")
         {
             _engine = engine;
             _wallet = wallet;
             _book = book;
             _ownAddress = ownAddress ?? "";
+            _ownPqAddress = ownPqAddress ?? "";
             _settings = settings;
             _entries = _book.Load();
             // The saved preference decides where the screen STARTS. Changing it
@@ -400,10 +403,14 @@ namespace PCoinTray
         {
             string linkNote = TakeAmountFromLink(_addr.Text);
             string a = ForwardPolicy.NormalizeAddress(_addr.Text);
+            UpdateAmountNote();
             if (a.Length < AddressBook.LOOKS_LIKE_ADDRESS) { _addrNote.Text = linkNote; return; }
-            if (string.Equals(a, _ownAddress, StringComparison.Ordinal)) { _addrNote.Text = "This is your own receive address."; return; }
+            bool isOwn = string.Equals(a, _ownAddress, StringComparison.OrdinalIgnoreCase) ||
+                         (!string.IsNullOrEmpty(_ownPqAddress) && string.Equals(a, _ownPqAddress, StringComparison.OrdinalIgnoreCase));
+            if (isOwn) { _addrNote.Text = "This is your own receive address."; return; }
             string name = AddressBook.LabelFor(_entries, a);
-            string note = name != null ? "Address book: " + name : "Not in your address book.";
+            string pqTag = Bech32.IsPqV2Address(a) ? "Quantum-resistant (PQ v2) - " : "";
+            string note = pqTag + (name != null ? "Address book: " + name : "Not in your address book.");
             _addrNote.Text = linkNote.Length > 0 ? note + "  " + linkNote : note;
         }
 
@@ -439,7 +446,8 @@ namespace PCoinTray
             if (_sendMax) { _amountNote.Text = "Everything spendable, minus the network fee. The exact amount is shown next."; return; }
             long sat;
             var r = Amounts.Parse(_amount.Text, out sat);
-            if (r == Amounts.Reason.OK) _amountNote.Text = Amounts.IsDust(sat) ? Amounts.Explain(Amounts.Reason.DUST) : Amounts.ToPlainString(sat) + " PCN";
+            string dest = ForwardPolicy.NormalizeAddress(_addr.Text);
+            if (r == Amounts.Reason.OK) _amountNote.Text = Amounts.IsDustFor(sat, dest) ? Amounts.ExplainDustFor(dest) : Amounts.ToPlainString(sat) + " PCN";
             else if (r == Amounts.Reason.EMPTY) _amountNote.Text = "";
             else _amountNote.Text = Amounts.Explain(r);
         }
@@ -470,7 +478,7 @@ namespace PCoinTray
             {
                 var r = Amounts.Parse(_amount.Text, out amountSat);
                 if (r != Amounts.Reason.OK) { _composeStatus.Text = Amounts.Explain(r); return; }
-                if (Amounts.IsDust(amountSat)) { _composeStatus.Text = Amounts.Explain(Amounts.Reason.DUST); return; }
+                if (Amounts.IsDustFor(amountSat, dest)) { _composeStatus.Text = Amounts.ExplainDustFor(dest); return; }
             }
 
             ForwardEngine.Prepared p = null;
@@ -1381,6 +1389,129 @@ namespace PCoinTray
             EntryName = AddressBook.CleanName(_name.Text);
             DialogResult = DialogResult.OK;
             Close();
+        }
+    }
+
+    /**
+     * Confirm and execute a one-click migration sweep of confirmed spendable
+     * legacy (pc1q) coins into a fresh quantum-resistant (pc1z) address owned
+     * by the same recovery phrase.
+     */
+    class MigratePqForm : Form
+    {
+        readonly SeedWallet _seed;
+        readonly string _wallet;
+        readonly Panel _confirmPanel = new Panel();
+        readonly Panel _donePanel = new Panel();
+        readonly Label _status;
+        readonly TextBox _destBox = new TextBox();
+        readonly TextBox _txidBox = new TextBox();
+
+        public bool Migrated { get; private set; }
+        public string DestAddress { get; private set; }
+        public string Txid { get; private set; }
+
+        public MigratePqForm(SeedWallet seed, string wallet, long legacySat, long pqSat)
+        {
+            _seed = seed;
+            _wallet = wallet;
+
+            Text = "PCoin Wallet - Move to Quantum-Resistant (pc1z)";
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            StartPosition = FormStartPosition.CenterScreen;
+            MaximizeBox = MinimizeBox = false;
+            ClientSize = new Size(560, 340);
+            Font = new Font("Segoe UI", 9f);
+
+            foreach (var p in new[] { _confirmPanel, _donePanel })
+            {
+                p.Location = new Point(0, 0);
+                p.Size = ClientSize;
+                p.Visible = false;
+                Controls.Add(p);
+            }
+
+            // ---- confirm screen ----
+            WalletUi.Text(_confirmPanel, "Move coins to Quantum-Resistant (pc1z)", 20, 16, 520, 26, true);
+            long totalSat = legacySat + pqSat;
+            string summary =
+                "This sends all confirmed spendable coins in your wallet to a fresh SegWit v2 " +
+                "quantum-resistant (pc1z) address derived from your existing recovery phrase.\r\n\r\n" +
+                "Confirmed legacy (pc1q) balance: " + WalletUi.Coins(legacySat) + "\r\n" +
+                (pqSat > 0 ? "Confirmed quantum-resistant (pc1z) balance: " + WalletUi.Coins(pqSat) + "\r\n" : "") +
+                "Total to consolidate: " + WalletUi.Coins(totalSat) + "\r\n\r\n" +
+                "The network fee (1 sat/vB) is subtracted from the moved amount. Your recovery phrase " +
+                "does not change.";
+            WalletUi.Text(_confirmPanel, summary, 20, 50, 520, 175, false);
+
+            _status = WalletUi.Text(_confirmPanel, "", 20, 232, 520, 44, false);
+            _status.ForeColor = Color.FromArgb(180, 30, 30);
+
+            var move = WalletUi.Button(_confirmPanel, "Move to pc1z now", 380, 290, 160);
+            WalletUi.Primary(move);
+            move.Click += (s, e) => RunMigrate();
+            var cancel = WalletUi.Button(_confirmPanel, "Cancel", 20, 290, 100);
+            cancel.DialogResult = DialogResult.Cancel;
+            AcceptButton = move;
+            CancelButton = cancel;
+
+            // ---- done screen ----
+            WalletUi.Text(_donePanel, "Coins moved to Quantum-Resistant (pc1z)", 20, 16, 520, 26, true);
+            WalletUi.Text(_donePanel, "Your migration transaction has been broadcast. Once confirmed, " +
+                                      "these coins are protected by ECDSA + NIST FIPS 205 SLH-DSA-SHA2-128s.",
+                          20, 50, 520, 40, false);
+
+            WalletUi.Text(_donePanel, "Quantum-resistant destination (pc1z)", 20, 100, 360, 20, false);
+            _destBox.Location = new Point(20, 122);
+            _destBox.Size = new Size(430, 26);
+            _destBox.ReadOnly = true;
+            _destBox.Font = new Font("Consolas", 9.5f);
+            _donePanel.Controls.Add(_destBox);
+            var copyDest = WalletUi.Button(_donePanel, "Copy", 460, 120, 80);
+            copyDest.Click += (s, e) => { try { Clipboard.SetText(_destBox.Text); copyDest.Text = "Copied"; } catch { } };
+
+            WalletUi.Text(_donePanel, "Transaction ID", 20, 166, 360, 20, false);
+            _txidBox.Location = new Point(20, 188);
+            _txidBox.Size = new Size(430, 26);
+            _txidBox.ReadOnly = true;
+            _txidBox.Font = new Font("Consolas", 9.5f);
+            _donePanel.Controls.Add(_txidBox);
+            var copyTx = WalletUi.Button(_donePanel, "Copy", 460, 186, 80);
+            copyTx.Click += (s, e) => { try { Clipboard.SetText(_txidBox.Text); copyTx.Text = "Copied"; } catch { } };
+
+            var close = WalletUi.Button(_donePanel, "Done", 440, 290, 100);
+            close.DialogResult = DialogResult.OK;
+            WalletUi.Primary(close);
+
+            _confirmPanel.Visible = true;
+        }
+
+        void RunMigrate()
+        {
+            _status.Text = "";
+            bool ok = false;
+            string dest = null, txid = null, err = null;
+            var ex = BusyForm.Run("Moving coins to a quantum-resistant (pc1z) address...", () =>
+            {
+                ok = _seed.MigrateToPqV2(_wallet, out dest, out txid, out err);
+            });
+            if (ex != null)
+            {
+                _status.Text = "Migration failed: " + RpcClient.Sanitize(ex.Message);
+                return;
+            }
+            if (!ok)
+            {
+                _status.Text = err ?? "Migration did not complete.";
+                return;
+            }
+            Migrated = true;
+            DestAddress = dest ?? "";
+            Txid = txid ?? "";
+            _destBox.Text = DestAddress;
+            _txidBox.Text = Txid;
+            _confirmPanel.Visible = false;
+            _donePanel.Visible = true;
         }
     }
 }

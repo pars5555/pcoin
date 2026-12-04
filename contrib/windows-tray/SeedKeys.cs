@@ -373,9 +373,12 @@ namespace PCoinTray
     }
 
     /**
-     * A phrase resolved to the account level: m/84'/<coin>'/0'.
+     * A phrase resolved to the account level:
+     *  - BIP-84 SegWit v0:       m/84'/<coin>'/0'
+     *  - PQ v2 ECDSA branch:     m/860'/<coin>'/0'
+     *  - PQ v2 SLH-DSA branch:   m/861'/<coin>'/0'
      *
-     * Derivation stops at the account on purpose. The node is given a key that
+     * Derivation stops at the account on purpose. The node is given keys that
      * can spend account 0 and nothing else, so a stolen wallet.dat exposes
      * neither the seed nor any future account, and cannot be turned back into
      * the words.
@@ -383,31 +386,58 @@ namespace PCoinTray
     class SeedAccount : IDisposable
     {
         public const uint PURPOSE = 84;
+        public const uint PQ_ECDSA_PURPOSE = 860;
+        public const uint PQ_SEED_PURPOSE = 861;
         public const uint ACCOUNT = 0;
 
         public readonly PCoinNetwork Net;
         public readonly string MasterFingerprint;   // lowercase hex
         public readonly string AccountXprv;
+        public readonly string PqEcdsaAccountXprv;
+        public readonly string PqSeedAccountXprv;
         readonly ExtKey _account;
+        readonly ExtKey _pqEcdsaAccount;
+        readonly ExtKey _pqSeedAccount;
 
-        SeedAccount(PCoinNetwork net, string fp, ExtKey account)
+        SeedAccount(PCoinNetwork net, string fp, ExtKey account, ExtKey pqEcdsaAccount, ExtKey pqSeedAccount)
         {
-            Net = net; MasterFingerprint = fp; _account = account;
+            Net = net; MasterFingerprint = fp;
+            _account = account;
+            _pqEcdsaAccount = pqEcdsaAccount;
+            _pqSeedAccount = pqSeedAccount;
             AccountXprv = account.ToBase58(net.XprvVersion);
+            PqEcdsaAccountXprv = pqEcdsaAccount.ToBase58(net.XprvVersion);
+            PqSeedAccountXprv = pqSeedAccount.ToBase58(net.XprvVersion);
         }
 
         public static SeedAccount FromMnemonic(string mnemonic, PCoinNetwork net)
         {
             byte[] seed = Bip39.ToSeed(mnemonic, "");
-            ExtKey master = null, l1 = null, l2 = null, account = null;
+            ExtKey master = null;
+            ExtKey l1 = null, l2 = null, account = null;
+            ExtKey pe1 = null, pe2 = null, pqEcdsa = null;
+            ExtKey ps1 = null, ps2 = null, pqSeed = null;
+            bool ok = false;
             try
             {
                 master = ExtKey.Master(seed);
                 string fp = Hashes.ToHex(master.Fingerprint());
+
                 l1 = master.Derive(PURPOSE | ExtKey.HARDENED);
                 l2 = l1.Derive(net.CoinType | ExtKey.HARDENED);
                 account = l2.Derive(ACCOUNT | ExtKey.HARDENED);
-                return new SeedAccount(net, fp, account);
+
+                pe1 = master.Derive(PQ_ECDSA_PURPOSE | ExtKey.HARDENED);
+                pe2 = pe1.Derive(net.CoinType | ExtKey.HARDENED);
+                pqEcdsa = pe2.Derive(ACCOUNT | ExtKey.HARDENED);
+
+                ps1 = master.Derive(PQ_SEED_PURPOSE | ExtKey.HARDENED);
+                ps2 = ps1.Derive(net.CoinType | ExtKey.HARDENED);
+                pqSeed = ps2.Derive(ACCOUNT | ExtKey.HARDENED);
+
+                var result = new SeedAccount(net, fp, account, pqEcdsa, pqSeed);
+                ok = true;
+                return result;
             }
             finally
             {
@@ -415,7 +445,16 @@ namespace PCoinTray
                 if (master != null) master.Wipe();
                 if (l1 != null) l1.Wipe();
                 if (l2 != null) l2.Wipe();
-                // account is kept; the caller disposes it.
+                if (pe1 != null) pe1.Wipe();
+                if (pe2 != null) pe2.Wipe();
+                if (ps1 != null) ps1.Wipe();
+                if (ps2 != null) ps2.Wipe();
+                if (!ok)
+                {
+                    if (account != null) account.Wipe();
+                    if (pqEcdsa != null) pqEcdsa.Wipe();
+                    if (pqSeed != null) pqSeed.Wipe();
+                }
             }
         }
 
@@ -429,11 +468,38 @@ namespace PCoinTray
             }
         }
 
-        //! The descriptor without its checksum. change: 0 = receive, 1 = change.
+        //! "860h/9444h/0h" (or "860h/1h/0h" on testnets/regtest)
+        public string PqEcdsaOriginPath
+        {
+            get
+            {
+                return string.Format(CultureInfo.InvariantCulture, "{0}h/{1}h/{2}h", PQ_ECDSA_PURPOSE, Net.CoinType, ACCOUNT);
+            }
+        }
+
+        //! "861h/9444h/0h" (or "861h/1h/0h" on testnets/regtest)
+        public string PqSeedOriginPath
+        {
+            get
+            {
+                return string.Format(CultureInfo.InvariantCulture, "{0}h/{1}h/{2}h", PQ_SEED_PURPOSE, Net.CoinType, ACCOUNT);
+            }
+        }
+
+        //! The BIP-84 descriptor without its checksum. change: 0 = receive, 1 = change.
         public string Descriptor(int change)
         {
             return string.Format(CultureInfo.InvariantCulture, "wpkh([{0}/{1}]{2}/{3}/*)",
                                  MasterFingerprint, OriginPath, AccountXprv, change);
+        }
+
+        //! The SegWit v2 PQ descriptor without its checksum. change: 0 = receive, 1 = change.
+        //! ECDSA branch is unhardened (<change>/*); PQ seed branch is hardened (<change>h/*h).
+        public string PqDescriptor(int change)
+        {
+            return string.Format(CultureInfo.InvariantCulture, "pqv2([{0}/{1}]{2}/{4}/*,[{0}/{3}]{5}/{4}h/*h)",
+                                 MasterFingerprint, PqEcdsaOriginPath, PqEcdsaAccountXprv,
+                                 PqSeedOriginPath, change, PqSeedAccountXprv);
         }
 
         //! The address at m/84'/<coin>'/0'/<change>/<index>, computed locally.
@@ -455,6 +521,43 @@ namespace PCoinTray
             }
         }
 
-        public void Dispose() { _account.Wipe(); }
+        //! The SegWit v2 PQ address (pc1z / tpc1z / pcrt1z) computed locally from
+        //! m/860'/<coin>'/0'/<change>/<index> (ECDSA) and m/861'/<coin>'/0'/<change>'/<index>' (SLH-DSA).
+        public string PqAddress(uint change, uint index)
+        {
+            ExtKey ec = null, ek = null, pc = null, pk = null;
+            byte[] pqSeed = null, pqSk = null;
+            try
+            {
+                ec = _pqEcdsaAccount.Derive(change);
+                ek = ec.Derive(index);
+                byte[] ecdsaPk = ek.PubKey();
+
+                pc = _pqSeedAccount.Derive(change | ExtKey.HARDENED);
+                pk = pc.Derive(index | ExtKey.HARDENED);
+                pqSeed = SlhDsa.DeriveSeedFromKey(pk.Key);
+                byte[] pqPk;
+                SlhDsa.KeyGenFromSeed(pqSeed, out pqPk, out pqSk);
+
+                byte[] program = SlhDsa.ComputePqV2Program(ecdsaPk, pqPk);
+                return Bech32.EncodeSegwit(Net.Hrp, 2, program);
+            }
+            finally
+            {
+                if (ec != null) ec.Wipe();
+                if (ek != null) ek.Wipe();
+                if (pc != null) pc.Wipe();
+                if (pk != null) pk.Wipe();
+                Hashes.Wipe(pqSeed);
+                Hashes.Wipe(pqSk);
+            }
+        }
+
+        public void Dispose()
+        {
+            _account.Wipe();
+            _pqEcdsaAccount.Wipe();
+            _pqSeedAccount.Wipe();
+        }
     }
 }

@@ -58,6 +58,7 @@ rem ship. Embedding needs nothing shipped alongside it.
   ForwardForms.cs ^
   FleetProvision.cs ^
   SeedCrypto.cs ^
+  SlhDsa.cs ^
   SeedKeys.cs ^
   SeedRpc.cs ^
   SeedStore.cs ^

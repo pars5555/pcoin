@@ -202,6 +202,8 @@ namespace PCoinTray
     class DecodedTx
     {
         public string Txid = "";
+        /** Virtual size from decoderawtransaction, or 0 when unavailable (unit tests). */
+        public long Vsize;
         public List<Outpoint> Inputs = new List<Outpoint>();
         public List<DecodedOut> Outputs = new List<DecodedOut>();
     }
@@ -694,6 +696,11 @@ namespace PCoinTray
             long fee = inputValueSat - outValue;
             if (fee <= 0) return "fee is not positive";
             long ceiling = MaxFeeSatFor(decoded.Inputs.Count, decoded.Outputs.Count, rateSatVb);
+            if (decoded.Vsize > 0)
+            {
+                long actualCeiling = (long)Math.Ceiling(FEE_CEILING_HEADROOM * rateSatVb * decoded.Vsize);
+                if (actualCeiling > ceiling) ceiling = actualCeiling;
+            }
             if (fee > ceiling)
                 return "fee " + fee + " sat exceeds the " + ceiling + " sat ceiling at " +
                     rateSatVb.ToString("0.###", CultureInfo.InvariantCulture) + " sat/vB";
@@ -1072,6 +1079,11 @@ namespace PCoinTray
             // testmempoolaccept.
             long fee = inValue - outp.ValueSat;
             long ceiling = MaxFeeSat(planned.Count);
+            if (decoded.Vsize > 0)
+            {
+                long actualCeiling = (long)Math.Ceiling(FEE_CEILING_HEADROOM * FEE_RATE_SAT_VB * decoded.Vsize);
+                if (actualCeiling > ceiling) ceiling = actualCeiling;
+            }
             if (fee <= 0) return "e: fee is not positive";
             if (fee > ceiling)
                 return "e: fee " + fee.ToString(CultureInfo.InvariantCulture) + " sat exceeds the " +
@@ -1123,6 +1135,11 @@ namespace PCoinTray
             long inValue = PlannedValue(planned);
             long fee = inValue - paid.ValueSat - changeSat;
             long ceiling = MaxFeeSat(planned.Count);
+            if (decoded.Vsize > 0)
+            {
+                long actualCeiling = (long)Math.Ceiling(FEE_CEILING_HEADROOM * FEE_RATE_SAT_VB * decoded.Vsize);
+                if (actualCeiling > ceiling) ceiling = actualCeiling;
+            }
             if (fee <= 0) return "e: fee is not positive";
             if (fee > ceiling)
                 return "e: fee " + fee.ToString(CultureInfo.InvariantCulture) + " sat exceeds the " +
@@ -1291,7 +1308,15 @@ namespace PCoinTray
             foreach (char c in normalized) if (char.IsWhiteSpace(c)) return AddressVerdict.MALFORMED;
             if (!facts.IsValid) return AddressVerdict.MALFORMED;
             // Valid to encode, unspendable by anyone: paying one is a silent burn.
-            if (facts.IsWitness && facts.WitnessVersion > 1) return AddressVerdict.UNSPENDABLE_WITNESS;
+            // Witness v0 (P2WPKH/P2WSH), v1 (Taproot), and v2 32-byte (PCoin PQ v2)
+            // are defined; witness v3..v16 (and non-32-byte v2) are unspendable.
+            if (facts.IsWitness)
+            {
+                if (facts.WitnessVersion > 2) return AddressVerdict.UNSPENDABLE_WITNESS;
+                if (facts.WitnessVersion == 2 && !string.IsNullOrEmpty(facts.ScriptPubKey) &&
+                    !SeedWallet.IsPqV2ScriptHex(facts.ScriptPubKey))
+                    return AddressVerdict.UNSPENDABLE_WITNESS;
+            }
             if (facts.IsMine) return AddressVerdict.OWN_WALLET;
             if (confirmTail != null && !ConfirmationMatches(normalized, confirmTail))
                 return AddressVerdict.CONFIRMATION_MISMATCH;

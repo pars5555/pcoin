@@ -32,6 +32,9 @@ namespace PCoinTray
         /** The dust threshold for P2WPKH: an output below this is unspendable. */
         public const long DUST_SAT = 294L;
 
+        /** The dust threshold for SegWit v2 PQ (pc1z...): an output below this is unspendable. */
+        public const long PQ_V2_DUST_SAT = SlhDsa.DUST_SAT;
+
         public enum Reason { OK, EMPTY, NOT_A_NUMBER, TOO_MANY_DECIMALS, NEGATIVE, ZERO, DUST, TOO_LARGE }
 
         /**
@@ -86,6 +89,29 @@ namespace PCoinTray
 
         /** Would this output be unspendable? Asked at send time, not at parse time. */
         public static bool IsDust(long sat) { return sat < DUST_SAT; }
+
+        /**
+         * Output dust floor for a specific destination address:
+         * 6,252 sat for SegWit v2 PQ (pc1z / tpc1z / pcrt1z), 294 sat otherwise.
+         */
+        public static long DustThresholdFor(string address)
+        {
+            return Bech32.IsPqV2Address(address) ? PQ_V2_DUST_SAT : DUST_SAT;
+        }
+
+        /** Would an output of @p sat to @p address fall below the dust floor? */
+        public static bool IsDustFor(long sat, string address)
+        {
+            return sat < DustThresholdFor(address);
+        }
+
+        /** Dust explanation matching the destination address type. */
+        public static string ExplainDustFor(string address)
+        {
+            return Bech32.IsPqV2Address(address)
+                ? "That amount is too small for a quantum-resistant (pc1z) address (below 0.00006252 PCN)."
+                : Explain(Reason.DUST);
+        }
 
         /**
          * Satoshis to the exact fixed-point string the node must be handed.

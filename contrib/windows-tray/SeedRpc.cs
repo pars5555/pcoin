@@ -487,6 +487,7 @@ namespace PCoinTray
             if (string.IsNullOrEmpty(s)) return s;
             s = Regex.Replace(s, "(xprv|tprv)[1-9A-HJ-NP-Za-km-z]+", "<private key redacted>");
             s = Regex.Replace(s, @"wpkh\([^)]*\)", "wpkh(<descriptor redacted>)");
+            s = Regex.Replace(s, @"pqv2\([^)]*\)", "pqv2(<descriptor redacted>)");
             return s;
         }
     }

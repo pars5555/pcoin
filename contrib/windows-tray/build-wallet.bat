@@ -44,6 +44,7 @@ if not exist "%FW%\WPF\PresentationFramework.dll" (
   ForwardStore.cs ^
   ForwardEngine.cs ^
   SeedCrypto.cs ^
+  SlhDsa.cs ^
   SeedKeys.cs ^
   SeedRpc.cs ^
   SeedStore.cs ^

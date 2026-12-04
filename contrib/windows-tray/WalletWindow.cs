@@ -67,6 +67,13 @@ namespace PCoinTray
         public long ImmatureSat;
         /** height and headers both known, not in IBD, height >= headers. */
         public bool BalanceTrustworthy;
+        /** SegWit v2 post-quantum (pc1z) deployment & wallet readiness. */
+        public bool PqV2Active;
+        public long PqV2ActivationHeight = -1;
+        public bool HasPqDescriptors;
+        public string PqAddress = "";
+        public long LegacyBalanceSat = -1;
+        public long PqBalanceSat = -1;
     }
 
     class WalletWindow : Window
@@ -85,7 +92,7 @@ namespace PCoinTray
         const int QR_TARGET_PX = 216;
         const int QR_QUIET = 4;
 
-        readonly Action _onSend, _onHistory, _onBook, _onPhrase, _onSetup, _onFolder, _onSettings, _onClose;
+        readonly Action _onSend, _onHistory, _onBook, _onPhrase, _onSetup, _onFolder, _onSettings, _onMigratePq, _onClose;
 
         readonly Ellipse _statePip = new Ellipse { Width = 10, Height = 10, Margin = new Thickness(0, 4, 8, 0), VerticalAlignment = VerticalAlignment.Top };
         readonly TextBlock _state = new TextBlock();
@@ -100,8 +107,12 @@ namespace PCoinTray
         readonly Border _receiveCard = new Border();
         readonly Image _qr = new Image();
         readonly Border _qrPlate = new Border();
+        readonly TextBlock _addrCaption = new TextBlock();
         readonly TextBox _addr = new TextBox();
         readonly TextBlock _addrWarn = new TextBlock();
+        readonly Border _pqCard = new Border();
+        readonly TextBlock _pqStatus = new TextBlock();
+        readonly Button _migratePq = new Button();
         readonly TextBlock _footer = new TextBlock();
         readonly Button _send = new Button();
         readonly Button _history = new Button();
@@ -114,7 +125,7 @@ namespace PCoinTray
         bool _allowClose;
 
         public WalletWindow(Action onSend, Action onHistory, Action onBook, Action onPhrase,
-                            Action onSetup, Action onFolder, Action onSettings, Action onClose)
+                            Action onSetup, Action onFolder, Action onSettings, Action onMigratePq, Action onClose)
         {
             _onSend = onSend;
             _onHistory = onHistory;
@@ -123,6 +134,7 @@ namespace PCoinTray
             _onSetup = onSetup;
             _onFolder = onFolder;
             _onSettings = onSettings;
+            _onMigratePq = onMigratePq;
             _onClose = onClose;
 
             Title = "PCoin Wallet";
@@ -166,6 +178,7 @@ namespace PCoinTray
             col.Children.Add(SyncCard());
             col.Children.Add(SetupCard());
             col.Children.Add(ReceiveCard());
+            col.Children.Add(QuantumCard());
             col.Children.Add(ActionsCard());
             col.Children.Add(Footer());
             scroll.Content = col;
@@ -319,13 +332,11 @@ namespace PCoinTray
             _qrPlate.Visibility = Visibility.Collapsed;
             stack.Children.Add(_qrPlate);
 
-            stack.Children.Add(new TextBlock
-            {
-                Text = "Your PCoin address",
-                Foreground = Muted,
-                FontSize = 11,
-                Margin = new Thickness(0, 0, 0, 3)
-            });
+            _addrCaption.Text = "Your PCoin address";
+            _addrCaption.Foreground = Muted;
+            _addrCaption.FontSize = 11;
+            _addrCaption.Margin = new Thickness(0, 0, 0, 3);
+            stack.Children.Add(_addrCaption);
             // Read-only TextBox rather than a TextBlock: an address is
             // something people need to select and copy, and a label cannot be.
             _addr.IsReadOnly = true;
@@ -354,8 +365,9 @@ namespace PCoinTray
             StyleButton(_copy, false);
             _copy.Click += (s, e) =>
             {
-                if (string.IsNullOrEmpty(_last.Address)) return;
-                try { Clipboard.SetText(_last.Address); _copy.Content = "Copied"; } catch { }
+                string toCopy = _qrFor ?? _last.Address;
+                if (string.IsNullOrEmpty(toCopy)) return;
+                try { Clipboard.SetText(toCopy); _copy.Content = "Copied"; } catch { }
             };
             row.Children.Add(_copy);
             stack.Children.Add(row);
@@ -378,6 +390,38 @@ namespace PCoinTray
             _receiveCard.Padding = new Thickness(13, 11, 13, 11);
             _receiveCard.Margin = new Thickness(0, 0, 0, 10);
             return _receiveCard;
+        }
+
+        UIElement QuantumCard()
+        {
+            var stack = new StackPanel();
+            stack.Children.Add(Caption("Quantum-Resistant Protection (PQ v2)"));
+
+            _pqStatus.Foreground = Muted;
+            _pqStatus.FontSize = 12;
+            _pqStatus.TextWrapping = TextWrapping.Wrap;
+            _pqStatus.Margin = new Thickness(0, 0, 0, 10);
+            stack.Children.Add(_pqStatus);
+
+            var row = new StackPanel { Orientation = Orientation.Horizontal };
+            _migratePq.Content = "Move to Quantum-Resistant (pc1z)...";
+            _migratePq.Padding = new Thickness(12, 6, 12, 6);
+            _migratePq.FontSize = 12;
+            _migratePq.Cursor = Cursors.Hand;
+            StyleButton(_migratePq, false);
+            _migratePq.Click += (s, e) => { if (_onMigratePq != null) _onMigratePq(); };
+            row.Children.Add(_migratePq);
+            stack.Children.Add(row);
+
+            _pqCard.Child = stack;
+            _pqCard.Background = Card;
+            _pqCard.BorderBrush = CardEdge;
+            _pqCard.BorderThickness = new Thickness(1);
+            _pqCard.CornerRadius = new CornerRadius(10);
+            _pqCard.Padding = new Thickness(13, 11, 13, 11);
+            _pqCard.Margin = new Thickness(0, 0, 0, 10);
+            _pqCard.Visibility = Visibility.Collapsed;
+            return _pqCard;
         }
 
         UIElement ActionsCard()
@@ -520,13 +564,19 @@ namespace PCoinTray
             // Setup card versus receive card.
             _setupCard.Visibility = !s.HasWallet && string.IsNullOrEmpty(s.WalletProblem) ? Visibility.Visible : Visibility.Collapsed;
             _receiveCard.Visibility = s.HasWallet ? Visibility.Visible : Visibility.Collapsed;
+            _pqCard.Visibility = s.HasWallet ? Visibility.Visible : Visibility.Collapsed;
             if (s.HasWallet)
             {
-                _addr.Text = s.Address;
-                if (!string.Equals(_qrFor, s.Address, StringComparison.Ordinal))
+                bool showPqReceive = s.PqV2Active && s.HasPqDescriptors && !string.IsNullOrEmpty(s.PqAddress);
+                string shownAddr = showPqReceive ? s.PqAddress : s.Address;
+                _addrCaption.Text = showPqReceive
+                    ? "Your quantum-resistant PCoin address (pc1z)"
+                    : "Your PCoin address";
+                _addr.Text = shownAddr;
+                if (!string.Equals(_qrFor, shownAddr, StringComparison.Ordinal))
                 {
-                    _qrFor = s.Address;
-                    var img = RenderQr(s.Address, QR_TARGET_PX);
+                    _qrFor = shownAddr;
+                    var img = RenderQr(shownAddr, QR_TARGET_PX);
                     _qr.Source = img;
                     if (img != null)
                     {
@@ -540,6 +590,59 @@ namespace PCoinTray
                 }
                 _addrWarn.Text = s.AddressWarning ?? "";
                 _addrWarn.Visibility = string.IsNullOrEmpty(s.AddressWarning) ? Visibility.Collapsed : Visibility.Visible;
+
+                // Quantum-resistant status & migration action.
+                if (!s.NodeUp)
+                {
+                    _pqStatus.Text = "Waiting for the PCoin node to check quantum-resistant (PQ v2) status...";
+                    _pqStatus.Foreground = Muted;
+                    _migratePq.Content = "Move to Quantum-Resistant (pc1z)...";
+                    _migratePq.IsEnabled = false;
+                }
+                else if (!s.PqV2Active)
+                {
+                    string heightNote = s.PqV2ActivationHeight > 0
+                        ? " Activates at block " + s.PqV2ActivationHeight.ToString("N0", CultureInfo.InvariantCulture) + "."
+                        : "";
+                    _pqStatus.Text = s.HasPqDescriptors
+                        ? "Wallet ready for upgrade (pre-activation). Quantum-resistant (pc1z) keys are installed from your recovery phrase." +
+                          heightNote + " Receiving stays on pc1q until PQ v2 activates on the network."
+                        : "Pre-activation. Quantum-resistant (pc1z) addresses are not active on the network yet." +
+                          heightNote + " Receiving stays on pc1q until activation.";
+                    _pqStatus.Foreground = s.HasPqDescriptors ? Good : Muted;
+                    _migratePq.Content = "Move to Quantum-Resistant (pc1z)...";
+                    _migratePq.IsEnabled = false;
+                }
+                else if (!s.HasPqDescriptors)
+                {
+                    _pqStatus.Text = "PQ v2 is active on the network. Click below to enable quantum-resistant (pc1z) keys from your recovery phrase and move your coins.";
+                    _pqStatus.Foreground = Warn;
+                    _migratePq.Content = "Enable & Move to Quantum-Resistant (pc1z)...";
+                    _migratePq.IsEnabled = true;
+                }
+                else if (s.LegacyBalanceSat > 0)
+                {
+                    _pqStatus.Text = "PQ v2 is active. " + WalletUi.Coins(s.LegacyBalanceSat) +
+                                     " on legacy (pc1q) addresses can be moved to quantum-resistant (pc1z) protection.";
+                    _pqStatus.Foreground = Warn;
+                    _migratePq.Content = "Move to Quantum-Resistant (pc1z)...";
+                    _migratePq.IsEnabled = true;
+                }
+                else if (s.PqBalanceSat > 0)
+                {
+                    _pqStatus.Text = "PQ v2 is active. All confirmed spendable coins (" + WalletUi.Coins(s.PqBalanceSat) +
+                                     ") are protected on quantum-resistant (pc1z) addresses.";
+                    _pqStatus.Foreground = Good;
+                    _migratePq.Content = "Move to Quantum-Resistant (pc1z)...";
+                    _migratePq.IsEnabled = true;
+                }
+                else
+                {
+                    _pqStatus.Text = "PQ v2 is active. New receives use your quantum-resistant (pc1z) address.";
+                    _pqStatus.Foreground = Good;
+                    _migratePq.Content = "Move to Quantum-Resistant (pc1z)...";
+                    _migratePq.IsEnabled = true;
+                }
             }
 
             _send.IsEnabled = s.HasWallet && s.NodeUp;

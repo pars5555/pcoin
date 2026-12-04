@@ -34,6 +34,7 @@ namespace PCoinTray
         public string Fingerprint = "";      // master key fingerprint, hex
         public string Wallet = "";           // node wallet the descriptors went into
         public string Address0 = "";         // m/84'/coin'/0'/0/0, the mining payout
+        public string PqAddress0 = "";       // m/860'/coin'/0'/0/0 + m/861'/coin'/0'/0'/0', PQ v2 receive 0
         public long BirthTime;               // unix seconds; restore rescans from here
         public long BirthHeight;             // reserved for when the chain gets long
         public string Created = "";
@@ -50,6 +51,8 @@ namespace PCoinTray
             sb.Append("fingerprint=").Append(Fingerprint).Append('\n');
             sb.Append("wallet=").Append(Wallet).Append('\n');
             sb.Append("address0=").Append(Address0).Append('\n');
+            if (!string.IsNullOrEmpty(PqAddress0))
+                sb.Append("pqaddress0=").Append(PqAddress0).Append('\n');
             sb.Append("birthtime=").Append(BirthTime.ToString(CultureInfo.InvariantCulture)).Append('\n');
             sb.Append("birthheight=").Append(BirthHeight.ToString(CultureInfo.InvariantCulture)).Append('\n');
             sb.Append("created=").Append(Created).Append('\n');
@@ -76,6 +79,7 @@ namespace PCoinTray
                     case "fingerprint": r.Fingerprint = v; break;
                     case "wallet": r.Wallet = v; break;
                     case "address0": r.Address0 = v; break;
+                    case "pqaddress0": r.PqAddress0 = v; break;
                     case "birthtime": long.TryParse(v, out r.BirthTime); break;
                     case "birthheight": long.TryParse(v, out r.BirthHeight); break;
                     case "created": r.Created = v; break;
