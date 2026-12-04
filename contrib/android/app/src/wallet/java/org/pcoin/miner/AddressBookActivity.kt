@@ -468,6 +468,8 @@ class AddressBookActivity : AppCompatActivity() {
         address.isEmpty() -> getString(R.string.book_err_address)
         address.any { it.isWhitespace() } -> getString(R.string.book_err_address_spaces)
         address.length < AddressBook.LOOKS_LIKE_ADDRESS -> getString(R.string.book_err_address_short)
+        AddressBook.looksLikeBech32(address) && !AddressBook.isValidSegwitAddress(address) ->
+            getString(R.string.book_err_address_invalid)
         else -> null
     }
 

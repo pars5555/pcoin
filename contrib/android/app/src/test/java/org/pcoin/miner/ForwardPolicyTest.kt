@@ -597,17 +597,25 @@ class ForwardPolicyTest {
 
     @Test
     fun aFutureWitnessVersionIsRefusedBecauseNothingCanSpendIt() {
-        val facts = ForwardPolicy.AddressFacts(isValid = true, isWitness = true, witnessVersion = 2)
+        val facts = ForwardPolicy.AddressFacts(isValid = true, isWitness = true, witnessVersion = 3)
         assertEquals(
             ForwardPolicy.AddressVerdict.UNSPENDABLE_WITNESS,
             ForwardPolicy.checkAddress(destination, facts, null),
         )
-        // v1 (taproot) is spendable on PCoin from height 1 and is allowed.
+        // v1 (taproot) and v2 (SegWit v2 PQ, pc1z...) are spendable formats and allowed.
         assertEquals(
             ForwardPolicy.AddressVerdict.OK,
             ForwardPolicy.checkAddress(
                 destination,
                 ForwardPolicy.AddressFacts(isValid = true, isWitness = true, witnessVersion = 1),
+                null,
+            ),
+        )
+        assertEquals(
+            ForwardPolicy.AddressVerdict.OK,
+            ForwardPolicy.checkAddress(
+                "pc1zlrl4kr3u8mnvzg3c9zc9lwgmhtrx9hrwlh6d43re45p94encejks6eh4w9",
+                ForwardPolicy.AddressFacts(isValid = true, isWitness = true, witnessVersion = 2),
                 null,
             ),
         )

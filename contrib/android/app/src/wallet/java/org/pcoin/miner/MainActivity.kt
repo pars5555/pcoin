@@ -16,8 +16,21 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import org.json.JSONArray
+import org.pcoin.miner.wallet.Bech32
+import org.pcoin.miner.wallet.DescriptorInstaller
+import org.pcoin.miner.wallet.PcoinDerivation
+import org.pcoin.miner.wallet.Redact
+import org.pcoin.miner.wallet.SeedGate
+import org.pcoin.miner.wallet.SeedStore
+import org.pcoin.miner.wallet.SlhDsa
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 /**
  * The PCoin Wallet home screen.
@@ -48,6 +61,8 @@ import kotlin.math.roundToInt
 class MainActivity : AppCompatActivity() {
 
     private lateinit var prefs: Prefs
+    private lateinit var seedStore: SeedStore
+    private lateinit var gate: SeedGate
     private val ui = Handler(Looper.getMainLooper())
 
     private lateinit var nodeDot: View
@@ -62,16 +77,35 @@ class MainActivity : AppCompatActivity() {
     private lateinit var addressesButton: Button
     private lateinit var backupTitle: TextView
     private lateinit var backupBody: TextView
+    private lateinit var receiveModeRow: LinearLayout
+    private lateinit var receiveModePq: Button
+    private lateinit var receiveModeClassic: Button
     private lateinit var receiveQr: QrView
     private lateinit var receiveAddress: TextView
     private lateinit var copyButton: Button
     private lateinit var shareButton: Button
+    private lateinit var pqCard: LinearLayout
+    private lateinit var pqTitle: TextView
+    private lateinit var pqBody: TextView
+    private lateinit var pqStatus: TextView
+    private lateinit var pqActionButton: Button
     private lateinit var backupCard: LinearLayout
     private lateinit var backupButton: Button
     private lateinit var warnBanner: LinearLayout
     private lateinit var warnBannerText: TextView
     private lateinit var settingsBadge: View
     private lateinit var chainLine: TextView
+
+    /** Post-quantum (SegWit v2) node and wallet state; fails closed pre-activation. */
+    private var pqV2Active = false
+    private var pqV2Installed = false
+    private var pqAddress: String? = null
+    private var hasClassicConfirmedFunds = false
+    /** Used only when [pqV2Active] and [pqAddress] != null; pre-activation always shows pc1q. */
+    private var receivePqSelected = true
+    private var pqBusy = false
+    private var pqProbedWhileCaughtUp = false
+    private val pqProbeRunning = AtomicBoolean(false)
 
     /** When a balance was last actually READ, not when the screen last drew. */
     private var lastGoodReadAtMs = 0L
@@ -114,6 +148,10 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_wallet)
         padForSystemBars()
 
+        seedStore = SeedStore(this)
+        gate = SeedGate(this)
+        pqAddress = prefs.pqAddress
+
         nodeDot = findViewById(R.id.node_dot)
         nodeStatus = findViewById(R.id.node_status)
         appVersion = findViewById(R.id.app_version)
@@ -124,9 +162,17 @@ class MainActivity : AppCompatActivity() {
         sendButton = findViewById(R.id.send_button)
         historyButton = findViewById(R.id.history_button)
         addressesButton = findViewById(R.id.addresses_button)
+        receiveModeRow = findViewById(R.id.receive_mode_row)
+        receiveModePq = findViewById(R.id.receive_mode_pq)
+        receiveModeClassic = findViewById(R.id.receive_mode_classic)
         receiveAddress = findViewById(R.id.receive_address)
         copyButton = findViewById(R.id.copy_button)
         shareButton = findViewById(R.id.share_button)
+        pqCard = findViewById(R.id.pq_card)
+        pqTitle = findViewById(R.id.pq_title)
+        pqBody = findViewById(R.id.pq_body)
+        pqStatus = findViewById(R.id.pq_status)
+        pqActionButton = findViewById(R.id.pq_action_button)
         backupCard = findViewById(R.id.backup_card)
         backupButton = findViewById(R.id.backup_button)
         warnBanner = findViewById(R.id.warn_banner)
@@ -147,10 +193,16 @@ class MainActivity : AppCompatActivity() {
             R.string.wallet_version, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE,
         )
 
-        refreshButton.setOnClickListener { onRefresh() }
+        refreshButton.setOnClickListener {
+            onRefresh()
+            refreshPqState()
+        }
         sendButton.setOnClickListener { startActivity(Intent(this, SendActivity::class.java)) }
         historyButton.setOnClickListener { startActivity(Intent(this, HistoryActivity::class.java)) }
         addressesButton.setOnClickListener { startActivity(AddressBookActivity.intent(this)) }
+        receiveModePq.setOnClickListener { selectReceiveMode(pq = true) }
+        receiveModeClassic.setOnClickListener { selectReceiveMode(pq = false) }
+        pqActionButton.setOnClickListener { onPqAction() }
         copyButton.setOnClickListener { copyAddress() }
         shareButton.setOnClickListener { shareAddress() }
         backupButton.setOnClickListener { startActivity(Intent(this, BackupActivity::class.java)) }
@@ -165,20 +217,34 @@ class MainActivity : AppCompatActivity() {
         MinerService.prepare(this)
     }
 
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (gate.onActivityResult(requestCode, resultCode)) return
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+    }
+
     override fun onResume() {
         super.onResume()
         // Cheap and idempotent -- the service no-ops if its control thread is
         // already running. Covers the case where Android killed the service
         // while the screen was in the background.
         MinerService.prepare(this)
+        pqAddress = prefs.pqAddress
         renderAddress()
+        renderPqCard()
         renderWarnBanner()
+        refreshPqState()
         ui.post(tick)
     }
 
     override fun onPause() {
         super.onPause()
         ui.removeCallbacks(tick)
+    }
+
+    override fun onDestroy() {
+        gate.cancel()
+        super.onDestroy()
     }
 
     // ------------------------------------------------------------------ refresh
@@ -304,8 +370,13 @@ class MainActivity : AppCompatActivity() {
         // overwrote that message in the same synchronous render() pass and the
         // failure was visible for zero frames.
         if (!refreshing && !showingFailure) balanceCheckedAt.text = checkedAtText(now, caughtUp)
+        if (caughtUp && !pqProbedWhileCaughtUp) {
+            pqProbedWhileCaughtUp = true
+            refreshPqState()
+        }
         renderNote(s, caughtUp)
         renderNode(s)
+        renderPqCard()
         renderBackupCard()
     }
 
@@ -403,17 +474,366 @@ class MainActivity : AppCompatActivity() {
             else getString(R.string.wallet_chain_line_unknown)
     }
 
+    /**
+     * The address currently displayed for receiving.
+     *
+     * Pre-activation (`!pqV2Active`): ALWAYS returns the classic `pc1q…`
+     * payout address. Once `pqv2` is active on-chain AND `pqv2` descriptors are
+     * installed, supports receiving on `pc1z…` (default) or toggling back to
+     * `pc1q…`.
+     */
+    private fun displayedReceiveAddress(): String? {
+        val pq = pqAddress
+        return if (pqV2Active && pqV2Installed && pq != null && receivePqSelected) pq
+        else prefs.payoutAddress
+    }
+
+    private fun selectReceiveMode(pq: Boolean) {
+        receivePqSelected = pq
+        renderAddress()
+    }
+
     private fun renderAddress() {
-        val addr = prefs.payoutAddress
+        val showPqToggle = pqV2Active && pqV2Installed && pqAddress != null
+        receiveModeRow.visibility = if (showPqToggle) View.VISIBLE else View.GONE
+        if (showPqToggle) {
+            markReceiveModeButton(receiveModePq, receivePqSelected)
+            markReceiveModeButton(receiveModeClassic, !receivePqSelected)
+        }
+        val addr = displayedReceiveAddress()
         receiveAddress.text = addr ?: getString(R.string.wallet_address_unknown)
         copyButton.isEnabled = addr != null
         shareButton.isEnabled = addr != null
-        // The bare address, not a pcoin: URI. Nothing in this ecosystem parses
-        // BIP21 yet, and a scanner that hands a wallet "pcoin:pc1q..." it does
-        // not understand is worse than one that hands it an address every
-        // wallet accepts. The address text stays on screen underneath either
-        // way -- the QR is a convenience, never the only copy.
+        // The bare address, not a pcoin: URI. The address text stays on screen
+        // underneath either way -- the QR is a convenience, never the only copy.
         receiveQr.setContent(addr)
+    }
+
+    private fun markReceiveModeButton(button: Button, selected: Boolean) {
+        button.isEnabled = !selected
+        button.setBackgroundResource(if (selected) R.drawable.btn_primary else R.drawable.btn_ghost)
+        button.setTextColor(getColor(if (selected) R.color.on_brand else R.color.brand))
+    }
+
+    // --------------------------------------------------- post-quantum (pc1z)
+
+    /**
+     * Queries the local node off the main thread for SegWit v2 PQ activation,
+     * whether this wallet already has `pqv2(...)` descriptors, and whether any
+     * confirmed classic (`pc1q…`) coins are eligible to migrate.
+     *
+     * Fails closed (`pqV2Active = false`) on any error so pre-activation and
+     * older nodes remain completely unaffected.
+     */
+    private fun refreshPqState() {
+        if (!pqProbeRunning.compareAndSet(false, true)) return
+        val wallet = prefs.payoutWallet
+        val cachedPq = prefs.pqAddress
+        thread(name = "pcoin-pq-probe", isDaemon = true) {
+            var active = false
+            var installed = false
+            var resolvedPq = cachedPq
+            var classicFunds = false
+            try {
+                val rpc = RpcClient(NativeBinaries.dataDir(this))
+                active = rpc.isPqV2Active()
+                if (active) {
+                    val installer = DescriptorInstaller(rpc)
+                    installed = installer.hasPqV2Descriptors(wallet)
+                    if (installed) {
+                        if (resolvedPq.isNullOrBlank()) {
+                            resolvedPq = findOrCreatePqAddress(rpc, wallet)
+                            if (!resolvedPq.isNullOrBlank()) {
+                                prefs.pqAddress = resolvedPq
+                            }
+                        }
+                        classicFunds = hasConfirmedNonPqFunds(rpc, wallet)
+                    }
+                }
+            } catch (_: Throwable) {
+                active = false
+            } finally {
+                pqProbeRunning.set(false)
+            }
+            ui.post {
+                if (isFinishing || isDestroyed) return@post
+                pqV2Active = active
+                pqV2Installed = installed
+                if (!resolvedPq.isNullOrBlank()) pqAddress = resolvedPq
+                hasClassicConfirmedFunds = classicFunds
+                renderAddress()
+                renderPqCard()
+            }
+        }
+    }
+
+    private fun findOrCreatePqAddress(rpc: RpcClient, wallet: String): String? {
+        try {
+            val byLabel = rpc.call(
+                "getaddressesbylabel",
+                JSONArray().put(""),
+                wallet = wallet,
+                readTimeoutMs = 15_000,
+            ) as? org.json.JSONObject
+            val keys = byLabel?.keys()
+            if (keys != null) {
+                while (keys.hasNext()) {
+                    val candidate = keys.next()
+                    if (Bech32.isPqV2Address(candidate)) return candidate
+                }
+            }
+        } catch (_: IOException) {
+            // Label "" may not exist yet; fall through to getnewaddress.
+        }
+        return try {
+            val fresh = rpc.call(
+                "getnewaddress",
+                JSONArray().put("").put("pqv2"),
+                wallet = wallet,
+                readTimeoutMs = 15_000,
+            ) as? String
+            fresh?.trim()?.takeIf { Bech32.isPqV2Address(it) }
+        } catch (_: IOException) {
+            null
+        }
+    }
+
+    private fun hasConfirmedNonPqFunds(rpc: RpcClient, wallet: String): Boolean = try {
+        val list = rpc.call(
+            "listunspent",
+            JSONArray().put(1).put(9_999_999),
+            wallet = wallet,
+            readTimeoutMs = 15_000,
+        ) as? JSONArray
+        var nonPqSat = 0L
+        if (list != null) {
+            for (i in 0 until list.length()) {
+                val u = list.optJSONObject(i) ?: continue
+                if (!u.optBoolean("spendable", false) || !u.optBoolean("safe", false)) continue
+                val addr = u.optString("address")
+                if (Bech32.isPqV2Address(addr)) continue
+                val pcn = u.optDouble("amount", 0.0)
+                if (!pcn.isNaN() && pcn > 0.0) {
+                    nonPqSat += (pcn * Amounts.SATS_PER_COIN).roundToLong()
+                }
+            }
+        }
+        nonPqSat > SlhDsa.DUST_SAT
+    } catch (_: IOException) {
+        false
+    }
+
+    private fun renderPqCard() {
+        if (!pqV2Active) {
+            pqCard.visibility = View.GONE
+            return
+        }
+        when {
+            !pqV2Installed && seedStore.exists() -> {
+                pqCard.visibility = View.VISIBLE
+                pqTitle.setText(R.string.wallet_pq_upgrade_title)
+                pqBody.setText(R.string.wallet_pq_upgrade_body)
+                pqActionButton.setText(R.string.wallet_pq_upgrade_action)
+                pqActionButton.isEnabled = !pqBusy
+            }
+            pqV2Installed && hasClassicConfirmedFunds && MinerState.snapshot.balanceIsTrustworthy -> {
+                pqCard.visibility = View.VISIBLE
+                pqTitle.setText(R.string.wallet_pq_migrate_title)
+                pqBody.setText(R.string.wallet_pq_migrate_body)
+                pqActionButton.setText(R.string.wallet_pq_migrate_action)
+                pqActionButton.isEnabled = !pqBusy
+            }
+            pqBusy -> {
+                pqCard.visibility = View.VISIBLE
+                pqActionButton.isEnabled = false
+            }
+            else -> {
+                pqCard.visibility = View.GONE
+            }
+        }
+    }
+
+    private fun onPqAction() {
+        if (pqBusy || !pqV2Active) return
+        if (!pqV2Installed) {
+            startPqUpgrade()
+        } else if (hasClassicConfirmedFunds) {
+            AlertDialog.Builder(this)
+                .setTitle(R.string.wallet_pq_migrate_confirm_title)
+                .setMessage(R.string.wallet_pq_migrate_confirm_body)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.wallet_pq_migrate_confirm_ok) { _, _ ->
+                    authorizeAndMigrateToPqV2()
+                }
+                .show()
+        }
+    }
+
+    /**
+     * Unlocks the stored recovery phrase via [SeedGate] and installs `pqv2(...)`
+     * descriptors on the existing seeded wallet without touching `wpkh(...)`.
+     */
+    private fun startPqUpgrade() {
+        val meta = seedStore.meta()
+        if (meta == null) {
+            showPqStatus(getString(R.string.wallet_pq_failed, "recovery phrase unavailable"))
+            return
+        }
+        var pending: SeedStore.PendingRead? = null
+        gate.authorize(
+            title = getString(R.string.wallet_pq_gate_title),
+            subtitle = getString(R.string.wallet_pq_gate_subtitle),
+            gated = meta.deviceLockProtected,
+            prepare = {
+                val p = seedStore.beginRead()
+                pending = p
+                p.cipher
+            },
+            callback = object : SeedGate.Callback {
+                override fun onAuthenticated() {
+                    val p = pending
+                    if (p == null) {
+                        showPqStatus(getString(R.string.wallet_pq_failed, "no cipher"))
+                        return
+                    }
+                    val words = try {
+                        seedStore.finishRead(p)
+                    } catch (t: Throwable) {
+                        showPqStatus(getString(R.string.wallet_pq_failed, t.javaClass.simpleName))
+                        return
+                    }
+                    runPqUpgrade(words)
+                }
+
+                override fun onFailed(reason: String, cancelled: Boolean) {
+                    showPqStatus(
+                        if (cancelled) getString(R.string.wallet_pq_gate_cancelled)
+                        else getString(R.string.wallet_pq_failed, reason)
+                    )
+                }
+            },
+        )
+    }
+
+    private fun runPqUpgrade(words: CharArray) {
+        pqBusy = true
+        renderPqCard()
+        showPqStatus(getString(R.string.wallet_pq_upgrading))
+        val wallet = prefs.payoutWallet
+        thread(name = "pcoin-pq-upgrade", isDaemon = false) {
+            try {
+                val bip39 = WordList.load(this)
+                val keys = PcoinDerivation.accountKeys(bip39, words, PcoinDerivation.Network.MAINNET)
+                try {
+                    val rpc = RpcClient(NativeBinaries.dataDir(this))
+                    val installer = DescriptorInstaller(rpc)
+                    val res = installer.upgradeWalletToPqV2(
+                        keys = keys,
+                        walletName = wallet,
+                        onProgress = { phase ->
+                            ui.post { if (!isFinishing && !isDestroyed) showPqStatus(phase) }
+                        },
+                    )
+                    prefs.pqAddress = res.pqAddress
+                    ui.post {
+                        pqBusy = false
+                        if (isFinishing || isDestroyed) return@post
+                        pqV2Installed = true
+                        pqAddress = res.pqAddress
+                        receivePqSelected = true
+                        pqStatus.visibility = View.GONE
+                        Toast.makeText(this, R.string.wallet_pq_upgraded, Toast.LENGTH_LONG).show()
+                        renderAddress()
+                        renderPqCard()
+                        refreshPqState()
+                    }
+                } finally {
+                    keys.wipe()
+                }
+            } catch (t: Throwable) {
+                val safe = Redact.text(t)
+                ui.post {
+                    pqBusy = false
+                    if (isFinishing || isDestroyed) return@post
+                    showPqStatus(getString(R.string.wallet_pq_failed, safe.ifBlank { t.javaClass.simpleName }))
+                    renderPqCard()
+                }
+            } finally {
+                words.fill(' ')
+            }
+        }
+    }
+
+    private fun authorizeAndMigrateToPqV2() {
+        val lockAvailable = try {
+            SeedGate.deviceLockAvailable(this) && seedStore.exists()
+        } catch (e: SeedGate.LockCheckFailed) {
+            showPqStatus(getString(R.string.wallet_pq_failed, e.message ?: "lock check failed"))
+            return
+        }
+        if (!lockAvailable) {
+            runPqMigration()
+            return
+        }
+        gate.authorize(
+            title = getString(R.string.wallet_pq_gate_title),
+            subtitle = getString(R.string.wallet_pq_gate_subtitle),
+            gated = true,
+            prepare = { seedStore.beginRead().cipher },
+            callback = object : SeedGate.Callback {
+                override fun onAuthenticated() = runPqMigration()
+
+                override fun onFailed(reason: String, cancelled: Boolean) {
+                    showPqStatus(
+                        if (cancelled) getString(R.string.wallet_pq_gate_cancelled)
+                        else getString(R.string.wallet_pq_failed, reason)
+                    )
+                }
+            },
+        )
+    }
+
+    private fun runPqMigration() {
+        pqBusy = true
+        renderPqCard()
+        showPqStatus(getString(R.string.wallet_pq_migrating))
+        val wallet = prefs.payoutWallet
+        thread(name = "pcoin-pq-migrate", isDaemon = false) {
+            try {
+                val rpc = RpcClient(NativeBinaries.dataDir(this))
+                val res = DescriptorInstaller(rpc).migrateToPqV2(wallet)
+                prefs.pqAddress = res.destination
+                ui.post {
+                    pqBusy = false
+                    if (isFinishing || isDestroyed) return@post
+                    pqAddress = res.destination
+                    hasClassicConfirmedFunds = false
+                    pqStatus.visibility = View.GONE
+                    Toast.makeText(
+                        this,
+                        getString(R.string.wallet_pq_migrated, res.txid.take(12)),
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    renderAddress()
+                    renderPqCard()
+                    onRefresh()
+                    refreshPqState()
+                }
+            } catch (t: Throwable) {
+                val safe = Redact.text(t)
+                ui.post {
+                    pqBusy = false
+                    if (isFinishing || isDestroyed) return@post
+                    showPqStatus(getString(R.string.wallet_pq_failed, safe.ifBlank { t.javaClass.simpleName }))
+                    renderPqCard()
+                }
+            }
+        }
+    }
+
+    private fun showPqStatus(text: String) {
+        pqStatus.text = text
+        pqStatus.visibility = View.VISIBLE
     }
 
     /**
@@ -449,14 +869,14 @@ class MainActivity : AppCompatActivity() {
     // -------------------------------------------------------------------- share
 
     private fun copyAddress() {
-        val addr = prefs.payoutAddress ?: return
+        val addr = displayedReceiveAddress() ?: return
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("PCoin address", addr))
         Toast.makeText(this, R.string.wallet_copied, Toast.LENGTH_SHORT).show()
     }
 
     private fun shareAddress() {
-        val addr = prefs.payoutAddress ?: return
+        val addr = displayedReceiveAddress() ?: return
         startActivity(
             Intent.createChooser(
                 Intent(Intent.ACTION_SEND).apply {

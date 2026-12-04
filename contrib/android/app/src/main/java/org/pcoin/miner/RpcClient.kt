@@ -73,6 +73,23 @@ class RpcClient(private val dataDir: File, val port: Int = DEFAULT_RPC_PORT) {
     }
 
     /**
+     * True iff the node reports the SegWit v2 post-quantum soft fork
+     * (`getdeploymentinfo` -> `deployments.pqv2.active`) as active at the tip.
+     *
+     * Fails closed (`false`) on any RPC/IO error or older node that does not
+     * expose `deployments.pqv2`.
+     */
+    fun isPqV2Active(): Boolean = try {
+        val info = call("getdeploymentinfo", readTimeoutMs = DEFAULT_READ_TIMEOUT_MS) as? JSONObject
+        val pqv2 = info?.optJSONObject("deployments")?.optJSONObject("pqv2")
+        pqv2?.optBoolean("active", false) == true
+    } catch (e: IOException) {
+        false
+    } catch (e: Exception) {
+        false
+    }
+
+    /**
      * Single JSON-RPC call.
      *
      * @param wallet wallet name to scope the call to, or null for the node-level

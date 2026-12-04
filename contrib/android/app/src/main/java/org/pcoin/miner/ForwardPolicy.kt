@@ -101,6 +101,8 @@ data class DecodedTx(
     val txid: String,
     val inputs: List<Outpoint>,
     val outputs: List<DecodedOut>,
+    /** Virtual size in vbytes from `decoderawtransaction`, or 0 when unavailable. */
+    val vsize: Int = 0,
 )
 
 data class DecodedOut(
@@ -430,7 +432,12 @@ object ForwardPolicy {
         val outValue = decoded.outputs.sumOf { it.valueSat }
         val fee = inputValueSat - outValue
         if (fee <= 0) return "fee is not positive"
-        val ceiling = maxFeeSatFor(decoded.inputs.size, decoded.outputs.size, rateSatVb)
+        val modeled = maxFeeSatFor(decoded.inputs.size, decoded.outputs.size, rateSatVb)
+        val ceiling = if (decoded.vsize > 0) {
+            max(modeled, ceil(FEE_CEILING_HEADROOM * rateSatVb * decoded.vsize).toLong())
+        } else {
+            modeled
+        }
         if (fee > ceiling) return "fee $fee sat exceeds the $ceiling sat ceiling at $rateSatVb sat/vB"
         return null
     }
@@ -637,7 +644,12 @@ object ForwardPolicy {
         // as a balance check that can never fire. The real protections are the
         // ceiling below, which does bind, and testmempoolaccept.
         val fee = inValue - out.valueSat
-        val ceiling = maxFeeSat(planned.size)
+        val modeled = maxFeeSat(planned.size)
+        val ceiling = if (decoded.vsize > 0) {
+            max(modeled, ceil(FEE_CEILING_HEADROOM * FEE_RATE_SAT_VB * decoded.vsize).toLong())
+        } else {
+            modeled
+        }
         if (fee <= 0) return "e: fee is not positive"
         if (fee > ceiling) return "e: fee $fee sat exceeds the $ceiling sat ceiling"
         if (out.valueSat < MIN_SWEEP_SAT) return "f: output is below the minimum sweep"
@@ -687,7 +699,12 @@ object ForwardPolicy {
         }
         val inValue = planned.sumOf { it.amountSat }
         val fee = inValue - paid.valueSat - changeSat
-        val ceiling = maxFeeSat(planned.size)
+        val modeled = maxFeeSat(planned.size)
+        val ceiling = if (decoded.vsize > 0) {
+            max(modeled, ceil(FEE_CEILING_HEADROOM * FEE_RATE_SAT_VB * decoded.vsize).toLong())
+        } else {
+            modeled
+        }
         if (fee <= 0) return "e: fee is not positive"
         if (fee > ceiling) return "e: fee $fee sat exceeds the $ceiling sat ceiling"
         if (decoded.txid != expectedTxid) return "g: txid does not match the decoded transaction"
@@ -844,18 +861,28 @@ object ForwardPolicy {
 
     /**
      * Strips the things people actually paste: surrounding whitespace, and a
-     * `pcoin:` URI prefix with any query string a wallet appended to it. Then
-     * folds an all-uppercase bech32 address to lower case.
+     * `pcoin:` / `pcn:` URI prefix with any query string a wallet appended to
+     * it. Then folds an all-uppercase bech32/bech32m address to lower case.
      */
     fun normalizeAddress(raw: String): String {
         var s = raw.trim()
-        for (scheme in listOf("pcoin:", "PCOIN:")) {
-            if (s.startsWith(scheme)) s = s.substring(scheme.length)
+        for (scheme in listOf("pcoin:", "pcn:")) {
+            if (s.regionMatches(0, scheme, 0, scheme.length, ignoreCase = true)) {
+                s = s.substring(scheme.length)
+                break
+            }
         }
         s = s.substringBefore('?')
         s = s.trim()
         return if (isUppercaseBech32(s)) s.lowercase() else s
     }
+
+    /** Highest witness version PCoin nodes can spend: v0 (SegWit), v1 (Taproot), v2 (PQ v2). */
+    const val MAX_SPENDABLE_WITNESS_VERSION = 2
+
+    /** True when the address is non-witness or uses a spendable witness version (v0, v1, v2). */
+    fun isSpendableWitnessVersion(isWitness: Boolean, witnessVersion: Int): Boolean =
+        !isWitness || witnessVersion in 0..MAX_SPENDABLE_WITNESS_VERSION
 
     /** The bech32 data charset, which deliberately excludes b, i, o and 1. */
     private const val BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
@@ -863,13 +890,14 @@ object ForwardPolicy {
     /**
      * An address written entirely in capitals that is bech32, not base58.
      *
-     * BIP173 permits an all-uppercase bech32 string and this fork accepts one:
-     * bech32::Decode lower-cases the HRP (src/bech32.cpp) and CHARSET_REV maps
-     * upper and lower case to the same values, so `PC1Q...` passes
-     * validateaddress. But the node re-encodes every address it reports in
-     * lower case, so a stored uppercase destination would never compare equal
-     * to the address in the decoded transaction: assertion (b) would abort
-     * every build, forever, and forwarding would silently never work.
+     * BIP173/BIP350 permit an all-uppercase bech32/bech32m string and this fork
+     * accepts one: bech32::Decode lower-cases the HRP (src/bech32.cpp) and
+     * CHARSET_REV maps upper and lower case to the same values, so `PC1Q...`
+     * and `PC1Z...` pass validateaddress. But the node re-encodes every address
+     * it reports in lower case, so a stored uppercase destination would never
+     * compare equal to the address in the decoded transaction: assertion (b)
+     * would abort every build, forever, and forwarding would silently never
+     * work.
      *
      * Folding is restricted to strings that cannot be base58 -- base58 is
      * case-SENSITIVE, so lowercasing one would corrupt it. The data part of a
@@ -905,7 +933,9 @@ object ForwardPolicy {
         if (normalized.any { it.isWhitespace() }) return AddressVerdict.MALFORMED
         if (!facts.isValid) return AddressVerdict.MALFORMED
         // Valid to encode, unspendable by anyone: paying one is a silent burn.
-        if (facts.isWitness && facts.witnessVersion > 1) return AddressVerdict.UNSPENDABLE_WITNESS
+        if (!isSpendableWitnessVersion(facts.isWitness, facts.witnessVersion)) {
+            return AddressVerdict.UNSPENDABLE_WITNESS
+        }
         if (facts.isMine) return AddressVerdict.OWN_WALLET
         if (confirmTail != null && !confirmationMatches(normalized, confirmTail)) {
             return AddressVerdict.CONFIRMATION_MISMATCH

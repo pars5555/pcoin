@@ -80,6 +80,17 @@ class Prefs(context: Context) {
         }
 
     /**
+     * SegWit v2 post-quantum receive address (`pc1z…`), persisted once `pqv2`
+     * descriptors are installed and verified on the seeded wallet.
+     */
+    var pqAddress: String?
+        get() = sp.getString(KEY_PQ_ADDRESS, null)?.takeIf { it.isNotBlank() }
+        @Suppress("ApplySharedPref")
+        set(value) {
+            sp.edit().putString(KEY_PQ_ADDRESS, value).commit()
+        }
+
+    /**
      * WHICH wallet [payoutAddress] belongs to.
      *
      * This exists because getaddressinfo is wallet-scoped. With two wallets
@@ -481,6 +492,7 @@ class Prefs(context: Context) {
     companion object {
         private const val KEY_PERCENT = "performance_percent"
         private const val KEY_ADDRESS = "payout_address"
+        private const val KEY_PQ_ADDRESS = "pq_address"
         private const val KEY_ENABLED = "mining_enabled"
         private const val KEY_NODE_PID = "node_pid"
         private const val KEY_THERMAL = "thermal_limit"

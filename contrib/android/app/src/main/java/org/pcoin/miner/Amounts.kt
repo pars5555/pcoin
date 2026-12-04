@@ -1,5 +1,7 @@
 package org.pcoin.miner
 
+import org.pcoin.miner.wallet.Bech32
+import org.pcoin.miner.wallet.SlhDsa
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.util.Locale
@@ -28,6 +30,9 @@ object Amounts {
 
     /** The dust threshold for P2WPKH: an output below this is unspendable. */
     const val DUST_SAT = 294L
+
+    /** The dust threshold for SegWit v2 PQ (`pc1z…`): 6,252 sat at 3,000 sat/kvB. */
+    const val PQ_V2_DUST_SAT = SlhDsa.DUST_SAT
 
     sealed class Parsed {
         data class Ok(val sat: Long) : Parsed()
@@ -72,8 +77,26 @@ object Amounts {
         return Parsed.Ok(sat)
     }
 
-    /** Would this output be unspendable? Asked at send time, not at parse time. */
+    /** Would this output be unspendable (P2WPKH floor)? Asked at send time, not at parse time. */
     fun isDust(sat: Long): Boolean = sat < DUST_SAT
+
+    /** Dust threshold for [address]: 6,252 sat for SegWit v2 PQ (`pc1z…`), 294 sat otherwise. */
+    fun dustThresholdFor(address: String?): Long =
+        if (!address.isNullOrBlank() && Bech32.isPqV2Address(address.trim())) PQ_V2_DUST_SAT
+        else DUST_SAT
+
+    /** Would an output of [sat] to [address] be dust? */
+    fun isDust(sat: Long, address: String?): Boolean = sat < dustThresholdFor(address)
+
+    /** Dust check using the node's decoded witness version from `validateaddress`. */
+    fun isDustForWitnessVersion(sat: Long, isWitness: Boolean, witnessVersion: Int): Boolean {
+        val threshold = if (isWitness && witnessVersion == Bech32.WITNESS_VERSION_PQ_V2) {
+            PQ_V2_DUST_SAT
+        } else {
+            DUST_SAT
+        }
+        return sat < threshold
+    }
 
     /**
      * Satoshis to the exact fixed-point string the node must be handed.

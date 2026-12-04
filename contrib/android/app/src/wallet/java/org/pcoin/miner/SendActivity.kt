@@ -576,6 +576,9 @@ class SendActivity : AppCompatActivity() {
 
         val addr = addressField.text?.toString()?.trim().orEmpty()
         if (addr.isEmpty()) return composeFail(getString(R.string.send_err_no_address))
+        if (AddressBook.looksLikeBech32(addr) && !AddressBook.isValidSegwitAddress(addr)) {
+            return composeFail(getString(R.string.send_err_address_invalid))
+        }
 
         // Refuse to send while the chain is behind. A partly-synced node has an
         // incomplete view of which coins exist, so both the balance and the
@@ -601,7 +604,16 @@ class SendActivity : AppCompatActivity() {
                     }
                 )
             }
-            if (Amounts.isDust(amountSat)) return composeFail(getString(R.string.send_err_amount_dust))
+            if (Amounts.isDust(amountSat, addr)) {
+                val minSat = Amounts.dustThresholdFor(addr)
+                return composeFail(
+                    if (minSat > Amounts.DUST_SAT) {
+                        getString(R.string.send_err_amount_dust_pq, Amounts.toPlainString(minSat))
+                    } else {
+                        getString(R.string.send_err_amount_dust)
+                    }
+                )
+            }
         }
 
         busy = true

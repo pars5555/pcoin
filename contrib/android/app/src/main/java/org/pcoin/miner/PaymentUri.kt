@@ -1,5 +1,7 @@
 package org.pcoin.miner
 
+import org.pcoin.miner.wallet.Bech32
+
 /**
  * What a scanned QR code might contain, and what to do with it.
  *
@@ -7,27 +9,18 @@ package org.pcoin.miner
  * The camera and the decoder live in ScanActivity; this file decides what the
  * decoded TEXT means.
  *
- * WHAT THIS DOES NOT DO. It does not decide that an address is valid, spendable,
- * or on this chain. It cannot -- only the node can, and it still does, in
- * prepareSend, exactly as it does for a pasted address. A scan is a faster way
- * to fill a text field and nothing more: the review step still shows the
- * destination the node actually built. See [AddressBook] for the same rule
- * applied to saved names.
- *
  * FORMS ACCEPTED
- *   pc1q...                       a bare address, which is what this app's own
- *                                 Receive screen encodes
- *   pcoin:pc1q...                 a URI, which is what other wallets tend to
- *   pcoin:pc1q...?amount=1.5      with an amount, BIP21 style
- *   PC1Q...                       upper case, because QR encoders switch to
+ *   pc1q... / pc1z...             a bare SegWit v0 or PQ v2 address
+ *   tpc1z... / pcrt1z...          testnet/regtest PQ v2 addresses
+ *   pcoin:pc1z...                 a URI, which is what other wallets tend to
+ *   pcoin:pc1z...?amount=1.5      with an amount, BIP21 style
+ *   PC1Q... / PC1Z...             upper case, because QR encoders switch to
  *                                 alphanumeric mode for it -- see below
  *
  * UPPER CASE IS NOT A CURIOSITY, IT IS THE COMMON CASE. QR's alphanumeric mode
  * covers digits and CAPITALS only, and it is far denser than byte mode, so
- * encoders routinely upper-case a bech32 address to shrink the code. BIP173
- * allows exactly that. A reader that only accepts lower case would fail on a
- * large share of real-world codes, so anything bech32-shaped is folded down to
- * lower case here -- with the same Locale.ROOT reasoning as [AddressBook.key].
+ * encoders routinely upper-case a bech32/bech32m address to shrink the code.
+ * BIP173/BIP350 allow all-lower or all-upper and forbid mixed case.
  */
 object PaymentUri {
 
@@ -41,6 +34,12 @@ object PaymentUri {
 
     /** Schemes seen in the wild for this chain. Compared case-insensitively. */
     private val SCHEMES = listOf("pcoin:", "pcn:", "bitcoin:")
+
+    /** PCoin Bech32/Bech32m prefixes (HRP + separator). */
+    private val PCOIN_BECH32_PREFIXES = listOf("pc1", "tpc1", "pcrt1")
+
+    /** Foreign-chain Bech32/Bech32m prefixes explicitly rejected at URI parse time. */
+    private val FOREIGN_BECH32_PREFIXES = listOf("bc1", "tb1", "bcrt1")
 
     /** Below this, it is not an address, it is a stray string. */
     private const val MIN_ADDRESS = 20
@@ -61,41 +60,39 @@ object PaymentUri {
         while (s.startsWith("/")) s = s.substring(1)
 
         val query = s.substringAfter('?', "")
-        val address = normalise(s.substringBefore('?').trim())
-        if (address.length < MIN_ADDRESS) return null
+        val rawAddr = s.substringBefore('?').trim()
+        if (rawAddr.length < MIN_ADDRESS) return null
         // An address is letters and digits, nothing else. Both formats this
-        // chain uses are alphanumeric -- bech32 pc1... and base58 P... -- so
-        // anything else means the text was not just an address.
-        //
-        // This used to reject only WHITESPACE, and that was too narrow. A link
-        // ending "...nq4j\?amount=7.25" -- one stray escape -- parsed as an
-        // address with a trailing backslash, and the payment-request screen
-        // showed it as though it were real, all the way through to the send
-        // form. Measured on hardware 2026-09-10. Windows already refused the
-        // same input, so the two wallets disagreed about what an address is,
-        // which is the worst place for them to differ.
-        //
-        // Nothing could have been LOST -- a node rejects such an address -- but
-        // this screen exists so a person can read the true destination, and it
-        // must not display a doctored one as legitimate.
-        if (address.any { c -> c !in 'a'..'z' && c !in 'A'..'Z' && c !in '0'..'9' }) return null
+        // chain uses are alphanumeric -- bech32/bech32m pc1... and base58 P...
+        if (rawAddr.any { c -> c !in 'a'..'z' && c !in 'A'..'Z' && c !in '0'..'9' }) return null
 
+        val address = validateAndNormalise(rawAddr) ?: return null
         return Target(address, amountFrom(query))
     }
 
     /**
-     * Fold a bech32 address to lower case; leave anything else exactly as it is.
-     *
-     * Base58 IS case-sensitive, so folding it would corrupt a legitimate
-     * address into a different one. Mixed case is left alone because it cannot
-     * be valid bech32 anyway, and the node will say so.
+     * Validate and normalise a Bech32/Bech32m SegWit address (accepting PCoin
+     * v0 `pc1q…`/`tpc1q…`/`pcrt1q…` and PQ v2 `pc1z…`/`tpc1z…`/`pcrt1z…`,
+     * rejecting bad checksums, mixed case, wrong HRP, Taproot `pc1p…`, and
+     * future witness versions). Legacy Base58 addresses are left case-intact
+     * for node-side validation.
      */
-    private fun normalise(a: String): String {
-        if (!a.regionMatches(0, "pc1", 0, 3, ignoreCase = true)) return a
-        val hasUpper = a.any { it in 'A'..'Z' }
-        val hasLower = a.any { it in 'a'..'z' }
-        return if (hasUpper && hasLower) a else a.lowercase()
+    private fun validateAndNormalise(a: String): String? {
+        if (startsWithAnyPrefix(a, PCOIN_BECH32_PREFIXES)) {
+            if (!Bech32.isPcoinSegwitAddress(a, Bech32.PCOIN_HRPS, allowTaproot = false)) {
+                return null
+            }
+            return a.lowercase()
+        }
+        if (startsWithAnyPrefix(a, FOREIGN_BECH32_PREFIXES)) return null
+        // Catch any other valid SegWit address carrying a non-PCoin HRP.
+        val otherSegwit = Bech32.decodeSegwit(a)
+        if (otherSegwit != null && otherSegwit.hrp !in Bech32.PCOIN_HRPS) return null
+        return a
     }
+
+    private fun startsWithAnyPrefix(s: String, prefixes: List<String>): Boolean =
+        prefixes.any { p -> s.regionMatches(0, p, 0, p.length, ignoreCase = true) }
 
     /**
      * The amount, if the code states one readably.

@@ -464,7 +464,7 @@ class ForwardEngine(context: Context, private val node: NodeController) {
         // destination. Failure parks forwarding; it never rewrites the address.
         val facts = if (walletLoaded) addressFacts(destination, wallet) else null
         val destinationValid = facts != null && facts.isValid &&
-            !(facts.isWitness && facts.witnessVersion > 1)
+            ForwardPolicy.isSpendableWitnessVersion(facts.isWitness, facts.witnessVersion)
 
         val candidates = if (walletLoaded && destinationValid) vettedCandidates(wallet) else emptyList()
         val probeInputs = ForwardPolicy.selectProbeInputs(candidates)
@@ -1312,8 +1312,15 @@ class ForwardEngine(context: Context, private val node: NodeController) {
         wallet: String,
         tier: ForwardPolicy.FeeTier,
     ): Prepared {
-        if (!sendMax && Amounts.isDust(amountSat)) {
-            throw SendRefused("That amount is too small to send.")
+        if (!sendMax && Amounts.isDust(amountSat, destination)) {
+            val minSat = Amounts.dustThresholdFor(destination)
+            throw SendRefused(
+                if (minSat > Amounts.DUST_SAT) {
+                    "That amount is below the quantum-safe minimum (${Amounts.toPlainString(minSat)} PCN)."
+                } else {
+                    "That amount is too small to send."
+                }
+            )
         }
 
         // The node is the authority on whether this is a PCoin address at all,
@@ -1327,8 +1334,15 @@ class ForwardEngine(context: Context, private val node: NodeController) {
             throw SendRefused("The node did not describe that address; refusing to build blind.")
         }
         // A witness version this network cannot spend is a silent burn.
-        if (v.optBoolean("iswitness", false) && v.optInt("witness_version", 0) > 1) {
+        val isWitness = v.optBoolean("iswitness", false)
+        val witnessVersion = v.optInt("witness_version", 0)
+        if (!ForwardPolicy.isSpendableWitnessVersion(isWitness, witnessVersion)) {
             throw SendRefused("That address uses a format nothing on this network can spend yet.")
+        }
+        if (!sendMax && Amounts.isDustForWitnessVersion(amountSat, isWitness, witnessVersion)) {
+            throw SendRefused(
+                "That amount is below the quantum-safe minimum (${Amounts.toPlainString(Amounts.PQ_V2_DUST_SAT)} PCN)."
+            )
         }
 
         // Core reports "you cannot afford this" as an RPC ERROR, not as a
@@ -1763,7 +1777,7 @@ class ForwardEngine(context: Context, private val node: NodeController) {
                 valueSat = toSat(o.optDouble("value", 0.0)),
             )
         }
-        return DecodedTx(r.optString("txid"), inputs, outputs)
+        return DecodedTx(r.optString("txid"), inputs, outputs, vsize = r.optInt("vsize", 0))
     }
 
     /**

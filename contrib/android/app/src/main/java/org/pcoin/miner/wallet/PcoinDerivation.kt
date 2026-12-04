@@ -38,6 +38,14 @@ object PcoinDerivation {
             genesisTime = 1785600628L,
         ),
 
+        /** Testnet shares SLIP-44 coin type 1 and tprv version bytes with HRP `tpc`. */
+        TESTNET(
+            coinType = 1,
+            extSecretKeyVersion = byteArrayOf(0x04, 0x35, 0x83.toByte(), 0x94.toByte()),
+            bech32Hrp = Bech32.HRP_TESTNET,
+            genesisTime = 1785600628L,
+        ),
+
         /**
          * Regtest/testnet share "coin type 1" and the tprv version bytes.
          * Present so the derivation is testable end-to-end against a regtest
@@ -52,6 +60,12 @@ object PcoinDerivation {
     }
 
     const val PURPOSE = 84
+
+    /** SegWit v2 post-quantum ECDSA secp256k1 branch: `m/860'/<coin>'/0'/<change>/<index>`. */
+    const val PURPOSE_PQ_ECDSA = 860
+
+    /** SegWit v2 post-quantum SLH-DSA seed branch: `m/861'/<coin>'/0'/<change>'/<index>'`. */
+    const val PURPOSE_PQ_SEED = 861
 
     /** Fixed at 0 for v1. Not exposed in the UI; 1', 2', ... are reserved. */
     const val ACCOUNT = 0
@@ -68,6 +82,15 @@ object PcoinDerivation {
      */
     const val IMPORT_RANGE_END = 999
 
+    /**
+     * Initial pre-derivation range per chain for `pqv2(...)` descriptors (`[0, 15]`).
+     *
+     * SLH-DSA-SHA2-128s keygen is much heavier than secp256k1 (~1.5 s for 16
+     * keys per chain on mobile), and `pcoind` automatically tops up the keypool
+     * on demand as addresses are consumed or discovered during rescan.
+     */
+    const val PQ_IMPORT_RANGE_END = 15
+
     /** The mining payout address: index 0, generated once, reused forever. */
     val PAYOUT_PATH_SUFFIX = intArrayOf(CHAIN_EXTERNAL, 0)
 
@@ -77,59 +100,152 @@ object PcoinDerivation {
         Bip32.hardened(account),
     )
 
+    fun pqEcdsaAccountPath(network: Network, account: Int = ACCOUNT): IntArray = intArrayOf(
+        Bip32.hardened(PURPOSE_PQ_ECDSA),
+        Bip32.hardened(network.coinType),
+        Bip32.hardened(account),
+    )
+
+    fun pqSeedAccountPath(network: Network, account: Int = ACCOUNT): IntArray = intArrayOf(
+        Bip32.hardened(PURPOSE_PQ_SEED),
+        Bip32.hardened(network.coinType),
+        Bip32.hardened(account),
+    )
+
     /** "m/84h/9444h/0h" — written with h, which is identical to ' but safe in JSON and shells. */
     fun accountPathString(network: Network, account: Int = ACCOUNT): String =
         "m/${PURPOSE}h/${network.coinType}h/${account}h"
 
-    /** The origin field of a descriptor: "[<fingerprint>/84h/9444h/0h]". */
+    /** "m/860h/9444h/0h" — PQ v2 ECDSA account path. */
+    fun pqEcdsaAccountPathString(network: Network, account: Int = ACCOUNT): String =
+        "m/${PURPOSE_PQ_ECDSA}h/${network.coinType}h/${account}h"
+
+    /** "m/861h/9444h/0h" — PQ v2 SLH-DSA seed account path. */
+    fun pqSeedAccountPathString(network: Network, account: Int = ACCOUNT): String =
+        "m/${PURPOSE_PQ_SEED}h/${network.coinType}h/${account}h"
+
+    /** The origin field of a BIP-84 descriptor: "[<fingerprint>/84h/9444h/0h]". */
     fun originString(masterFingerprintHex: String, network: Network, account: Int = ACCOUNT): String =
         "[$masterFingerprintHex/${PURPOSE}h/${network.coinType}h/${account}h]"
+
+    /** The ECDSA origin field of a PQ v2 descriptor: "[<fingerprint>/860h/9444h/0h]". */
+    fun pqEcdsaOriginString(masterFingerprintHex: String, network: Network, account: Int = ACCOUNT): String =
+        "[$masterFingerprintHex/${PURPOSE_PQ_ECDSA}h/${network.coinType}h/${account}h]"
+
+    /** The SLH-DSA seed origin field of a PQ v2 descriptor: "[<fingerprint>/861h/9444h/0h]". */
+    fun pqSeedOriginString(masterFingerprintHex: String, network: Network, account: Int = ACCOUNT): String =
+        "[$masterFingerprintHex/${PURPOSE_PQ_SEED}h/${network.coinType}h/${account}h]"
 
     /**
      * Everything the node and the UI need, derived once from a mnemonic.
      *
-     * Holds an account-level xprv, deliberately not the root. The node is given
-     * a key that can spend account 0 and nothing else: a stolen wallet.dat
-     * exposes neither the seed nor any future account, and cannot be reversed
-     * into the twelve words. The root private key never leaves this process.
+     * Holds account-level xprvs (`84'`, `860'`, `861'`), deliberately not the
+     * root. The node is given keys that can spend account 0 and nothing else: a
+     * stolen wallet.dat exposes neither the seed nor any future account, and
+     * cannot be reversed into the twelve words. The root private key never
+     * leaves this process.
      */
     class AccountKeys(
         val network: Network,
         val masterFingerprintHex: String,
         private val accountKey: Bip32.ExtendedKey,
+        private val pqEcdsaAccountKey: Bip32.ExtendedKey,
+        private val pqSeedAccountKey: Bip32.ExtendedKey,
+        val account: Int = ACCOUNT,
     ) {
         /** Secret. Never log this, never put it in a notification. */
         fun accountXprv(): String = accountKey.serialize(network.extSecretKeyVersion)
 
+        /** Secret (`m/860'/<coin>'/0'`). Never log this. */
+        fun pqEcdsaAccountXprv(): String = pqEcdsaAccountKey.serialize(network.extSecretKeyVersion)
+
+        /** Secret (`m/861'/<coin>'/0'`). Never log this. */
+        fun pqSeedAccountXprv(): String = pqSeedAccountKey.serialize(network.extSecretKeyVersion)
+
         /**
-         * The ranged descriptor for one chain, e.g.
+         * The ranged BIP-84 descriptor for one chain, e.g.
          * `wpkh([fp/84h/9444h/0h]xprv.../0/<star>)` with `<star>` the literal
          * wildcard. No checksum yet; importdescriptors requires one and
          * DescriptorInstaller obtains it from the node.
          */
         fun descriptor(chain: Int): String =
-            "wpkh(${originString(masterFingerprintHex, network)}${accountXprv()}/$chain/*)"
+            "wpkh(${originString(masterFingerprintHex, network, account)}${accountXprv()}/$chain/*)"
+
+        /**
+         * The ranged SegWit v2 PQ descriptor for one chain, e.g.
+         * `pqv2([fp/860h/9444h/0h]xprv_860/0/<star>,[fp/861h/9444h/0h]xprv_861/0h/<star>h)`.
+         * No checksum yet; DescriptorInstaller obtains it from the node.
+         */
+        fun pqDescriptor(chain: Int): String =
+            "pqv2(" +
+                "${pqEcdsaOriginString(masterFingerprintHex, network, account)}${pqEcdsaAccountXprv()}/$chain/*," +
+                "${pqSeedOriginString(masterFingerprintHex, network, account)}${pqSeedAccountXprv()}/${chain}h/*h)"
 
         /** The address at m/84'/coin'/0'/change/index, computed locally. */
         fun address(chain: Int, index: Int): String {
-            val leaf = Bip32.derivePath(accountKey, intArrayOf(chain, index))
-            val addr = Bech32.encodeP2wpkh(network.bech32Hrp, Hashes.hash160(leaf.publicKey))
-            leaf.wipe()
-            return addr
+            val chainNode = Bip32.derivePath(accountKey, intArrayOf(chain))
+            val leaf = try {
+                Bip32.derivePath(chainNode, intArrayOf(index))
+            } finally {
+                chainNode.wipe()
+            }
+            return try {
+                Bech32.encodeP2wpkh(network.bech32Hrp, Hashes.hash160(leaf.publicKey))
+            } finally {
+                leaf.wipe()
+            }
+        }
+
+        /**
+         * The SegWit v2 post-quantum address (`pc1z…` / `tpc1z…` / `pcrt1z…`)
+         * at `m/860'/coin'/0'/chain/index` + `m/861'/coin'/0'/chain'/index'`,
+         * computed locally via [SlhDsa] with all leaf secrets wiped before return.
+         */
+        fun pqAddress(chain: Int, index: Int): String {
+            val ecdsaChain = Bip32.derivePath(pqEcdsaAccountKey, intArrayOf(chain))
+            val ecdsaLeaf = try {
+                Bip32.derivePath(ecdsaChain, intArrayOf(index))
+            } finally {
+                ecdsaChain.wipe()
+            }
+            val pqChain = Bip32.derivePath(pqSeedAccountKey, intArrayOf(Bip32.hardened(chain)))
+            val pqSeedLeaf = try {
+                Bip32.derivePath(pqChain, intArrayOf(Bip32.hardened(index)))
+            } finally {
+                pqChain.wipe()
+            }
+            var pqSeed48: ByteArray? = null
+            var pqKeyPair: SlhDsa.KeyPair? = null
+            return try {
+                pqSeed48 = SlhDsa.deriveSeedFromKey(pqSeedLeaf.key)
+                pqKeyPair = SlhDsa.keygenFromSeed(pqSeed48)
+                val program = SlhDsa.computePqV2Program(ecdsaLeaf.publicKey, pqKeyPair.publicKey)
+                Bech32.encodePqV2(network.bech32Hrp, program)
+            } finally {
+                ecdsaLeaf.wipe()
+                pqSeedLeaf.wipe()
+                pqSeed48?.fill(0)
+                pqKeyPair?.wipe()
+            }
         }
 
         /** m/84'/coin'/0'/0/0 — the mining payout address. */
         fun payoutAddress(): String = address(CHAIN_EXTERNAL, 0)
 
-        fun wipe() = accountKey.wipe()
+        fun wipe() {
+            accountKey.wipe()
+            pqEcdsaAccountKey.wipe()
+            pqSeedAccountKey.wipe()
+        }
     }
 
     /**
-     * mnemonic -> seed -> master -> account key.
+     * mnemonic -> seed -> master -> account keys (`84'`, `860'`, `861'`).
      *
-     * The seed and the master key are wiped before returning: the only secret
-     * that survives this call is the account key, and the only secret that ever
-     * crosses the RPC boundary is its xprv, once, at wallet creation.
+     * The seed and the master key are wiped before returning: the only secrets
+     * that survive this call are the account keys, and the only secrets that
+     * ever cross the RPC boundary are their xprvs, once, at wallet creation or
+     * PQ upgrade.
      */
     fun accountKeys(
         bip39: Bip39,
@@ -144,9 +260,25 @@ object PcoinDerivation {
         } finally {
             seed.fill(0)
         }
-        val fingerprint = master.fingerprint.toHex()
-        val acct = Bip32.derivePath(master, accountPath(network, account))
-        master.wipe()
-        return AccountKeys(network, fingerprint, acct)
+        return try {
+            val fingerprint = master.fingerprint.toHex()
+            val acct = deriveAccountKey(master, accountPath(network, account))
+            val pqEcdsaAcct = deriveAccountKey(master, pqEcdsaAccountPath(network, account))
+            val pqSeedAcct = deriveAccountKey(master, pqSeedAccountPath(network, account))
+            AccountKeys(network, fingerprint, acct, pqEcdsaAcct, pqSeedAcct, account)
+        } finally {
+            master.wipe()
+        }
+    }
+
+    /** Derives a path from [master], wiping every intermediate node along the way. */
+    private fun deriveAccountKey(master: Bip32.ExtendedKey, path: IntArray): Bip32.ExtendedKey {
+        var current = master
+        for (i in path.indices) {
+            val next = Bip32.derivePath(current, intArrayOf(path[i]))
+            if (current !== master) current.wipe()
+            current = next
+        }
+        return current
     }
 }

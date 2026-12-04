@@ -1,5 +1,7 @@
 package org.pcoin.miner
 
+import org.pcoin.miner.wallet.Bech32
+
 /**
  * The address book: names this phone has given to addresses it pays.
  *
@@ -84,8 +86,27 @@ object AddressBook {
      */
     const val LOOKS_LIKE_ADDRESS = 20
 
-    /** The bech32 human-readable part, plus its separator. `PCOIN.md` §1. */
-    private const val BECH32_PREFIX = "pc1"
+    /** PCoin Bech32/Bech32m human-readable parts plus separator (`pc1`, `tpc1`, `pcrt1`). */
+    private val BECH32_PREFIXES = listOf("pc1", "tpc1", "pcrt1")
+
+    /** Foreign-chain Bech32/Bech32m prefixes rejected by [isValidSegwitAddress]. */
+    private val ALL_BECH32_PREFIXES = listOf("pc1", "tpc1", "pcrt1", "bc1", "tb1", "bcrt1")
+
+    /** True when [address] starts with a known Bech32/Bech32m prefix (case-insensitive). */
+    fun looksLikeBech32(address: String): Boolean {
+        val a = address.trim()
+        return ALL_BECH32_PREFIXES.any { p -> a.regionMatches(0, p, 0, p.length, ignoreCase = true) }
+    }
+
+    /**
+     * Validates a Bech32/Bech32m PCoin SegWit address: accepts valid v0 (`pc1q…`)
+     * and PQ v2 (`pc1z…` / `tpc1z…` / `pcrt1z…`), rejecting bad checksums, mixed
+     * case, wrong HRP, Taproot (`pc1p…`), and future witness versions (v3..v16).
+     */
+    fun isValidSegwitAddress(
+        address: String,
+        allowedHrps: Set<String> = Bech32.PCOIN_HRPS,
+    ): Boolean = PoolAddress.isValidPayoutAddress(address, allowedHrps)
 
     data class Entry(
         /**
@@ -126,7 +147,9 @@ object AddressBook {
      */
     fun key(address: String): String {
         val a = address.trim()
-        if (!a.regionMatches(0, BECH32_PREFIX, 0, BECH32_PREFIX.length, ignoreCase = true)) return a
+        if (BECH32_PREFIXES.none { p -> a.regionMatches(0, p, 0, p.length, ignoreCase = true) }) {
+            return a
+        }
         val hasUpper = a.any { it in 'A'..'Z' }
         val hasLower = a.any { it in 'a'..'z' }
         return if (hasUpper && hasLower) a else a.lowercase()

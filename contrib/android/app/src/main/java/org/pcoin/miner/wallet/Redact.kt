@@ -16,7 +16,7 @@ package org.pcoin.miner.wallet
 object Redact {
 
     private val EXT_KEY = Regex("\\b[xt](?:prv|pub)[1-9A-HJ-NP-Za-km-z]{20,}")
-    private val DESCRIPTOR = Regex("(wpkh|pkh|sh|wsh|tr|combo|multi|addr|raw)\\([^)]*\\)")
+    private val DESCRIPTOR = Regex("(wpkh|pqv2|pkh|sh|wsh|tr|combo|multi|addr|raw)\\([^)]*\\)")
 
     /** Safe to log. Keeps the shape of the message, loses the secrets. */
     fun text(message: String?): String {

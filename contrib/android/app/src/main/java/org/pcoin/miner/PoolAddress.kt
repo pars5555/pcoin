@@ -1,5 +1,7 @@
 package org.pcoin.miner
 
+import org.pcoin.miner.wallet.Bech32
+
 /**
  * Which pool the miner works for, and whether a typed-in pool is usable.
  *
@@ -156,4 +158,34 @@ object PoolAddress {
     private fun isAsciiDigit(c: Char): Boolean = c in '0'..'9'
 
     private fun isAsciiLetter(c: Char): Boolean = c in 'a'..'z' || c in 'A'..'Z'
+
+    // ------------------------------------------------------ payout addresses
+
+    /**
+     * Validates a PCoin SegWit payout address for pool / solo mining:
+     * accepts Bech32 v0 (`pc1q…` / `tpc1q…` / `pcrt1q…`) and Bech32m v2 PQ
+     * (`pc1z…` / `tpc1z…` / `pcrt1z…`), while rejecting bad checksums, mixed
+     * case, wrong HRP (e.g. `bc1…`), Taproot v1 (`pc1p…`), and future witness
+     * versions (v3..v16).
+     */
+    fun isValidPayoutAddress(
+        raw: String,
+        allowedHrps: Set<String> = Bech32.PCOIN_HRPS,
+    ): Boolean {
+        val s = raw.trim()
+        return Bech32.isPcoinSegwitAddress(s, allowedHrps, allowTaproot = false)
+    }
+
+    /**
+     * Returns the canonical lowercase PCoin SegWit payout address (`pc1q…` or
+     * `pc1z…`, plus testnet/regtest equivalents when permitted by [allowedHrps]),
+     * or `null` if invalid or disallowed.
+     */
+    fun normalizePayoutAddress(
+        raw: String,
+        allowedHrps: Set<String> = Bech32.PCOIN_HRPS,
+    ): String? {
+        val s = raw.trim()
+        return if (isValidPayoutAddress(s, allowedHrps)) s.lowercase() else null
+    }
 }

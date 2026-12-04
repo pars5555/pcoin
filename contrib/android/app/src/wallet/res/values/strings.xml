@@ -42,11 +42,31 @@
 
     <string name="wallet_receive_title">Receive</string>
     <string name="wallet_receive_hint">Share this address to be paid. It is yours and does not change.</string>
+    <string name="wallet_receive_pq">Quantum-safe (pc1z)</string>
+    <string name="wallet_receive_classic">Standard (pc1q)</string>
     <string name="wallet_address_unknown">No address yet. Finish setting up your wallet.</string>
     <string name="wallet_copy">Copy</string>
     <string name="wallet_share">Share</string>
     <string name="wallet_copied">Address copied</string>
     <string name="wallet_share_subject">My PCoin address</string>
+
+    <string name="wallet_pq_upgrade_title">Quantum-safe upgrade available</string>
+    <string name="wallet_pq_upgrade_body">Add post-quantum (pc1z) keys to this wallet using your existing recovery phrase. Your current pc1q address keeps working.</string>
+    <string name="wallet_pq_upgrade_action">Enable quantum-safe address</string>
+    <string name="wallet_pq_upgrading">Enabling quantum-safe keys&#8230;</string>
+    <string name="wallet_pq_upgraded">Quantum-safe (pc1z) address enabled.</string>
+    <string name="wallet_pq_migrate_title">Move coins to quantum-safe address</string>
+    <string name="wallet_pq_migrate_body">Move your confirmed balance from classic (pc1q) outputs into a fresh post-quantum (pc1z) address owned by this wallet.</string>
+    <string name="wallet_pq_migrate_action">Move coins to pc1z</string>
+    <string name="wallet_pq_migrating">Moving coins to quantum-safe address&#8230;</string>
+    <string name="wallet_pq_migrate_confirm_title">Move balance to pc1z?</string>
+    <string name="wallet_pq_migrate_confirm_body">This sweeps your confirmed spendable balance into a fresh quantum-safe (pc1z) address in this wallet. The network fee is deducted from the swept amount.</string>
+    <string name="wallet_pq_migrate_confirm_ok">Move now</string>
+    <string name="wallet_pq_migrated">Moved to quantum-safe address (tx %1$s).</string>
+    <string name="wallet_pq_gate_title">Confirm quantum-safe upgrade</string>
+    <string name="wallet_pq_gate_subtitle">Unlock to continue</string>
+    <string name="wallet_pq_gate_cancelled">Cancelled.</string>
+    <string name="wallet_pq_failed">Could not complete: %1$s</string>
 
     <string name="wallet_backup_title">Write down your recovery phrase</string>
     <string name="wallet_backup_body">Twelve words are the only way to get this wallet back if the phone is lost or the app is removed.</string>
@@ -153,6 +173,7 @@
     <string name="send_done">Done</string>
 
     <string name="send_err_no_address">Enter the address you want to pay.</string>
+    <string name="send_err_address_invalid">That is not a valid PCoin address.</string>
     <string name="send_err_amount_empty">Enter an amount, or tap MAX.</string>
     <string name="send_err_amount_bad">That is not an amount. Use digits and a dot, like 1.5</string>
     <string name="send_err_amount_decimals">PCoin has 8 decimal places. That is more.</string>
@@ -160,6 +181,7 @@
     <string name="send_err_amount_negative">Enter a positive amount.</string>
     <string name="send_err_amount_huge">That is more PCoin than will ever exist.</string>
     <string name="send_err_amount_dust">That amount is too small to send.</string>
+    <string name="send_err_amount_dust_pq">That amount is too small for a quantum-safe (pc1z) address (minimum %1$s PCN).</string>
     <string name="send_err_syncing">Wait until this phone has caught up before sending.</string>
     <string name="send_busy_back">Hold on &#8212; finishing this payment.</string>
     <string name="send_not_ready">Nothing was sent. Start this payment again.</string>
@@ -382,6 +404,7 @@
          final say at the moment of sending, where a bad address is refused
          before anything is signed. -->
     <string name="book_err_address_spaces">A PCoin address has no spaces in it.</string>
+    <string name="book_err_address_invalid">That is not a valid PCoin address.</string>
 
     <!-- Send screen. "Not in your address book" is shown as well as the
          positive match, because silence after pasting what you believed was a

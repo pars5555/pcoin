@@ -760,6 +760,9 @@ class SetupActivity : AppCompatActivity() {
                     prefs.seedWalletName = result.walletName
                     prefs.payoutWallet = result.walletName
                     prefs.payoutAddress = result.payoutAddress
+                    if (result.pqV2Installed && !result.pqAddress.isNullOrBlank()) {
+                        prefs.pqAddress = result.pqAddress
+                    }
 
                     ui.post { if (!isFinishing && !isDestroyed) setupSucceeded(result, storedWithDeviceLock) }
                 } finally {
@@ -967,9 +970,13 @@ class SetupActivity : AppCompatActivity() {
                     // same as not being able to ask.
                     reachable = false
                 } else if (v.optBoolean("isvalid", false)) {
-                    // The node re-encodes what it was given; store THAT. Case and
-                    // encoding differences are then impossible to carry forward.
-                    canonical = v.optString("address", typed).takeIf { it.isNotBlank() } ?: typed
+                    val isWitness = v.optBoolean("iswitness", false)
+                    val witnessVersion = v.optInt("witness_version", 0)
+                    if (ForwardPolicy.isSpendableWitnessVersion(isWitness, witnessVersion)) {
+                        // The node re-encodes what it was given; store THAT. Case and
+                        // encoding differences are then impossible to carry forward.
+                        canonical = v.optString("address", typed).takeIf { it.isNotBlank() } ?: typed
+                    }
                 }
             } catch (t: Throwable) {
                 // Could not ask. That resolves nothing either way.

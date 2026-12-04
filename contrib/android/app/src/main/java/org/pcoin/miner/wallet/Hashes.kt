@@ -31,6 +31,70 @@ object Hashes {
 
     fun doubleSha256(data: ByteArray): ByteArray = sha256(sha256(data))
 
+    fun hmacSha256(key: ByteArray, data: ByteArray): ByteArray {
+        val mac = Mac.getInstance("HmacSHA256")
+        // JCA SecretKeySpec rejects a zero-length key array; RFC 2104 pads
+        // keys shorter than the block size with zeros, so 32 zero bytes is
+        // mathematically identical to an empty key.
+        val keyBytes = if (key.isEmpty()) ByteArray(32) else key
+        mac.init(SecretKeySpec(keyBytes, "HmacSHA256"))
+        return mac.doFinal(data)
+    }
+
+    /**
+     * RFC 5869 HKDF-SHA256 (Extract-then-Expand).
+     *
+     * Used by PCoin SegWit v2 PQ key derivation to expand the 32-byte hardened
+     * BIP-32 leaf private key at m/861'/<coin>'/0'/<change>'/<index>' into the
+     * 48-byte SLH-DSA-SHA2-128s seed (SK.seed || SK.prf || PK.seed).
+     */
+    fun hkdfSha256(
+        ikm: ByteArray,
+        salt: ByteArray,
+        info: ByteArray,
+        outLen: Int,
+    ): ByteArray {
+        require(outLen in 1..(255 * 32)) { "HKDF-SHA256 outLen out of range: $outLen" }
+        val prk = hmacSha256(if (salt.isEmpty()) ByteArray(32) else salt, ikm)
+        val out = ByteArray(outLen)
+        var t = ByteArray(0)
+        try {
+            var offset = 0
+            var counter = 1
+            while (offset < outLen) {
+                val input = ByteArray(t.size + info.size + 1)
+                if (t.isNotEmpty()) System.arraycopy(t, 0, input, 0, t.size)
+                if (info.isNotEmpty()) System.arraycopy(info, 0, input, t.size, info.size)
+                input[t.size + info.size] = counter.toByte()
+                val nextT = hmacSha256(prk, input)
+                input.fill(0)
+                t.fill(0)
+                t = nextT
+                val take = minOf(t.size, outLen - offset)
+                System.arraycopy(t, 0, out, offset, take)
+                offset += take
+                counter++
+            }
+            return out
+        } finally {
+            prk.fill(0)
+            t.fill(0)
+        }
+    }
+
+    /**
+     * BIP-340 / PCoin domain-separated tagged hash:
+     *   SHA256(SHA256(tag) || SHA256(tag) || data).
+     */
+    fun taggedHash(tag: String, data: ByteArray): ByteArray {
+        val tagHash = sha256(tag.toByteArray(Charsets.UTF_8))
+        val md = MessageDigest.getInstance("SHA-256")
+        md.update(tagHash)
+        md.update(tagHash)
+        md.update(data)
+        return md.digest()
+    }
+
     fun hmacSha512(key: ByteArray, data: ByteArray): ByteArray {
         val mac = Mac.getInstance("HmacSHA512")
         mac.init(SecretKeySpec(key, "HmacSHA512"))

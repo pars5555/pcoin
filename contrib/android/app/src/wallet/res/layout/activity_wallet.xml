@@ -311,6 +311,41 @@
                 android:textColor="@color/ink_muted"
                 android:textSize="14sp" />
 
+            <!-- Shown only once pqv2 is active on the chain AND pqv2 descriptors are installed. -->
+            <LinearLayout
+                android:id="@+id/receive_mode_row"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:orientation="horizontal"
+                android:visibility="gone">
+
+                <Button
+                    android:id="@+id/receive_mode_pq"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:background="@drawable/btn_primary"
+                    android:minHeight="44dp"
+                    android:text="@string/wallet_receive_pq"
+                    android:textAllCaps="false"
+                    android:textColor="@color/on_brand"
+                    android:textSize="13sp" />
+
+                <Button
+                    android:id="@+id/receive_mode_classic"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/btn_ghost"
+                    android:minHeight="44dp"
+                    android:text="@string/wallet_receive_classic"
+                    android:textAllCaps="false"
+                    android:textColor="@color/brand"
+                    android:textSize="13sp" />
+            </LinearLayout>
+
             <!--
               Width-capped and centred rather than match_parent: a QR the full
               width of a modern phone is needlessly huge, and the view draws
@@ -368,6 +403,61 @@
                     android:textColor="@color/brand"
                     android:textSize="15sp" />
             </LinearLayout>
+        </LinearLayout>
+
+        <!-- =================== quantum-safe upgrade / migration ===================
+             Hidden pre-activation so the home screen stays unchanged until pqv2
+             activates on-chain. Once active, lets existing wallets enable pqv2
+             descriptors and sweep classic (pc1q) balances into pc1z. -->
+
+        <LinearLayout
+            android:id="@+id/pq_card"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="16dp"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/pq_title"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/wallet_pq_upgrade_title"
+                android:textColor="@color/ink"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/pq_body"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="@string/wallet_pq_upgrade_body"
+                android:textColor="@color/ink_muted"
+                android:textSize="14sp" />
+
+            <TextView
+                android:id="@+id/pq_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:textColor="@color/ink_muted"
+                android:textSize="13sp"
+                android:visibility="gone" />
+
+            <Button
+                android:id="@+id/pq_action_button"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:background="@drawable/btn_primary"
+                android:minHeight="48dp"
+                android:text="@string/wallet_pq_upgrade_action"
+                android:textAllCaps="false"
+                android:textColor="@color/on_brand"
+                android:textSize="15sp" />
         </LinearLayout>
 
         <!-- ======================= backup reminder ======================= -->
