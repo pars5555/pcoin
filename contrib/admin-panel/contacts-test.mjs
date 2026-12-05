@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   contactsFile, loadContacts, saveContacts, mergeContacts, applyContactAction, contactsPage,
+  countryName, flagHtml, renderOrigin,
 } from './contacts.mjs';
 
 const dir = mkdtempSync(join(tmpdir(), 'pcoin-contacts-test-'));
@@ -81,7 +82,7 @@ try {
     saveContacts(dir, m2.state);
   });
 
-  check('contactsPage escapes HTML, renders mailto, filters, searches, and shows spam log when toggled', () => {
+  check('contactsPage escapes HTML, renders mailto, country flags, filters, searches, and shows spam log when toggled', () => {
     const html = contactsPage(dir, '', { filter: 'all', q: '', showSpam: true });
     assert.ok(html.includes('C-20261121-80a52b'));
     assert.ok(html.includes('mailto:kurplooey@gmail.com'));
@@ -89,6 +90,19 @@ try {
     assert.ok(!html.includes('<script>alert(1)</script>'));
     assert.ok(html.includes('Blocked spam log'));
     assert.ok(html.includes('spam_phrase:seo'));
+    assert.ok(html.includes('<svg viewBox="0 0 21 14"'));
+    assert.ok(html.includes('United States'));
+    assert.ok(html.includes('Russia'));
+
+    // Search matches full country name too
+    const byCountry = contactsPage(dir, '', { filter: 'all', q: 'united states', showSpam: false });
+    assert.ok(byCountry.includes('C-20261121-80a52b'));
+
+    // Fallback emoji for non-SVG country codes
+    assert.ok(flagHtml('AM').includes('<svg'));
+    assert.equal(countryName('AM'), 'Armenia');
+    assert.ok(flagHtml('IS').includes('🇮🇸'));
+    assert.ok(renderOrigin('1.2.3.4', 'RU').includes('Russia'));
 
     const openOnly = contactsPage(dir, '', { filter: 'open', q: '', showSpam: false });
     assert.ok(!openOnly.includes('C-20261121-80a52b'));
