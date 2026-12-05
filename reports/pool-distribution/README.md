@@ -13,6 +13,7 @@ cannot tell you is in [`contrib/pool/POOL-DISTRIBUTION.md`](../../contrib/pool/P
 | [`2026-09_heights-6004-10298`](2026-09_heights-6004-10298) | 4,295 | 2026-09-01 00:02 – 2026-09-30 23:53 (calendar month September 2026) |
 | [`2026-10_heights-10299-14747`](2026-10_heights-10299-14747) | 4,449 | 2026-10-01 00:07 – 2026-10-31 23:57 (calendar month October 2026) |
 | [`2026-11-06_heights-11200-15501`](2026-11-06_heights-11200-15501) | 4,302 | 2026-10-07 06:45 – 2026-11-06 06:36 (the 30 days before 2026-11-06) |
+| [`2026-11_heights-14748-19059`](2026-11_heights-14748-19059) | 4,312 | 2026-11-01 00:23 – 2026-11-30 23:58 (calendar month November 2026) |
 
 August, September and October are consecutive and do not overlap; the 30-day window
 overlaps October (7–31 October is in both). Monthly reports are for finished calendar

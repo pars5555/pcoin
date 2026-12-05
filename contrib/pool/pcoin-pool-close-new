@@ -45,7 +45,7 @@ BECH32 = re.compile(r"^pc1[ac-hj-np-z02-9]{11,87}$")
 DEFAULT_MESSAGE = (
     "This pool is closed to NEW miners while the project's own pools hold too much of the "
     "network. Please mine solo (the installer default) or use an independent pool listed on "
-    "https://pc.am - why: https://github.com/pars5555/pcoin/blob/main/doc/DECENTRALIZATION.md")
+    "https://pc.am/mining/ - why: https://github.com/pars5555/pcoin/blob/main/doc/DECENTRALIZATION.md")
 
 
 def now_ms():
@@ -101,7 +101,17 @@ def install(src, dst):
     os.replace(tmp, dst)
 
 
-def healthy(cfg, service, since, expect):
+def log_file_for(service):
+    """If the systemd unit redirects StandardOutput=append:/path (or file:/path), return /path."""
+    out = subprocess.run(["systemctl", "cat", service], capture_output=True, text=True).stdout
+    m = re.search(r"^\s*StandardOutput=(?:append|file):(/\S+)", out, re.M)
+    if m:
+        return m.group(1)
+    fallback = "/var/log/%s.log" % service.removesuffix(".service")
+    return fallback if os.path.isfile(fallback) else None
+
+
+def healthy(cfg, service, since, expect, log_path=None, log_offset=0):
     """The unit is active, the stratum port listens, the API answers, and the pool's own
     startup line says the allowlist is what we wrote. Waits up to 60 s."""
     deadline = time.time() + 60
@@ -122,6 +132,14 @@ def healthy(cfg, service, since, expect):
             continue
         log = subprocess.run(["journalctl", "-u", service, "--since", since, "--no-pager", "-o", "cat"],
                              capture_output=True, text=True).stdout
+        if log_path and os.path.isfile(log_path):
+            try:
+                with open(log_path, "rb") as fh:
+                    size = os.fstat(fh.fileno()).st_size
+                    fh.seek(log_offset if size >= log_offset else 0)
+                    log += "\n" + fh.read().decode("utf-8", "replace")
+            except OSError:
+                pass
         if expect not in log:
             why = "the pool has not logged %r since the restart" % expect
             continue
@@ -131,8 +149,10 @@ def healthy(cfg, service, since, expect):
 
 def restart_and_check(cfg, service, expect):
     since = time.strftime("%Y-%m-%d %H:%M:%S")
+    log_path = log_file_for(service)
+    log_offset = os.path.getsize(log_path) if (log_path and os.path.isfile(log_path)) else 0
     subprocess.run(["systemctl", "restart", service], check=False)
-    return healthy(cfg, service, since, expect)
+    return healthy(cfg, service, since, expect, log_path=log_path, log_offset=log_offset)
 
 
 def main():
@@ -141,6 +161,7 @@ def main():
     ap.add_argument("--service", default="pcoin-pool")
     ap.add_argument("--days", type=int, default=30, help="list addresses that mined in this many days")
     ap.add_argument("--min-addresses", type=int, default=3)
+    ap.add_argument("--extra-allowlist", help="newline-separated file of extra valid addresses to merge (e.g. peer failover pool's active miners)")
     ap.add_argument("--message", default=DEFAULT_MESSAGE)
     ap.add_argument("--code-from", help="install pool.mjs and api.mjs from this directory in the same restart")
     ap.add_argument("--accept-old-message", action="store_true",
@@ -178,14 +199,20 @@ def main():
     t = now_ms()
     window = miners(cfg["db"], t - a.days * 86400 * 1000)
     day = miners(cfg["db"], t - 86400 * 1000)
-    good = sorted(m for m in window if BECH32.match(m))
+    extra = []
+    if a.extra_allowlist:
+        for line in open(a.extra_allowlist, encoding="utf-8"):
+            addr = line.strip()
+            if addr and BECH32.match(addr):
+                extra.append(addr)
+    good = sorted(set(m for m in window if BECH32.match(m)) | set(extra))
     bad = [m for m in window if not BECH32.match(m)]
     day_total = sum(day.values()) or 0
     covered = sum(w for m, w in day.items() if m in set(good))
     coverage = 100.0 * covered / day_total if day_total else 0.0
     supports = "closedMessage" in open(os.path.join(pool_dir, "pool.mjs"), encoding="utf-8").read()
-    print("window: addresses that mined in the last %d days: %d (%d not a valid address, left out)"
-          % (a.days, len(good), len(bad)))
+    print("window: addresses that mined in the last %d days: %d (%d not a valid address, left out; +%d merged from extra)"
+          % (a.days, len(good), len(bad), len(set(extra) - set(m for m in window if BECH32.match(m)))))
     print("cover:  they did %.2f%% of the last 24 hours' work (%d addresses active today)" % (coverage, len(day)))
     print("code:   running pool.mjs %s closedMessage" % ("supports" if supports else "PREDATES"))
     print("message a new miner would see:\n  %s" % a.message)

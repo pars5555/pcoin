@@ -472,6 +472,15 @@ def block(c):
             "POOL %s: %s miners connected, pool hashrate %s H/s, network %s H/s, "
             "so it is about %s of the network. Blocks found in total: %s."
             % (label, miners, n(ph), n(nh), share, p.get("totalBlocks")))
+        pcoin_meta = p.get("pcoin") or {}
+        if pcoin_meta.get("open") is False:
+            out.append(
+                "  %s ACCESS: CLOSED TO NEW MINERS (allowlist active; existing miners continue "
+                "mining and getting paid normally). New miners should mine solo (installer default) "
+                "or use an independent pool listed at https://pc.am/mining/."
+                % label)
+        elif pcoin_meta.get("open") is True:
+            out.append("  %s ACCESS: open to new miners." % label)
 
         # How long since this pool last found a block, and whether that is odd.
         # A pool with a small share of the network legitimately goes hours

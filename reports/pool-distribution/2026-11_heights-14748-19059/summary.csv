@@ -1,0 +1,9 @@
+party,kind,fee_address,blocks,share_percent,ci95_low_percent,ci95_high_percent,attribution
+pool.pc.am + pool2.pc.am,pool,pc1qlvw6kx8wkcz8f6p0d6kswv69fjt33ll079f64e,2120,49.17,47.67,50.66,the project's pools; the fee address is the public treasury in contrib/pool/pool.config.json
+Rabid Mining pool,pool,pc1q85lry2j8n5yphq44mk86vc6u3rwygwlnc5ryc7,1147,26.60,25.30,27.94,"address the project paid the independent-pool bounty to on 2026-09-30 (block 10241, tx 6cc641b2...); it turned from solo mining into a pool fee output on 2026-09-18, the day the pool opened, and matches the blocks listed on pool.rabidmining.com"
+ChatLab pool,pool,pc1qdjd0peg79ln37y67k0uz7nfvsypndzx5s26qqa,423,9.81,8.96,10.73,address posted by the operator in github.com/pars5555/pcoin/issues/6
+solo miners (31 distinct addresses),solo,,332,7.70,6.94,8.53,"coinbase pays 1-2 addresses, no fee output"
+"unlabelled pool, fee address pc1qrqzj8a...q0lkum",pool_unlabelled,pc1qrqzj8amev57ecsu7txcg69zthdwrhx45q0lkum,204,4.73,4.14,5.41,fee output = round percentage of the coinbase; nobody has published this address
+"project miners (solo, paid straight to the treasury address)",solo,,79,1.83,1.47,2.28,the coinbase pays only the treasury address: a project machine mining solo
+"unlabelled pool, fee address pc1qjkp9sk...zz9fpz",pool_unlabelled,pc1qjkp9sku3c896a54ftdpu6mlzqh3ddd7zzz9fpz,6,0.14,0.06,0.30,fee output = round percentage of the coinbase; nobody has published this address
+"unlabelled pool, fee address pc1q4v66ux...x7dz0e",pool_unlabelled,pc1q4v66uxa79zxz2pkkr3nj7yt9p8yaqm8px7dz0e,1,0.02,0.00,0.13,fee output = round percentage of the coinbase; nobody has published this address

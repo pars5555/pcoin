@@ -31,6 +31,8 @@ Share of blocks found by the project's own two pools (pool.pc.am and pool2.pc.am
 | September 2026 | 65.2% (63.8–66.7) | 4,295 |
 | October 2026 | 47.9% (46.5–49.4) | 4,449 |
 | 30 days to 2026-11-06 (one-off report) | 46.9% (45.4–48.4) | 4,302 |
+| November 2026 (`2026-11_heights-14748-19059`) | 49.2% (47.7–50.7) | 4,312 |
+| 30 days to 2026-12-05 (live window, heights 15,367–19,678) | 50.5% (49.0–52.0) | 4,312 |
 
 September is the high point: the project's pool was most of the network. Solo mining became
 the installer default on 10 September and independent pools appeared, and the share fell by
@@ -57,6 +59,14 @@ share matters even though the machines are not ours.
 - **2026-11-06** — the block report, its method and the live charts were published, and new
   miners were asked to **start solo**. This is a request, not a restriction: nobody is blocked
   from our pools and nothing changed for current miners.
+- **2026-12-05** — the rolling 30-day block share crossed 50% on 2026-12-03 and stood at
+  **50.46%** (2,176 of 4,312 blocks) on 2026-12-05. Per the commitment below, **both
+  `pool.pc.am` and `pool2.pc.am` were closed to new miners** using the pool allowlist (all 81
+  addresses active over the previous 30 days across both pools stay admitted on both servers so
+  existing miners and failover are uninterrupted), paired with a public request in `@PCoinPCN`
+  for the largest miners on our pools to spread part of their hashrate to solo mining or
+  independent pools. Both pools will reopen to new addresses (`pcoin-pool-close-new --reopen`)
+  once the 30-day block share drops back comfortably below **45%**.
 
 ## The line, and what happens at it
 
