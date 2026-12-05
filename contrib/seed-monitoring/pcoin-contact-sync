@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Sync pc.am/contact/ submissions + spam count from 35.239.156.16 to admin.pc.am.
+
+Reads the existing ingest URL & bearer token from /etc/pcoin/jobs-report.conf
+(replacing /ingest/jobs -> /ingest/contacts), so no new secret is needed and
+pcoin-contact.service stays completely isolated from admin credentials.
+"""
+import json
+import os
+import re
+import socket
+import sys
+import urllib.error
+import urllib.request
+
+CONF_PATH = os.environ.get("JOBS_REPORT_CONF", "/etc/pcoin/jobs-report.conf")
+DATA_DIR = os.environ.get("CONTACT_DATA_DIR", "/var/lib/pcoin-contact")
+SUBMISSIONS_FILE = os.path.join(DATA_DIR, "submissions.jsonl")
+SPAM_FILE = os.path.join(DATA_DIR, "spam.jsonl")
+MAX_SUBMISSIONS = 200
+MAX_SPAM_RECENT = 50
+
+
+def load_env(path):
+    out = {}
+    if not os.path.isfile(path):
+        return out
+    with open(path, encoding="utf-8") as fh:
+        for raw in fh:
+            line = raw.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            out[k.strip()] = v.strip().strip('"').strip("'")
+    return out
+
+
+def read_jsonl(path):
+    rows = []
+    if not os.path.isfile(path):
+        return rows
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            s = line.strip()
+            if not s:
+                continue
+            try:
+                obj = json.loads(s)
+                if isinstance(obj, dict):
+                    rows.append(obj)
+            except Exception:
+                pass
+    return rows
+
+
+def main():
+    cfg = load_env(CONF_PATH)
+    base_url = os.environ.get("CONTACT_SYNC_URL") or cfg.get("JOBS_REPORT_URL", "")
+    token = os.environ.get("CONTACT_SYNC_TOKEN") or cfg.get("JOBS_REPORT_TOKEN", "")
+    if not base_url or not token:
+        sys.exit("JOBS_REPORT_URL or JOBS_REPORT_TOKEN missing in %s" % CONF_PATH)
+
+    url = re.sub(r"/ingest/[^/]+$", "/ingest/contacts", base_url.rstrip("/"))
+    if not url.endswith("/ingest/contacts"):
+        url = base_url.rstrip("/") + "/ingest/contacts"
+
+    subs = read_jsonl(SUBMISSIONS_FILE)[-MAX_SUBMISSIONS:]
+    spam_rows = read_jsonl(SPAM_FILE)
+
+    payload = {
+        "host": os.environ.get("CONTACT_HOST") or "35.239.156.16",
+        "hostname": socket.gethostname(),
+        "spamCount": len(spam_rows),
+        "spamRecent": spam_rows[-MAX_SPAM_RECENT:],
+        "submissions": subs,
+    }
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=body,
+        method="POST",
+        headers={
+            "Content-Type": "application/json; charset=utf-8",
+            "Authorization": "Bearer " + token,
+            "User-Agent": "pcoin-contact-sync/1",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            reply = resp.read().decode("utf-8", "replace").strip()
+            print("synced %d submissions, %d spam -> HTTP %d (%s)" % (len(subs), len(spam_rows), resp.status, reply))
+            return 0
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", "replace").strip()[:200]
+        sys.exit("ingest HTTP %d: %s" % (e.code, detail))
+    except Exception as e:
+        sys.exit("ingest failed: %s" % e)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
