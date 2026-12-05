@@ -30,6 +30,7 @@
 #include <policy/fees.h>
 #include <policy/policy.h>
 #include <policy/settings.h>
+#include <pow.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <random.h>
@@ -2449,6 +2450,8 @@ void PeerManagerImpl::SendBlockTransactions(CNode& pfrom, Peer& peer, const CBlo
 
 bool PeerManagerImpl::CheckHeadersPoW(const std::vector<CBlockHeader>& headers, const Consensus::Params& consensusParams, Peer& peer)
 {
+    if (headers.empty()) return true;
+
     // Check continuity FIRST (pure SHA256d, ~microseconds): an attacker sending
     // 2,000 copies of one valid header in a single `headers` message fails here
     // at header #2 with zero RandomX hashes instead of stalling msghand for
@@ -2459,23 +2462,56 @@ bool PeerManagerImpl::CheckHeadersPoW(const std::vector<CBlockHeader>& headers, 
     }
 
     // PCoin: RandomX verification costs ~15-50 ms per header in light mode (vs a
-    // ~free SHA256d upstream), so skip any header already in our block index OR
-    // in our bounded verified-PoW cache (which stops replayed unconnecting
-    // headers from burning RandomX repeatedly).
+    // ~free SHA256d upstream), so skip:
+    //  1. Ancestor headers cryptographically chained (via SHA256d continuity
+    //     checked above) to a compiled-in checkpoint at its exact connected
+    //     height when -checkpoints is enabled. Every block's Merkle root,
+    //     transactions, and UTXOs are still fully verified locally, and this
+    //     requires zero central servers (pure P2P).
+    //  2. Any header already in our block index OR in our bounded verified-PoW
+    //     cache (which stops replayed unconnecting headers from burning RandomX
+    //     repeatedly).
     std::vector<CBlockHeader> unknown_headers;
     std::vector<uint256> unknown_hashes;
     unknown_headers.reserve(headers.size());
     unknown_hashes.reserve(headers.size());
+    size_t checkpoint_prefix_len{0};
     {
         LOCK(cs_main);
+        if (m_chainman.m_options.checkpoints_enabled) {
+            const auto& checkpoints{m_chainparams.Checkpoints().mapCheckpoints};
+            if (!checkpoints.empty()) {
+                const CBlockIndex* prev_index{m_chainman.m_blockman.LookupBlockIndex(headers[0].hashPrevBlock)};
+                if (prev_index != nullptr && !(prev_index->nStatus & BLOCK_FAILED_MASK)) {
+                    const int64_t start_height{int64_t{prev_index->nHeight} + 1};
+                    for (size_t idx{headers.size()}; idx-- > 0;) {
+                        const int64_t h{start_height + static_cast<int64_t>(idx)};
+                        if (h > std::numeric_limits<int>::max()) continue;
+                        const auto it{checkpoints.find(static_cast<int>(h))};
+                        if (it != checkpoints.end() && it->second == headers[idx].GetHash()) {
+                            checkpoint_prefix_len = idx + 1;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
         LOCK(m_verified_pow_mutex);
-        for (const CBlockHeader& header : headers) {
+        for (size_t i{checkpoint_prefix_len}; i < headers.size(); ++i) {
+            const CBlockHeader& header{headers[i]};
             const uint256 h{header.GetHash()};
             if (m_chainman.m_blockman.LookupBlockIndex(h) == nullptr &&
                 m_verified_pow_set.find(h) == m_verified_pow_set.end()) {
                 unknown_headers.push_back(header);
                 unknown_hashes.push_back(h);
             }
+        }
+    }
+
+    for (size_t i{0}; i < checkpoint_prefix_len; ++i) {
+        if (!DeriveTarget(headers[i].nBits, consensusParams.powLimit)) {
+            Misbehaving(peer, "header with invalid proof of work");
+            return false;
         }
     }
 
@@ -2948,9 +2984,12 @@ void PeerManagerImpl::ProcessHeadersMessage(CNode& pfrom, Peer& peer,
     // something new (if these headers are valid).
     bool received_new_header{last_received_header == nullptr};
 
-    // Now process all the headers.
+    // Now process all the headers. CheckHeadersPoW() above already verified
+    // RandomX PoW (or checkpoint-anchored lineage) for every header in this
+    // message, so skip re-hashing inside cs_main when not inside low-work
+    // headers presync.
     BlockValidationState state;
-    if (!m_chainman.ProcessNewBlockHeaders(headers, /*min_pow_checked=*/true, state, &pindexLast)) {
+    if (!m_chainman.ProcessNewBlockHeaders(headers, /*min_pow_checked=*/true, state, &pindexLast, /*pow_checked=*/!have_headers_sync)) {
         if (state.IsInvalid()) {
             MaybePunishNodeForBlock(pfrom.GetId(), state, via_compact_block, "invalid header received");
             return;

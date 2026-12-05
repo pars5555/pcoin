@@ -10,6 +10,7 @@
 #include <test/util/random.h>
 #include <test/util/setup_common.h>
 #include <util/chaintype.h>
+#include <validation.h>
 
 #include <boost/test/unit_test.hpp>
 
@@ -1304,6 +1305,61 @@ BOOST_AUTO_TEST_CASE(pcoin_randomx_fast_mode_matches_light)
     std::string after_reason;
     BOOST_CHECK(!RandomXFastModeStart(/*threads=*/1, after_reason));
     BOOST_CHECK(!after_reason.empty());
+}
+
+BOOST_AUTO_TEST_CASE(HasValidProofOfWork_parallel_and_checkpoints)
+{
+    const auto main_params = CreateChainParams(*m_node.args, ChainType::MAIN);
+    const auto& cps = main_params->Checkpoints().mapCheckpoints;
+    BOOST_CHECK_EQUAL(cps.size(), 54U);
+    BOOST_CHECK_EQUAL(main_params->Checkpoints().GetHeight(), 19500);
+    for (const auto& [height, hash] : cps) {
+        BOOST_CHECK_GT(height, 0);
+        BOOST_CHECK(!hash.IsNull());
+    }
+
+    const auto regtest_params = CreateChainParams(*m_node.args, ChainType::REGTEST);
+    BOOST_CHECK(regtest_params->Checkpoints().mapCheckpoints.empty());
+    const auto& consensus = regtest_params->GetConsensus();
+
+    // Mine 20 valid regtest headers so HasValidProofOfWork exercises the
+    // multi-threaded worker path (remaining >= 8).
+    std::vector<CBlockHeader> valid_headers;
+    valid_headers.reserve(20);
+    uint256 prev{consensus.hashGenesisBlock};
+    for (int i = 0; i < 20; ++i) {
+        CBlockHeader h;
+        h.nVersion = 1;
+        h.hashPrevBlock = prev;
+        h.hashMerkleRoot = uint256{static_cast<uint8_t>(i + 1)};
+        h.nTime = 1785600700 + i;
+        h.nBits = UintToArith256(consensus.powLimit).GetCompact();
+        h.nNonce = 0;
+        while (!CheckProofOfWorkRandomX(h, h.nBits, consensus)) {
+            ++h.nNonce;
+        }
+        prev = h.GetHash();
+        valid_headers.push_back(h);
+    }
+
+    BOOST_CHECK(HasValidProofOfWork({}, consensus));
+    BOOST_CHECK(HasValidProofOfWork({valid_headers[0]}, consensus));
+    BOOST_CHECK(HasValidProofOfWork(valid_headers, consensus));
+
+    // Construct a header guaranteed to fail PoW (impossible 1-bit target).
+    CBlockHeader bad = valid_headers[0];
+    bad.nBits = 0x1d00ffff;
+    while (CheckProofOfWorkRandomX(bad, bad.nBits, consensus)) {
+        ++bad.nNonce;
+    }
+
+    // Corrupt start, middle, and end of the parallel batch: every one must fail.
+    for (size_t pos : {size_t{0}, size_t{10}, size_t{19}}) {
+        auto mutated = valid_headers;
+        mutated[pos] = bad;
+        BOOST_CHECK_MESSAGE(!HasValidProofOfWork(mutated, consensus),
+                            "parallel HasValidProofOfWork missed bad header at index " << pos);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

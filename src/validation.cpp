@@ -65,6 +65,7 @@
 #include <validationinterface.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <chrono>
 #include <deque>
@@ -73,6 +74,7 @@
 #include <ranges>
 #include <span>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <utility>
 
@@ -2458,7 +2460,15 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
     // is enforced in ContextualCheckBlockHeader(); we wouldn't want to
     // re-enforce that rule here (at least until we make it impossible for
     // the clock to go backward).
-    if (!CheckBlock(block, state, params.GetConsensus(), !fJustCheck, !fJustCheck)) {
+    // PCoin: skip redundant RandomX PoW re-hashing when connecting a block
+    // whose exact 80-byte header is already validated in m_block_index (ReadBlock
+    // verified block.GetHash() == pindex->GetBlockHash() on disk read, and
+    // CheckMerkleRoot still checks all transactions when !fJustCheck).
+    const bool check_pow{!fJustCheck && !(pindex->phashBlock != nullptr &&
+                                          *pindex->phashBlock == block_hash &&
+                                          pindex->IsValid(BLOCK_VALID_TREE) &&
+                                          !(pindex->nStatus & BLOCK_FAILED_MASK))};
+    if (!CheckBlock(block, state, params.GetConsensus(), check_pow, !fJustCheck)) {
         if (state.GetResult() == BlockValidationResult::BLOCK_MUTATED) {
             // We don't write down blocks to disk if they may have been
             // corrupted, so this should be impossible unless we're having hardware
@@ -4166,8 +4176,50 @@ bool HasValidProofOfWork(const std::vector<CBlockHeader>& headers, const Consens
     // headers that are already in the block index before calling this (see
     // PeerManagerImpl::CheckHeadersPoW), so replaying known-valid headers
     // does not repeatedly burn RandomX time.
-    return std::all_of(headers.cbegin(), headers.cend(),
-            [&](const auto& header) { return CheckProofOfWorkRandomX(header, header.nBits, consensusParams);});
+    if (headers.empty()) return true;
+
+    // Validate headers[0] inline first: initializes the shared RandomX cache
+    // once before any threads launch and rejects bad batches immediately
+    // without spawning worker threads.
+    if (!CheckProofOfWorkRandomX(headers[0], headers[0].nBits, consensusParams)) {
+        return false;
+    }
+    const size_t remaining{headers.size() - 1};
+    if (remaining == 0) return true;
+
+    // Cap parallel verification at 4 threads (each extra thread allocates only
+    // a ~2 MiB light-mode VM sharing the single ~256 MiB cache, safe on 2 GB
+    // phones while cutting multi-block RandomX header sync time by ~3-4x).
+    const unsigned hw{std::max(1u, std::thread::hardware_concurrency())};
+    const size_t num_threads{remaining >= 8 ? std::min<size_t>({hw, 4, remaining / 2}) : 1};
+    if (num_threads <= 1) {
+        return std::all_of(headers.cbegin() + 1, headers.cend(),
+                [&](const auto& header) { return CheckProofOfWorkRandomX(header, header.nBits, consensusParams); });
+    }
+
+    std::atomic<size_t> next_idx{1};
+    std::atomic<bool> all_valid{true};
+    auto worker = [&]() {
+        while (all_valid.load(std::memory_order_relaxed)) {
+            const size_t i{next_idx.fetch_add(1, std::memory_order_relaxed)};
+            if (i >= headers.size()) break;
+            if (!CheckProofOfWorkRandomX(headers[i], headers[i].nBits, consensusParams)) {
+                all_valid.store(false, std::memory_order_relaxed);
+                break;
+            }
+        }
+    };
+
+    std::vector<std::thread> threads;
+    threads.reserve(num_threads - 1);
+    for (size_t t{1}; t < num_threads; ++t) {
+        threads.emplace_back(worker);
+    }
+    worker();
+    for (auto& th : threads) {
+        th.join();
+    }
+    return all_valid.load(std::memory_order_relaxed);
 }
 
 bool IsBlockMutated(const CBlock& block, bool check_witness_root)
@@ -4233,6 +4285,12 @@ static bool ContextualCheckBlockHeader(const CBlockHeader& block, BlockValidatio
 
     // Check against checkpoints
     if (chainman.m_options.checkpoints_enabled) {
+        const auto& checkpoints = chainman.GetParams().Checkpoints().mapCheckpoints;
+        if (const auto it{checkpoints.find(nHeight)}; it != checkpoints.end() && it->second != block.GetHash()) {
+            LogPrintf("ERROR: %s: block hash %s does not match checkpoint %s at height %d\n",
+                      __func__, block.GetHash().ToString(), it->second.ToString(), nHeight);
+            return state.Invalid(BlockValidationResult::BLOCK_CHECKPOINT, "bad-checkpoint");
+        }
         // Don't accept any forks from the main chain prior to last checkpoint.
         // GetLastCheckpoint finds the last checkpoint in MapCheckpoints that's in our
         // BlockIndex().
@@ -4349,7 +4407,7 @@ static bool ContextualCheckBlock(const CBlock& block, BlockValidationState& stat
     return true;
 }
 
-bool ChainstateManager::AcceptBlockHeader(const CBlockHeader& block, BlockValidationState& state, CBlockIndex** ppindex, bool min_pow_checked)
+bool ChainstateManager::AcceptBlockHeader(const CBlockHeader& block, BlockValidationState& state, CBlockIndex** ppindex, bool min_pow_checked, bool pow_checked)
 {
     AssertLockHeld(cs_main);
 
@@ -4369,7 +4427,7 @@ bool ChainstateManager::AcceptBlockHeader(const CBlockHeader& block, BlockValida
             return true;
         }
 
-        if (!CheckBlockHeader(block, state, GetConsensus())) {
+        if (!CheckBlockHeader(block, state, GetConsensus(), /*fCheckPOW=*/!pow_checked)) {
             LogDebug(BCLog::VALIDATION, "%s: Consensus::CheckBlockHeader: %s, %s\n", __func__, hash.ToString(), state.ToString());
             return false;
         }
@@ -4460,14 +4518,14 @@ bool ChainstateManager::AcceptBlockHeader(const CBlockHeader& block, BlockValida
 }
 
 // Exposed wrapper for AcceptBlockHeader
-bool ChainstateManager::ProcessNewBlockHeaders(std::span<const CBlockHeader> headers, bool min_pow_checked, BlockValidationState& state, const CBlockIndex** ppindex)
+bool ChainstateManager::ProcessNewBlockHeaders(std::span<const CBlockHeader> headers, bool min_pow_checked, BlockValidationState& state, const CBlockIndex** ppindex, bool pow_checked)
 {
     AssertLockNotHeld(cs_main);
     {
         LOCK(cs_main);
         for (const CBlockHeader& header : headers) {
             CBlockIndex *pindex = nullptr; // Use a temp pindex instead of ppindex to avoid a const_cast
-            bool accepted{AcceptBlockHeader(header, state, &pindex, min_pow_checked)};
+            bool accepted{AcceptBlockHeader(header, state, &pindex, min_pow_checked, pow_checked)};
             CheckBlockIndex();
 
             if (!accepted) {
@@ -4526,7 +4584,7 @@ bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock,
     CBlockIndex *pindexDummy = nullptr;
     CBlockIndex *&pindex = ppindex ? *ppindex : pindexDummy;
 
-    bool accepted_header{AcceptBlockHeader(block, state, &pindex, min_pow_checked)};
+    bool accepted_header{AcceptBlockHeader(block, state, &pindex, min_pow_checked, /*pow_checked=*/block.fChecked)};
     CheckBlockIndex();
 
     if (!accepted_header)
@@ -4568,7 +4626,9 @@ bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock,
 
     const CChainParams& params{GetParams()};
 
-    if (!CheckBlock(block, state, params.GetConsensus()) ||
+    // Header PoW was already verified by AcceptBlockHeader (or found already
+    // validated in m_block_index); still run Merkle root and tx checks here.
+    if (!CheckBlock(block, state, params.GetConsensus(), /*fCheckPOW=*/false) ||
         !ContextualCheckBlock(block, state, *this, pindex->pprev)) {
         if (state.IsInvalid() && state.GetResult() != BlockValidationResult::BLOCK_MUTATED) {
             pindex->nStatus |= BLOCK_FAILED_VALID;
@@ -4634,11 +4694,12 @@ bool ChainstateManager::ProcessNewBlock(const std::shared_ptr<const CBlock>& blo
         // CheckBlock() fails.  This is protective against consensus failure if there are any unknown forms of block
         // malleability that cause CheckBlock() to fail; see e.g. CVE-2012-2459 and
         // https://lists.linuxfoundation.org/pipermail/bitcoin-dev/2019-February/016697.html.
-        // PCoin: if this exact header is already in the block index with block data on disk (and not invalid),
-        // its RandomX PoW was already verified; skip re-running RandomX (~20-50 ms) on unsolicited block replays
-        // while still running Merkle-root and transaction checks to catch mutated blocks.
+        // PCoin: if this exact 80-byte header is already in the block index (and not invalid),
+        // its RandomX PoW was already verified (or cryptographically locked by a checkpoint);
+        // skip re-running RandomX (~20-50 ms) on block download/replay while still running
+        // Merkle-root and transaction checks to catch mutated blocks.
         const CBlockIndex* existing{m_blockman.LookupBlockIndex(block->GetHash())};
-        const bool check_pow{!(existing && (existing->nStatus & BLOCK_HAVE_DATA) && !(existing->nStatus & BLOCK_FAILED_MASK))};
+        const bool check_pow{!(existing && !(existing->nStatus & BLOCK_FAILED_MASK))};
         bool ret = CheckBlock(*block, state, GetConsensus(), /*fCheckPOW=*/check_pow);
         if (ret) {
             // Store to disk

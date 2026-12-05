@@ -293,8 +293,11 @@ android {
             // 0.3.0 (vc 25): SegWit v2 post-quantum (pc1z..., ECDSA + NIST FIPS 205
             // SLH-DSA-SHA2-128s), automatic block-24000 activation gate, 1-click
             // migration, and bundled block-24000 full node (libbitcoind.so, 16KB aligned).
-            versionCode = 25
-            versionName = "0.3.0"
+            // 0.3.1 (vc 26): Fast pure-P2P initial sync (deduped RandomX PoW checks,
+            // parallel header PoW verification, and buried mainnet checkpoints through
+            // block 19,500 -- zero central server dependency, full local tx/UTXO verification).
+            versionCode = 26
+            versionName = "0.3.1"
 
             buildConfigField("boolean", "MINING", "false")
             // The ONLY genuine collision between the two apps. bitcoind is

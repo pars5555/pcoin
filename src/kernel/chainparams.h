@@ -30,7 +30,7 @@ struct CCheckpointData {
     MapCheckpoints mapCheckpoints;
 
     int GetHeight() const {
-        if (mapCheckpoints.empty()) return 0; // PCoin ships no checkpoints yet
+        if (mapCheckpoints.empty()) return 0; // Return 0 when a chain ships no checkpoints
         const auto& final_checkpoint = mapCheckpoints.rbegin();
         return final_checkpoint->first /* height */;
     }

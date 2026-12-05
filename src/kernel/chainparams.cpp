@@ -226,7 +226,72 @@ public:
         fDefaultConsistencyChecks = false;
         m_is_mockable_chain = false;
 
-        checkpointData = {};
+        // Buried mainnet checkpoints at 500-block intervals plus the exact
+        // 1,999-header continuation boundaries (GetLocator(pindexLast->pprev))
+        // through 19,500. Cross-verified across independent mainnet nodes.
+        // Used to reject historical forks and to skip redundant RandomX PoW
+        // hashing on ancestor headers cryptographically chained to a checkpoint
+        // (every block's Merkle root, transactions, and UTXOs are still fully
+        // verified locally; pure P2P, zero central servers; disable with
+        // -checkpoints=0).
+        checkpointData = {
+            {
+                {  500, uint256{"27844214168b29c3579fec7c88b5e79993d916232dc558c574a4b89012780ebb"}},
+                { 1000, uint256{"abc84a583b8a8803938fedaab5140f9ddefdeae736c1fc9754d80c9dae438b95"}},
+                { 1500, uint256{"0456b7f849b6cf3cb0549f05af35d891c6494080fc0805d67b4fcc71cef64df4"}},
+                { 2000, uint256{"1aef8ed925edebf7784f3110cd832289628ed07f08079693a2485f73174a54fd"}},
+                { 2500, uint256{"565f1dad2b268659f91ccf6ba5716885a453b9610e95846e27a655a3e55f014e"}},
+                { 3000, uint256{"1859fc3e3505909f804a20a3e7c6becae4c06778d2ce43a2378ceb8d72570480"}},
+                { 3500, uint256{"e4282215bc3734eb756db445cc719f1ec2d0c9198b01a23c795a9f4f0cb070e0"}},
+                { 3999, uint256{"457471e622a1b5785e8a8da62d89c405d0d33d23ac0f4c4689abf9138748df7b"}},
+                { 4000, uint256{"e0b2dbf20763319b2f87f2a57d741ab121c6a3568c035e5637dd8456111a6db8"}},
+                { 4500, uint256{"2802fa28f0ebeae4066c56660f774096c0ef23547a29624d61ca808429b5627a"}},
+                { 5000, uint256{"3858a043e8909ecc6aa5423ea90db3ae3227383d690441854843a67a897dcd87"}},
+                { 5500, uint256{"5d23b877d0bc30c44f5b216e931d33adc5ce0ba17c4cbaae19c2833e9d3ce631"}},
+                { 5998, uint256{"6dd708195951873e6bf52fa618918631d804c06351a34d1ed67ef92c195d1005"}},
+                { 5999, uint256{"4b209983968c5d64c5b04f045f6f8ed2ef6a42df3afa2f1dc9e325f41d1a1077"}},
+                { 6000, uint256{"7f7d2544b691c572b24f1016fcc015e3a23a8ba6576c210c5837dca9187644c1"}},
+                { 6500, uint256{"268330e60b217536cfdc3d757502a3c153d55cfe4f308b8b44c15f28f7b7f241"}},
+                { 7000, uint256{"06fb5abd62a4bf4934a818611fd30dcf53ac54a590b49a43f295415cca09f394"}},
+                { 7500, uint256{"46bd489b8b3f9eca80d7fb62b7046a2ce7828195b1513e4eb5c0840b9e4226ee"}},
+                { 7997, uint256{"7b0ca7044f339639cf9d34122b3d6f0e9cdbd1756a7b28237c6200ca27444608"}},
+                { 7998, uint256{"2ed7a5f8b5d02ef9b58e277c356c3fe33ecb2a09b9882108f347a0e0142d4c52"}},
+                { 8000, uint256{"994086a55bd9ea0bb19388a4a6674a84b9eb1f25bbe0a45e9761951c1013a547"}},
+                { 8500, uint256{"1011657fd246c746c9317aa9e5821363e9e34dea96d6f2ae8f49b77224670a1f"}},
+                { 9000, uint256{"3d49e1d6c8ce66a99d817b410bc0aa81a5b9a52a36e890502929ed3d1ba3b701"}},
+                { 9500, uint256{"80f95deea7700ba682d6a6d71a68668c05cdb4a7572a4a718564555af9badb75"}},
+                { 9996, uint256{"a78336e435fd500d6275837cf1b6fb356d6528cdec92130e822158fb3b183695"}},
+                { 9997, uint256{"7dd365979bdf917851e4100c52e5a3923a0c8bed85aaa16f3f17f4f11d2098fa"}},
+                {10000, uint256{"4edb1c3b14bdaa0cf3a333af44a462e2117f74cf6e469d5b89b4df0caca1b37f"}},
+                {10500, uint256{"afeea0eb32509421599275eceb7faa2aee7eb87815f0aa118525fa66013ae152"}},
+                {11000, uint256{"53b440c3c7ebd6a4cd10675a89592e6f015415405399f610568253c420823720"}},
+                {11500, uint256{"a202c4aa42cf7f927205c94036de094e4b27f1d3720181e1d3d0b7f061a4f6bc"}},
+                {11995, uint256{"77d0f616a9f454a72c48e1f225ef2abd3fb6227c030a00c69af2ffcc8b2abd8f"}},
+                {11996, uint256{"8671599385dc0780aa7e0fdfb691f9c5807f50db4a8a51416828701b2411c784"}},
+                {12000, uint256{"f53bef1a80623c511d8d25dfeddd9691eba3074eb8488160b185f3a3776958de"}},
+                {12500, uint256{"a98992ff3d3ccaebd73634a81ee5ec25e64b42e890604e0e13ed65fe637feca7"}},
+                {13000, uint256{"efae5fb0f2888374c5c29f2fc3004b4249b1ec37807167737fcd33f0d73a8471"}},
+                {13500, uint256{"89adc91c752a71d705574364cec80e93679c33c01000adae6618750b37f28293"}},
+                {13994, uint256{"2cf7059e95a4b904d734e47defe9dc971c697c2b40bb0629cd710f441e14c470"}},
+                {13995, uint256{"6da1dce238029e2e74b28176d60bec8ac2dd391e8c5c971118f801c5854bf684"}},
+                {14000, uint256{"9c611ad78fe0a168c98d9ff6e1e888acae99ca540e91963528f952bac11900ec"}},
+                {14500, uint256{"b30e8637758882fecb594c535b9e13bf3ecfcc4b6f16ce69f344a7b11f179a9b"}},
+                {15000, uint256{"c85b954240eeeb9f890f80e9c66029aa1def8d93ce36c311fbafb6a994b80a4d"}},
+                {15500, uint256{"24d1ede81b16ca91607d73971dd9753c62ed7241e1eede7e730afb3102c3ae38"}},
+                {15993, uint256{"3d778fb71acbf7666e6e2a70eeebf05d0ae7889bb4d1e7e0b8fc9b48f068b3d3"}},
+                {15994, uint256{"e4ec0f1223eb5bfe26d71c10d2e1724a3baf77d512e66b72bb617de598700366"}},
+                {16000, uint256{"ec87b6530083909ab204ed948e80543fc0aae6694481049ff28e76a2be6f24df"}},
+                {16500, uint256{"f82432906ac6aff79b35072d7db8c09e73ee4ef645d616151acd012990496b05"}},
+                {17000, uint256{"93259f4fa9c72a12951fed59f3f1af88a9b4ad860de3409f689efa6ace76178e"}},
+                {17500, uint256{"df868f12cfcafbe613fa123321e7233f8f1a0281dda1eacf88c4209e02496648"}},
+                {17992, uint256{"2d994811abbfc942e35366e2139aa5ecf6a08829fe20bf4869d8ce4b749ace05"}},
+                {17993, uint256{"3c26ae09264f1e5b916c66c63a430624dfecb7f3dd99ab88bcc048e77c398056"}},
+                {18000, uint256{"1da877cf07e537f88e61c5730f7ad5715b1e62fdf1b7a7786f912de4b04b17f4"}},
+                {18500, uint256{"b624a93f4666c7e14d6400d83540f5f149c51d92ac20d3644d9c589f3cf3e3f8"}},
+                {19000, uint256{"4990d1e8327bf74e75b73bf4d4817b74c30c9ba79b4cb8b5a4fb85c1527fe561"}},
+                {19500, uint256{"dd6a2cdaa8bcea7373a4afd7f148f9bdda72f7156932b5618bdb50f6f9314256"}},
+            }
+        };
 
         m_assumeutxo_data = {};
 
