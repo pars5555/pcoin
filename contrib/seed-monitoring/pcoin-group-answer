@@ -233,7 +233,7 @@ def askable_text(r):
     if t:
         return t
     d = (r.get("described") or "").strip()
-    if d == "a photo" and r.get("has_image"):
+    if r.get("has_image") and (d == "a photo" or d.startswith("[attachment:")):
         return "(a screenshot with no caption)"
     if not d or d.startswith("[") or d in MEDIA_ONLY:
         return ""
@@ -793,6 +793,47 @@ def find_spool_row(mid):
     return None
 
 
+def image_source_row(row, spool=None):
+    """Return the spool row carrying the picture relevant to `row`, or None.
+
+    1. `row` itself when it carries an image (`has_image`).
+    2. The message `row` directly replies to (`reply_to_id`), if in the same
+       chat and carrying an image.
+    3. The most recent earlier message from the SAME user in the SAME chat
+       within BURST_SECONDS carrying an image (handles the common Discord and
+       Telegram pattern of posting a screenshot first, then asking a question
+       about it in a follow-up message seconds later).
+    """
+    if row.get("has_image"):
+        return row
+    rows = spool if spool is not None else read_spool()
+    chat = row.get("chat")
+    mid = str(row.get("message_id"))
+    reply_id = row.get("reply_to_id")
+    if reply_id is not None:
+        for x in reversed(rows[-400:]):
+            if x.get("chat") == chat and str(x.get("message_id")) == str(reply_id):
+                if x.get("has_image"):
+                    return x
+                break
+    uid = str(row.get("from_id") or "")
+    date = int(row.get("date") or 0)
+    if not uid or not date:
+        return None
+    best = None
+    best_date = -1
+    for x in rows[-400:]:
+        if x.get("chat") != chat or str(x.get("message_id")) == mid:
+            continue
+        if str(x.get("from_id") or "") != uid or not x.get("has_image"):
+            continue
+        xd = int(x.get("date") or 0)
+        if xd <= date and 0 <= date - xd <= BURST_SECONDS and xd >= best_date:
+            best = x
+            best_date = xd
+    return best
+
+
 def with_context(row, text):
     """The question, plus whatever it leans on and does not contain.
 
@@ -822,8 +863,9 @@ def with_context(row, text):
     if row.get("reply_to_text"):
         out.append("This is a REPLY to an earlier message, from %s:\n%s"
                    % (row.get("reply_to_from") or "someone", row["reply_to_text"]))
-    if row.get("has_image"):
-        out.append("The message carries an IMAGE." if row.get("_image") else
+    if row.get("has_image") or row.get("_has_context_image"):
+        out.append("The message carries (or directly refers to) an IMAGE attached above."
+                   if row.get("_image") else
                    "The message carries an IMAGE, and you COULD NOT BE SHOWN IT (it did "
                    "not download, or it is not a picture). Do not guess what it shows, "
                    "what software it proves they are running, or what the numbers on it "
@@ -899,8 +941,10 @@ def ask_model(cfg, system, message, author, model=None, image=None):
             "content": ([{"type": "image", "source": {"type": "base64",
                                                       "media_type": image[0], "data": image[1]}}] if image else []) + [
                 {"type": "text", "text": (
-                    "A message was just posted in the PCoin Telegram group.\n\n"
-                    f"From: {author}\n"
+                    ("A message was just posted in the PCoin Discord.\n\n"
+                     if "(on Discord)" in str(author)
+                     else "A message was just posted in the PCoin Telegram group.\n\n")
+                    + f"From: {author}\n"
                     f"Message: {message}\n\n"
                     + ("The image above is what they attached. Read it carefully and answer "
                        "from what is ACTUALLY visible in it; say so plainly if it is too "
@@ -1369,7 +1413,8 @@ def main():
         sys.exit("ANSWER_MODE=live but there is no TELEGRAM_TOKEN -- refusing to pretend")
 
     now = time.time()
-    rows = [r for r in read_spool()
+    all_spool = read_spool()
+    rows = [r for r in all_spool
             if str(r.get("message_id")) not in st["handled"]
             and now - float(r.get("date", 0)) <= MAX_AGE_SECONDS]
     # Oldest first: a conversation answered out of order reads as nonsense.
@@ -1508,15 +1553,21 @@ def main():
 
         # Fetched ONCE per message: the fallback model must be shown the same
         # picture as the first, and re-downloading per attempt would also mean a
-        # flaky link changing the answer between models.
+        # flaky link changing the answer between models. Also checks reply_to
+        # and earlier messages in the same user's burst so a screenshot posted
+        # right before a text question (e.g. "Is this the exchange") is shown.
         image = None
-        if r.get("has_image"):
+        img_row = image_source_row(r, all_spool)
+        if img_row is not None:
             try:
-                image = fetch_image(r, cfg)
+                image = fetch_image(img_row, cfg)
             except Exception as e:                       # never let a picture stop a reply
                 print("  image not fetched (%s)" % type(e).__name__, file=sys.stderr)
-            print("  image: %s" % ("%s, %d KB" % (image[0], len(image[1]) * 3 // 4096)
-                                   if image else "could not be shown"))
+            print("  image: %s%s" % (
+                "%s, %d KB" % (image[0], len(image[1]) * 3 // 4096)
+                if image else "could not be shown",
+                "" if img_row is r else " (from %s in burst)" % img_row.get("message_id")))
+        r["_has_context_image"] = img_row is not None
         r["_image"] = bool(image)
 
         try:

@@ -255,6 +255,58 @@ check(ans.already_answered_by("200", 77, 2000, cov, burst_spool, lookup=lambda m
 check(ans.already_answered_by("202", 99, 2000, cov, burst_spool, lookup=lambda m: None) is None,
       "reply to user 77's #201 does NOT swallow user 99's #202")
 
+# ---- 9. Discord image attachments & burst-merged screenshot inheritance ----
+dc_img_row = {
+    "platform": "discord",
+    "chat": "discord:1549393156242673744",
+    "message_id": "1578602447377662072",
+    "date": 1796438552,
+    "from": "jubilant_dove_45249 (on Discord)",
+    "from_id": "dc:1578569779751424113",
+    "text": "",
+    "described": "[attachment: Screenshot_20261205_104213.jpg]",
+    "image_url": "https://cdn.discordapp.com/attachments/1/2/Screenshot.jpg",
+    "has_image": True,
+}
+dc_followup = {
+    "platform": "discord",
+    "chat": "discord:1549393156242673744",
+    "message_id": "1578602553325781024",
+    "date": 1796438577,
+    "from": "jubilant_dove_45249 (on Discord)",
+    "from_id": "dc:1578569779751424113",
+    "text": "Is this the exchange",
+    "described": "Is this the exchange",
+    "image_url": None,
+    "has_image": False,
+}
+dc_other_user = dict(dc_followup, message_id="1578602559999999999", from_id="dc:999999")
+dc_other_chat = dict(dc_followup, message_id="1578602560000000000", chat="discord:999")
+dc_stale = dict(dc_followup, message_id="1578602999999999999", date=1796438552 + ans.BURST_SECONDS + 30)
+dc_reply_other = dict(dc_other_user, message_id="1578602561111111111", reply_to_id="1578602447377662072")
+dc_non_img = {"text": "", "described": "[attachment: notes.txt]", "has_image": False}
+dc_sticker = {"text": "", "described": "[sticker]", "has_image": False}
+
+check(ans.askable_text(dc_img_row) == "(a screenshot with no caption)",
+      "bare Discord image attachment is treated as askable screenshot")
+check(ans.askable_text(dc_non_img) == "",
+      "bare non-image Discord attachment stays ignored")
+check(ans.askable_text(dc_sticker) == "",
+      "bare Discord sticker stays ignored")
+img_spool = [dc_img_row, dc_followup, dc_other_user, dc_other_chat, dc_stale, dc_reply_other]
+check(ans.image_source_row(dc_img_row, img_spool) is dc_img_row,
+      "image message resolves to itself")
+check(ans.image_source_row(dc_followup, img_spool) is dc_img_row,
+      "follow-up text in same burst inherits preceding Discord screenshot")
+check(ans.image_source_row(dc_other_user, img_spool) is None,
+      "different user does NOT inherit another user's burst screenshot")
+check(ans.image_source_row(dc_other_chat, img_spool) is None,
+      "different chat does NOT inherit screenshot across chats")
+check(ans.image_source_row(dc_stale, img_spool) is None,
+      "message after BURST_SECONDS does NOT inherit stale screenshot")
+check(ans.image_source_row(dc_reply_other, img_spool) is dc_img_row,
+      "explicit reply_to an image message inherits that image")
+
 print()
 print("%d FAILED" % len(FAILS) if FAILS else "ALL PASSED")
 sys.exit(1 if FAILS else 0)
