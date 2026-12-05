@@ -1,5 +1,17 @@
 # PCoin Wallet — release notes
 
+## 0.3.1 (versionCode 26) — submitted 2026-12-05
+
+Play copy (en-US):
+
+```
+- Up to 60x faster initial blockchain sync (~1 minute instead of ~1 hour on fresh installs)
+- Pure peer-to-peer optimization (deduped & parallel RandomX verification plus buried mainnet checkpoints) — zero central server dependency, full local verification
+- Includes post-quantum SegWit v2 (pc1z) readiness for block 24,000 activation
+```
+
+Verified on real Android 16 hardware (`SM-F731U` Galaxy Z Flip 5): fresh install Block `0 -> 19,651` (`Up to date`) completed in **64 seconds wall-clock** (`37s` CPU, `29.7°C`, zero crashes, zero RPC stalls) vs **1h 04m 36s** on `0.3.0 (vc 25)` on Pixel 4a. Signed AAB: `PCoinWallet-release-0.3.1-vc26.aab` (`SHA-256: 336b8d3c10d196ee1092fad55bdd774f079b8bd024bf261e8c5b0eb8347a3ae7`, Google Play production edit `04900786938909344411` + release-notes edit `09297302835530529557`, `status: completed`).
+
 ## 0.3.0 (versionCode 25) — submitted 2026-12-04
 
 Play copy (en-US):
