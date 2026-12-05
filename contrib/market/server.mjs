@@ -38,6 +38,13 @@ import { createServer } from 'node:http';
 import { createHmac, randomBytes, timingSafeEqual, scryptSync } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import mysql from 'mysql2/promise';
+import {
+  PQ_V2_ACTIVATION_HEIGHT,
+  isPqV2Active,
+  cleanAddress,
+  validatePcnAddress,
+} from './address.mjs';
+export { cleanAddress };
 
 const CFG   = '/opt/pcoin-market/config.json';
 const DB    = '/opt/pcoin-market/db.json';
@@ -150,54 +157,10 @@ const pool = mysql.createPool({
 const q = async (sql, args = []) => (await pool.query(sql, args))[0];
 
 
-// ── bech32, locally ────────────────────────────────────────────────────────
-// Validated here rather than by asking the explorer: an integration that trusts
-// a remote service to reject bad input is one outage from accepting money for
-// an address that cannot receive it.
-const CHARSET = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l';
-const GEN = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
-function polymod(v) {
-  let chk = 1;
-  for (const x of v) {
-    const b = chk >> 25;
-    chk = ((chk & 0x1ffffff) << 5) ^ x;
-    for (let i = 0; i < 5; i++) if ((b >> i) & 1) chk ^= GEN[i];
-  }
-  return chk;
-}
-function hrpExpand(h) {
-  const a = [], b = [];
-  for (const c of h) { a.push(c.charCodeAt(0) >> 5); b.push(c.charCodeAt(0) & 31); }
-  return [...a, 0, ...b];
-}
-/** Strips whitespace and the invisible characters that survive a copy-paste
- *  from a chat window, spreadsheet or PDF. A zero-width space inside an address
- *  is impossible to see and rejects a perfectly good address, leaving the
- *  customer staring at a field that looks exactly right. */
-export function cleanAddress(s) {
-  return String(s ?? '').replace(/[\s​-‏⁠﻿]/g, '');
-}
-
-function validAddress(addr) {
-  if (typeof addr !== 'string') return false;
-  const s = cleanAddress(addr);
-  if (s.length < 14 || s.length > 90) return false;
-  if (s !== s.toLowerCase() && s !== s.toUpperCase()) return false;
-  const l = s.toLowerCase();
-  const pos = l.lastIndexOf('1');
-  if (pos < 1) return false;
-  const hrp = l.slice(0, pos);
-  if (hrp !== 'pc') return false;                 // reject bc1…, tb1… on the hrp
-  const data = [];
-  for (const c of l.slice(pos + 1)) {
-    const i = CHARSET.indexOf(c);
-    if (i < 0) return false;
-    data.push(i);
-  }
-  if (data.length < 6) return false;
-  const chk = polymod([...hrpExpand(hrp), ...data]);
-  return chk === 1 || chk === 0x2bc830a3;         // bech32 or bech32m
-}
+// ── bech32 / SegWit v2 address validation ──────────────────────────────────
+// Implemented in ./address.mjs (re-exported cleanAddress above) so orders,
+// refunds, admin manual sends, and delivery all enforce the exact same
+// witness-version rules and block-24,000 gate on pc1z... addresses.
 
 // ── the PCN index (price plan Step 3) ──────────────────────────────────────
 // With `pricingMode = index` every PCN is sold at the PCN index from
@@ -349,6 +312,30 @@ const node = makeNodeRpc({
   walletName: cfg.hotWallet || 'market-hot',
   rpcAuth: cfg.rpcAuth || null,
 });
+
+// Local node chain height, cached briefly to gate SegWit v2 (pc1z...) at
+// mainnet block 24,000. `getblockcount` is already on market's rpcwhitelist.
+// Fails CLOSED (null -> pc1z refused) if the node cannot be reached.
+const CHAIN_HEIGHT_TTL_MS = 30_000;
+const CHAIN_HEIGHT_STALE_MS = 120_000;
+let chainHeightCache = { height: null, at: 0 };
+async function getChainHeight() {
+  const now = Date.now();
+  if (chainHeightCache.height !== null && now - chainHeightCache.at < CHAIN_HEIGHT_TTL_MS) {
+    return chainHeightCache.height;
+  }
+  try {
+    const h = await node.rpc('getblockcount', []);
+    if (Number.isInteger(h) && h >= 0) {
+      chainHeightCache = { height: h, at: now };
+      return h;
+    }
+  } catch { /* unreadable node: fall through to bounded cache or fail closed */ }
+  if (chainHeightCache.height !== null && now - chainHeightCache.at < CHAIN_HEIGHT_STALE_MS) {
+    return chainHeightCache.height;
+  }
+  return null;
+}
 
 const D = makeDelivery({ pool, node, notify, settings: S });
 const B = makeBacking({
@@ -1236,7 +1223,14 @@ createServer(async (req, res) => {
     // SEND PCN from market-hot, for the admin panel's Send page. ops-send.mjs holds
     // the guards: its own token, per-send and 24h caps, idempotent by key.
     if (p === '/api/ops/send-pcn' && req.method === 'POST') {
-      const r = await opsSendPcn({ auth: req.headers.authorization || '', raw: await body(req), cfg, node, notify });
+      const r = await opsSendPcn({
+        auth: req.headers.authorization || '',
+        raw: await body(req),
+        cfg,
+        node,
+        notify,
+        chainHeight: await getChainHeight(),
+      });
       return json(res, r.code, r.obj);
     }
 
@@ -1263,13 +1257,11 @@ createServer(async (req, res) => {
       if (!/^[0-9a-zA-Z:._-]{4,160}$/.test(key)) {
         return json(res, 400, { error: 'a refund needs an idempotency key (the wrap key)' });
       }
-      // bech32 as PCoin uses it: hrp `pc1`, then the bech32 charset, which
-      // deliberately excludes 1, b, i and o so a transcription slip is caught
-      // rather than silently becoming a different address.
-      if (!/^pc1[02-9ac-hj-np-z]{20,87}$/.test(to)) {
-        return json(res, 400, { error: `${to} does not look like a PCoin bech32 `
-          + 'address; nothing was sent' });
+      const av = validatePcnAddress(to, { chainHeight: await getChainHeight() });
+      if (!av.valid) {
+        return json(res, 400, { error: `${av.error}; nothing was sent` });
       }
+      const dest = av.normalized;
       if (!Number.isFinite(pcn) || pcn <= 0 || pcn > MAX_REFUND_PCN) {
         return json(res, 400, { error: `amount must be above 0 and at most `
           + `${MAX_REFUND_PCN} PCN; got ${b.pcn}` });
@@ -1305,7 +1297,7 @@ createServer(async (req, res) => {
 
       try {
         const txid = await node.wallet('sendtoaddress', [
-          to,
+          dest,
           Number(pcn.toFixed(8)),
           key,              // comment -- THE recovery handle, see above
           '',
@@ -1313,9 +1305,9 @@ createServer(async (req, res) => {
         ]);
         try {
           notify('wrap desk: PCN refunded',
-            `Sent ${pcn} PCN to ${to} for ${key}.\ntx ${txid}`);
+            `Sent ${pcn} PCN to ${dest} for ${key}.\ntx ${txid}`);
         } catch { /* reporting must never break the thing it reports on */ }
-        return json(res, 200, { ok: true, already: false, txid, pcn, to });
+        return json(res, 200, { ok: true, already: false, txid, pcn, to: dest });
       } catch (e) {
         // The send may or may not have gone out. Say exactly that.
         return json(res, 502, { error: `the send failed or its answer was lost: `
@@ -1437,6 +1429,7 @@ createServer(async (req, res) => {
       const tokMatch = (req.headers.authorization || '').match(/^Bearer\s+(.+)$/i);
       const internal = !viaProxy || (cfg.readToken && tokMatch && tokMatch[1] === cfg.readToken);
 
+      const chainHeight = await getChainHeight();
       const full = {
         ...ladSt,
         deliverablePcn,
@@ -1463,6 +1456,8 @@ createServer(async (req, res) => {
         maxOrderPcn: capPcn,
         maxOrderUsdNow: capUsd,
         autoMaxUsd: S.get('autoMaxUsd'),
+        pqV2Active: isPqV2Active(chainHeight),
+        pqV2ActivationHeight: PQ_V2_ACTIVATION_HEIGHT,
       };
 
       // Everything the PUBLIC may see. Anything not on this list is ours.
@@ -1474,6 +1469,7 @@ createServer(async (req, res) => {
         'totalPcn', 'pctSold', 'remainingPcn', 'ladderRemainingPcn', 'sellableNowPcn',
         'buybackOpen', 'minOrderUsd', 'maxOrderUsd', 'maxOrderPcn', 'maxOrderUsdNow',
         'autoMaxUsd', 'pricingMode', 'premiumPct', 'index', 'priceUnavailable',
+        'pqV2Active', 'pqV2ActivationHeight',
       ];
       // INDEX MODE, NO PRICE: 503 to OUR OWN callers, a normal 200 to the public.
       //
@@ -1807,10 +1803,12 @@ createServer(async (req, res) => {
       }
 
       const usd = Number(f.usd);
-      const addr = String(f.address || '').trim();
+      const rawAddr = String(f.address || '').trim();
       if (!(usd >= S.get('minOrderUsd'))) return json(res, 400, { error: `minimum order is $${S.get('minOrderUsd')}` });
       if (!(usd <= S.get('maxOrderUsd'))) return json(res, 400, { error: `maximum order is $${S.get('maxOrderUsd')}` });
-      if (!validAddress(addr)) return json(res, 400, { error: 'that is not a valid PCN address (must start pc1)' });
+      const av = validatePcnAddress(rawAddr, { chainHeight: await getChainHeight() });
+      if (!av.valid) return json(res, 400, { error: av.error });
+      const addr = av.normalized;
 
       // The interlock, checked before anything is reserved or any invoice is
       // raised. Fails closed by construction: saleGate() returns open:false

@@ -117,4 +117,44 @@ await check('more than market-hot holds is a plain refusal, and nothing is sent'
   assert.match(r.obj.error, /holds 100\.00000000 PCN spendable/);
   assert.equal(w.sent.length, 0);
 });
+await check('pc1z is refused before block 24,000 and when height is unknown, accepted at 24,000+', async () => {
+  const PC1Z = 'pc1zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3q3j0k5m';
+  // Compute a real 32-byte v2 bech32m address inline so this test exercises full checksum + program length.
+  const C = 'qpzry9x8gf2tvdw0s3jn54khce6mua7l';
+  const G = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
+  const pm = (v) => { let c = 1; for (const x of v) { const b = c >> 25; c = ((c & 0x1ffffff) << 5) ^ x; for (let i = 0; i < 5; i++) if ((b >> i) & 1) c ^= G[i]; } return c >>> 0; };
+  const hrp = [3, 3, 0, 16, 3];
+  const data5 = [2, ...Array(52).fill(4)]; // 52 * 5 = 260 bits -> 32 bytes (4 zero pad bits? 4=0b00100 -> last 4 bits 0100 non-zero; use 0!)
+  data5[data5.length - 1] = 0;
+  const mod = pm([...hrp, ...data5, 0, 0, 0, 0, 0, 0]) ^ 0x2bc830a3;
+  const chk = Array.from({ length: 6 }, (_, i) => (mod >>> (5 * (5 - i))) & 31);
+  const validPc1z = 'pc1' + [...data5, ...chk].map((d) => C[d]).join('');
+  assert.ok(validPc1z.startsWith('pc1z') && validPc1z !== PC1Z);
+
+  const wPre = wallet();
+  const rUnk = await opsSendPcn({ auth: 'Bearer ' + TOKEN, raw: req({ key: 'send:pq000001', to: validPc1z }), cfg, node: wPre, now: NOW });
+  assert.equal(rUnk.code, 400);
+  assert.match(rUnk.obj.error, /24,000/);
+
+  const rPre = await opsSendPcn({ auth: 'Bearer ' + TOKEN, raw: req({ key: 'send:pq000002', to: validPc1z }), cfg, node: wPre, now: NOW, chainHeight: 23999 });
+  assert.equal(rPre.code, 400);
+  assert.match(rPre.obj.error, /24,000/);
+  assert.equal(wPre.sent.length, 0);
+
+  const rPost = await opsSendPcn({ auth: 'Bearer ' + TOKEN, raw: req({ key: 'send:pq000003', to: validPc1z }), cfg, node: wPre, now: NOW, chainHeight: 24000 });
+  assert.equal(rPost.code, 200, JSON.stringify(rPost.obj));
+  assert.equal(rPost.obj.to, validPc1z);
+  assert.equal(wPre.sent.length, 1);
+
+  // Lazy RPC fallback: when chainHeight is omitted, node.rpc('getblockcount') is consulted.
+  const wRpcPre = { ...wallet(), async rpc(m) { assert.equal(m, 'getblockcount'); return 19700; } };
+  const rRpcPre = await opsSendPcn({ auth: 'Bearer ' + TOKEN, raw: req({ key: 'send:pq000004', to: validPc1z }), cfg, node: wRpcPre, now: NOW });
+  assert.equal(rRpcPre.code, 400);
+  assert.equal(wRpcPre.sent.length, 0);
+
+  const wRpcPost = { ...wallet(), async rpc(m) { assert.equal(m, 'getblockcount'); return 24000; } };
+  const rRpcPost = await opsSendPcn({ auth: 'Bearer ' + TOKEN, raw: req({ key: 'send:pq000005', to: validPc1z }), cfg, node: wRpcPost, now: NOW });
+  assert.equal(rRpcPost.code, 200, JSON.stringify(rRpcPost.obj));
+  assert.equal(wRpcPost.sent.length, 1);
+});
 console.log(`ALL ${n} CHECKS PASSED`);

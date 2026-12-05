@@ -33,6 +33,7 @@ import { readFileSync } from 'node:fs';
 import { writeFile, rename, unlink, access } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
+import { PQ_V2_ACTIVATION_HEIGHT, isPqV2Address, isPqV2Active } from './address.mjs';
 
 export const AUTO_MAX_USD   = 25;      // at or below this, the server sends
 export const FLOAT_TARGET   = 30000;   // PCN — top the hot wallet up to here
@@ -224,6 +225,28 @@ export function makeDelivery({ pool, node, notify, settings = null, log = consol
         log.warn(`[delivery] ${orderId} is '${order.status}', not awaiting_delivery — refusing`);
         return { ok: false, why: `order is '${order.status}', not awaiting delivery`,
                  status: order.status };
+      }
+
+      // Defense-in-depth: never broadcast a payout to a SegWit v2 (pc1z...)
+      // address before mainnet block 24,000 activation (anyone-can-spend under
+      // legacy rules). Unknown chain height fails closed and escalates to review.
+      if (isPqV2Address(order.address)) {
+        let height = null;
+        try {
+          const h = await node.rpc('getblockcount', []);
+          if (Number.isInteger(h) && h >= 0) height = h;
+        } catch { /* unreadable height fails closed */ }
+        if (!isPqV2Active(height)) {
+          const why = `refused to send to pc1z address before block ${PQ_V2_ACTIVATION_HEIGHT.toLocaleString('en-US')} activation (height=${height ?? 'unknown'})`;
+          await q(`UPDATE orders SET status='needs_review', delivery_mode='manual', delivery_error=?
+                    WHERE order_id=? AND status='awaiting_delivery'`, [why, orderId]);
+          await notify(
+            `🔴 <b>Delivery held — pc1z before block ${PQ_V2_ACTIVATION_HEIGHT.toLocaleString('en-US')}</b>\n` +
+            `<code>${orderId}</code>  to <code>${order.address}</code>\n` +
+            `Current block height: <code>${height ?? 'unknown'}</code>. Nothing was sent.`);
+          log.warn(`[delivery] ${orderId} held: ${why}`);
+          return { ok: false, why };
+        }
       }
 
       // Never spend without looking first, and never let "I could not look"

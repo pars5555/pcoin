@@ -36,6 +36,7 @@
 //     or may not have gone out -- never as "failed".
 
 import { timingSafeEqual } from 'node:crypto';
+import { validatePcnAddress, isPqV2Address } from './address.mjs';
 
 const same = (a, b) => {
   const x = Buffer.from(String(a)), y = Buffer.from(String(b));
@@ -47,7 +48,7 @@ const DAY_S = 86400;
  * @returns {{ code: number, obj: object }} -- never throws.
  * `node.wallet(method, params)` is the market-hot wallet RPC, as in delivery.mjs.
  */
-export async function opsSendPcn({ auth = '', raw = '', cfg = {}, node, notify = () => {}, now = Date.now() }) {
+export async function opsSendPcn({ auth = '', raw = '', cfg = {}, node, notify = () => {}, now = Date.now(), chainHeight = null }) {
   const want = cfg.sendToken;
   if (!want) {
     return { code: 503, obj: { error: 'no sendToken is configured, so sending from market-hot is '
@@ -73,9 +74,18 @@ export async function opsSendPcn({ auth = '', raw = '', cfg = {}, node, notify =
   if (!/^send:[0-9A-Za-z._-]{6,80}$/.test(key)) {
     return { code: 400, obj: { error: 'a send needs its idempotency key (send:...); nothing was sent' } };
   }
-  if (!/^pc1[02-9ac-hj-np-z]{20,87}$/.test(to)) {
-    return { code: 400, obj: { error: `${to || '(empty)'} does not look like a PCoin address; nothing was sent` } };
+  let height = chainHeight;
+  if (height === null && isPqV2Address(to) && typeof node?.rpc === 'function') {
+    try {
+      const h = await node.rpc('getblockcount', []);
+      if (Number.isInteger(h) && h >= 0) height = h;
+    } catch { /* fail closed: leave height null so pc1z is refused */ }
   }
+  const av = validatePcnAddress(to, { chainHeight: height });
+  if (!av.valid) {
+    return { code: 400, obj: { error: `${av.error}; nothing was sent` } };
+  }
+  const dest = av.normalized;
   if (!Number.isFinite(pcn) || pcn <= 0) {
     return { code: 400, obj: { error: `amount must be a number above 0; got ${b.pcn}. Nothing was sent.` } };
   }
@@ -125,14 +135,14 @@ export async function opsSendPcn({ auth = '', raw = '', cfg = {}, node, notify =
 
   let txid;
   try {
-    txid = await node.wallet('sendtoaddress', [to, amount, key, note, false]);
+    txid = await node.wallet('sendtoaddress', [dest, amount, key, note, false]);
   } catch (e) {
     return { code: 502, obj: { error: `the send failed or its answer was lost: ${e.message}. `
       + `Check market-hot for a transaction with comment ${key} BEFORE trying again.` } };
   }
   try {
     notify('market-hot: PCN sent from the admin panel',
-      `Sent ${amount} PCN to ${to}${note ? ` (${note})` : ''}.\nkey ${key}\ntx ${txid}`);
+      `Sent ${amount} PCN to ${dest}${note ? ` (${note})` : ''}.\nkey ${key}\ntx ${txid}`);
   } catch { /* reporting must never break the thing it reports on */ }
-  return { code: 200, obj: { ok: true, already: false, txid, pcn: amount, to, sentToday: Number((sentToday + amount).toFixed(8)) } };
+  return { code: 200, obj: { ok: true, already: false, txid, pcn: amount, to: dest, sentToday: Number((sentToday + amount).toFixed(8)) } };
 }

@@ -269,6 +269,10 @@ let LIMITS = /*LIVE:limits*/{ minOrderUsd: null, maxOrderUsd: null, maxOrderPcn:
 // The ladder's step count, for the ladder-mode calculator text. From
 // /api/ladder/state; null until it answers, and the text then names no total.
 let RUNG_COUNT = null;
+// SegWit v2 post-quantum addresses (pc1z…) activate at mainnet block 24,000.
+// Updated live from /api/ladder/state; fails closed (false) until confirmed active.
+let PQ_V2_ACTIVE = false;
+let PQ_V2_HEIGHT = 24000;
 const $ = id => document.getElementById(id);
 const show = (el, cls, text) => { el.className = 'msg ' + cls; el.textContent = text; };
 
@@ -631,48 +635,92 @@ function b32polymod(v) {
     chk = ((chk & 0x1ffffff) << 5) ^ x;
     for (let i = 0; i < 5; i++) if ((b >> i) & 1) chk ^= B32GEN[i];
   }
-  return chk;
+  return chk >>> 0;
+}
+function b32convertBits(data, fromBits, toBits) {
+  let acc = 0, bits = 0;
+  const out = [];
+  const maxv = (1 << toBits) - 1;
+  for (const v of data) {
+    if (v < 0 || (v >> fromBits) !== 0) return null;
+    acc = (acc << fromBits) | v;
+    bits += fromBits;
+    while (bits >= toBits) { bits -= toBits; out.push((acc >> bits) & maxv); }
+  }
+  if (bits >= fromBits || ((acc << (toBits - bits)) & maxv) !== 0) return null;
+  return out;
 }
 /** Strips whitespace AND the invisible characters that ride along with a
  *  copy-paste from a chat window or a PDF — a zero-width space in an address
  *  is indistinguishable from a typo on screen and rejects a perfectly good
  *  address with no way for anyone to see why. */
 function cleanAddr(s) {
-  return String(s || '').replace(/[\s​-‏⁠﻿]/g, '').toLowerCase();
+  return String(s || '').replace(/[\s\u200B-\u200F\u2060\uFEFF]/g, '').toLowerCase();
 }
-function addrValid(raw) {
+function inspectAddr(raw) {
   const s = cleanAddr(raw);
-  if (s.length < 14 || s.length > 90) return false;
+  if (!s) return { ok: false, msg: 'Enter a valid PCN address first — it starts with "pc1".' };
+  if (!s.startsWith('pc1')) return { ok: false, msg: 'a PCN address starts with "pc1"' };
+  if (s.length < 14 || s.length > 90) return { ok: false, msg: 'that PCN address has an invalid length' };
   const pos = s.lastIndexOf('1');
-  if (pos < 1 || s.slice(0, pos) !== 'pc') return false;
+  if (pos !== 2) return { ok: false, msg: 'a PCN address starts with "pc1"' };
   const data = [];
   for (const c of s.slice(pos + 1)) {
     const i = B32.indexOf(c);
-    if (i < 0) return false;
+    if (i < 0) return { ok: false, msg: 'that address contains an invalid character' };
     data.push(i);
   }
-  if (data.length < 6) return false;
+  if (data.length < 7) return { ok: false, msg: 'that address is too short' };
   const hrp = 'pc', a = [], b = [];
   for (const c of hrp) { a.push(c.charCodeAt(0) >> 5); b.push(c.charCodeAt(0) & 31); }
   const chk = b32polymod([...a, 0, ...b, ...data]);
-  return chk === 1 || chk === 0x2bc830a3;
+  const enc = chk === 1 ? 'bech32' : chk === 0x2bc830a3 ? 'bech32m' : null;
+  if (!enc) return { ok: false, msg: 'that address fails its checksum — a character is wrong' };
+  const ver = data[0];
+  const prog = b32convertBits(data.slice(1, -6), 5, 8);
+  if (!prog) return { ok: false, msg: 'that address has an invalid witness program' };
+  if (ver === 0) {
+    if (enc !== 'bech32' || (prog.length !== 20 && prog.length !== 32)) {
+      return { ok: false, msg: 'invalid pc1q address encoding or length' };
+    }
+    return { ok: true, version: 0, msg: 'valid PCN address' };
+  }
+  if (ver === 1) {
+    if (enc !== 'bech32m' || prog.length !== 32) {
+      return { ok: false, msg: 'invalid pc1p address encoding or length' };
+    }
+    return { ok: true, version: 1, msg: 'valid PCN address' };
+  }
+  if (ver === 2) {
+    if (enc !== 'bech32m' || prog.length !== 32) {
+      return { ok: false, msg: 'invalid pc1z address encoding or length' };
+    }
+    if (!PQ_V2_ACTIVE) {
+      return {
+        ok: false,
+        version: 2,
+        msg: 'quantum-resistant pc1z addresses activate at mainnet block '
+          + PQ_V2_HEIGHT.toLocaleString('en-US') + ' — please use a standard pc1q address until then',
+      };
+    }
+    return { ok: true, version: 2, msg: 'valid quantum-resistant PCN address' };
+  }
+  return { ok: false, msg: 'unsupported PCN address version' };
 }
 function checkAddr() {
   const raw = $('addr').value;
   const s = cleanAddr(raw);
   const note = $('addrNote');
   if (!s) { note.textContent = ''; note.className = 's'; return true; }
-  if (raw.trim() !== raw || /[​-‏⁠﻿]/.test(raw)) {
+  if (raw.trim() !== raw || /[\u200B-\u200F\u2060\uFEFF]/.test(raw)) {
     // Fix it for them rather than complaining about something invisible.
     $('addr').value = s;
   }
-  const ok = addrValid(s);
-  note.textContent = ok ? '✓ valid PCN address'
-    : !s.startsWith('pc1') ? '✗ a PCN address starts with "pc1"'
-    : '✗ that address fails its checksum — a character is wrong';
-  note.className = ok ? 's ok' : 's err';
-  note.style.color = ok ? 'var(--ok, #2f6f43)' : 'var(--bad, #a3342a)';
-  return ok;
+  const res = inspectAddr(s);
+  note.textContent = (res.ok ? '✓ ' : '✗ ') + res.msg;
+  note.className = res.ok ? 's ok' : 's err';
+  note.style.color = res.ok ? 'var(--ok, #2f6f43)' : 'var(--bad, #a3342a)';
+  return res.ok;
 }
 
 let calcTimer;
@@ -792,8 +840,9 @@ async function buy() {
     show($('buyMsg'), 'err', 'Order limits have not loaded. Reload the page and try again.');
     return;
   }
-  if (!checkAddr() || !$('addr').value.trim()) {
-    show($('buyMsg'), 'err', 'Enter a valid PCN address first — it starts with "pc1".');
+  const addrRes = inspectAddr($('addr').value);
+  if (!checkAddr() || !addrRes.ok) {
+    show($('buyMsg'), 'err', addrRes.msg);
     return;
   }
   const btn = $('buyBtn'); btn.disabled = true;
@@ -892,6 +941,10 @@ $('signout').onclick = async () => { await fetch('/api/logout'); refresh(); };
     LIMITS = { minOrderUsd: l.minOrderUsd, maxOrderUsd: l.maxOrderUsd,
                maxOrderPcn: l.maxOrderPcn, maxOrderUsdNow: l.maxOrderUsdNow,
                autoMaxUsd: l.autoMaxUsd };
+    PQ_V2_ACTIVE = l.pqV2Active === true;
+    if (Number.isInteger(l.pqV2ActivationHeight)) PQ_V2_HEIGHT = l.pqV2ActivationHeight;
+    $('addr').placeholder = PQ_V2_ACTIVE ? 'pc1q\u2026 or pc1z\u2026' : 'pc1q\u2026';
+    if ($('addr').value.trim()) checkAddr();
     $('minOrder').textContent = '$' + l.minOrderUsd + ' \u2013 '
       + Number(l.maxOrderPcn).toLocaleString() + ' PCN';
     $('minOrderNote').textContent = 'minimum $' + l.minOrderUsd + ' \u00b7 at most '
