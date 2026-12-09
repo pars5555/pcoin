@@ -48,7 +48,7 @@ TREASURY = "pc1qlvw6kx8wkcz8f6p0d6kswv69fjt33ll079f64e"
 KNOWN = {
     TREASURY: ("pool.pc.am + pool2.pc.am",
                "the project's pools; the fee address is the public treasury in contrib/pool/pool.config.json"),
-    "pc1qdjd0peg79ln37y67k0uz7nfvsypndzx5s26qqa": (
+    "pc1qrqzj8amev57ecsu7txcg69zthdwrhx45q0lkum": (
         "ChatLab pool", "address posted by the operator in github.com/pars5555/pcoin/issues/6"),
     "pc1qclkpmsdklwehq54fztw5qw8ssnuwmee3szaz2e": (
         "AionCore pool", "address posted by the operator in github.com/pars5555/pcoin/issues/5"),
