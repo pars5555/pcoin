@@ -1,7 +1,7 @@
 {
   "tool": "contrib/pool/pool-distribution.py",
   "tool_version": "1",
-  "generated_utc": "2026-12-01T03:36:32Z",
+  "generated_utc": "2026-12-10T14:37:35Z",
   "window": "explicit heights",
   "from_height": 14748,
   "to_height": 19059,
@@ -11,8 +11,8 @@
   "from_time_utc": "2026-11-01T00:23:36Z",
   "to_time_utc": "2026-11-30T23:58:12Z",
   "window_note": "block timestamps are not monotonic, so the first and last few blocks of a time-based window can differ by a handful from another node's run",
-  "node_tip_height": 19084,
-  "node_tip_hash": "97b4cbf1f6fc3d1439d5361647bc34421d26fb8367a6762d7b40247a2b6e190f",
+  "node_tip_height": 20440,
+  "node_tip_hash": "a3cc4f7a1298ddccd408becbdb7c24ed4b1e0860e73574eddd56ee91c7ef9a2a",
   "labels_used": {
     "pc1qlvw6kx8wkcz8f6p0d6kswv69fjt33ll079f64e": {
       "name": "pool.pc.am + pool2.pc.am",
@@ -21,6 +21,10 @@
     "pc1qdjd0peg79ln37y67k0uz7nfvsypndzx5s26qqa": {
       "name": "ChatLab pool",
       "source": "address posted by the operator in github.com/pars5555/pcoin/issues/6"
+    },
+    "pc1qrqzj8amev57ecsu7txcg69zthdwrhx45q0lkum": {
+      "name": "ChatLab pool",
+      "source": "updated address posted by the operator in github.com/pars5555/pcoin/issues/6 and /issues/9"
     },
     "pc1qclkpmsdklwehq54fztw5qw8ssnuwmee3szaz2e": {
       "name": "AionCore pool",

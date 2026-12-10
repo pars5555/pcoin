@@ -61,3 +61,12 @@ with your fee address.
   pool opened, and it matches the blocks the pool lists on its own site. A community
   member pointed out the payment. If the operator would rather it were stated
   differently, say so on issue #7.
+
+* **2026-12-10, November 2026 report revised.** The address `pc1qrqzj8a…q0lkum` is now
+  named *ChatLab pool* alongside its earlier address `pc1qdjd0pe…s26qqa`, after the
+  operator noted the rotation in [issue #6](https://github.com/pars5555/pcoin/issues/6)
+  and [issue #9](https://github.com/pars5555/pcoin/issues/9) (last block on the old
+  address: `17339` on 2026-11-19; first block on the new address: `17357` the same day).
+  In `2026-11_heights-14748-19059`, only the label on those 204 rows changed (merging
+  them into ChatLab's 627 blocks / 14.54% for the month); every hash, time, address and
+  total is identical, and the earlier version remains in git history.

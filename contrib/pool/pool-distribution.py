@@ -50,6 +50,8 @@ KNOWN = {
                "the project's pools; the fee address is the public treasury in contrib/pool/pool.config.json"),
     "pc1qdjd0peg79ln37y67k0uz7nfvsypndzx5s26qqa": (
         "ChatLab pool", "address posted by the operator in github.com/pars5555/pcoin/issues/6"),
+    "pc1qrqzj8amev57ecsu7txcg69zthdwrhx45q0lkum": (
+        "ChatLab pool", "updated address posted by the operator in github.com/pars5555/pcoin/issues/6 and /issues/9"),
     "pc1qclkpmsdklwehq54fztw5qw8ssnuwmee3szaz2e": (
         "AionCore pool", "address posted by the operator in github.com/pars5555/pcoin/issues/5"),
     # Named on the strength of a payment and on-chain behaviour rather than a public post by
@@ -310,8 +312,11 @@ def main():
     solo_addrs = {r["payout_address"] for r in readable if r["label"] == "solo miners"}
     parties = collections.Counter(r["label"] for r in readable)
     first = {}
+    fee_addrs = collections.defaultdict(list)
     for r in readable:
         first.setdefault(r["label"], r)
+        if r["fee_address"] and r["fee_address"] not in fee_addrs[r["label"]]:
+            fee_addrs[r["label"]].append(r["fee_address"])
     with open(os.path.join(a.out_dir, "summary.csv"), "w", newline="", encoding="utf-8") as fh:
         cw = csv.writer(fh)
         cw.writerow(["party", "kind", "fee_address", "blocks", "share_percent", "ci95_low_percent",
@@ -320,12 +325,22 @@ def main():
             r = first[label]
             ci = wilson(k, n)
             shown = label if label != "solo miners" else "solo miners (%d distinct addresses)" % len(solo_addrs)
-            basis = known[r["fee_address"]][1] if r["fee_address"] in known else (
-                "fee output = round percentage of the coinbase; nobody has published this address" if r["kind"] == "pool_unlabelled" else
-                "the coinbase pays only the treasury address: a project machine mining solo" if label.startswith("project miners") else
-                "coinbase pays 1-2 addresses, no fee output" if r["kind"] == "solo" else
-                "3+ outputs but no fee output found")
-            cw.writerow([shown, r["kind"], r["fee_address"], k, "%.2f" % (100.0 * k / n), "%.2f" % ci[0],
+            addrs = fee_addrs[label]
+            addr_cell = "; ".join(addrs) if addrs else r["fee_address"]
+            if addrs and all(fa in known for fa in addrs):
+                bases = []
+                for fa in addrs:
+                    b = known[fa][1]
+                    if b not in bases:
+                        bases.append(b)
+                basis = "; ".join(bases)
+            else:
+                basis = known[r["fee_address"]][1] if r["fee_address"] in known else (
+                    "fee output = round percentage of the coinbase; nobody has published this address" if r["kind"] == "pool_unlabelled" else
+                    "the coinbase pays only the treasury address: a project machine mining solo" if label.startswith("project miners") else
+                    "coinbase pays 1-2 addresses, no fee output" if r["kind"] == "solo" else
+                    "3+ outputs but no fee output found")
+            cw.writerow([shown, r["kind"], addr_cell, k, "%.2f" % (100.0 * k / n), "%.2f" % ci[0],
                          "%.2f" % ci[1], basis])
 
     daily = collections.Counter((utc(r["time"]).strftime("%Y-%m-%d"), r["label"]) for r in readable)
