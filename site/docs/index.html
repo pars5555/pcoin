@@ -159,36 +159,29 @@
   <p>This is the step that decides whether a bad day costs you an outage or costs
   you every customer deposit. Do it first, and do it yourself.</p>
 
-  <h3>Use the tool, or match what it does</h3>
-  <p><a href="https://github.com/pars5555/pcoin/tree/main/contrib/vault">contrib/vault/pcoin-seed-vault.mjs</a>
-  in the PCoin repo does the whole procedure. Run it on your own machine, offline if
-  you can:</p>
+  <h3>Generate the seed offline, export only the watch-only xpub</h3>
+  <p>Generate a standard 12- or 24-word BIP-39 phrase on an offline machine, derive the
+  BIP-84 account extended public key at <code>m/84'/9444'/0'</code> (or export it from
+  your offline wallet), and split the outputs so the server can never spend:</p>
 
-<pre><code>npm install
-node pcoin-seed-vault.mjs --selftest          <span class="c"># must print ALL CHECKS PASSED</span>
-node pcoin-seed-vault.mjs new --system myapp</code></pre>
-
-  <p>It produces exactly two files:</p>
   <table>
-    <tr><th>File</th><th>Goes to</th><th>Can it spend?</th></tr>
-    <tr><td><code>myapp-xpub.txt</code></td><td>your server</td><td><strong>no</strong> — watch only</td></tr>
-    <tr><td><code>myapp-seed.enc.json</code></td><td>your backups</td><td>only with your passphrase</td></tr>
+    <tr><th>Artifact</th><th>Goes to</th><th>Can it spend?</th></tr>
+    <tr><td>Account <code>xpub</code> (<code>m/84'/9444'/0'</code>) or pre-derived <code>pc1q…</code> list</td><td>your server</td><td><strong>no</strong> — watch only</td></tr>
+    <tr><td>Encrypted recovery phrase</td><td>your offline backups</td><td>only with your passphrase</td></tr>
   </table>
 
-  <p>Three of its behaviours are worth copying even if you write your own:</p>
+  <p>Three behaviours are worth enforcing in whatever offline setup you use:</p>
   <ul>
-    <li><strong>The paper copy is verified before anything is written.</strong> It
-    prints the twelve words, clears the screen, and makes you type them back. A
-    mismatch aborts without writing a file. This is the only moment when fixing a
-    misread word is free.</li>
-    <li><strong>Verification re-derives, it does not merely decrypt.</strong>
-    <code>verify</code> decrypts the phrase, derives the account xpub again, and
-    compares it against the xpub recorded in the blob — proving the file restores
-    <em>that specific wallet</em>, not merely that it is well-formed JSON. It exits
-    0/1 so it works in a cron check.</li>
-    <li><strong>Encryption is AES-256-GCM over scrypt.</strong> GCM authenticates, so
-    a wrong passphrase or a flipped bit throws instead of returning plausible
-    rubbish.</li>
+    <li><strong>Verify the paper copy before anything goes live.</strong> Write the
+    twelve words down and confirm them back before funding any address. That is the
+    only moment when fixing a misread word is free.</li>
+    <li><strong>Verification must re-derive, not merely decrypt.</strong>
+    Decrypt the backup, derive the account <code>xpub</code> at <code>m/84'/9444'/0'</code>
+    again, and compare it against the <code>xpub</code> on your server — proving the
+    backup restores <em>that specific wallet</em>, not merely valid JSON.</li>
+    <li><strong>Encrypt backups with authenticated encryption (AES-256-GCM over scrypt).</strong>
+    GCM authenticates the ciphertext, so a wrong passphrase or a flipped bit throws
+    instead of returning plausible rubbish.</li>
   </ul>
 
   <div class="note bad">
@@ -1030,7 +1023,6 @@ rows written during all of the above: 0</pre>
     <tr><td>Ports</td><td>P2P 9444 · RPC 9443</td></tr>
     <tr><td>Config file</td><td><code>pcoin.conf</code> — <em>not</em> bitcoin.conf</td></tr>
     <tr><td>Explorer API</td><td><a href="https://explorer.pc.am/api">explorer.pc.am/api</a></td></tr>
-    <tr><td>Custody tool</td><td><a href="https://github.com/pars5555/pcoin/tree/main/contrib/vault">contrib/vault</a></td></tr>
   </table>
 
   <footer>

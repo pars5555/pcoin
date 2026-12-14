@@ -686,7 +686,7 @@ Fund it below; the balance is the whole budget and cannot go negative, so a bug 
 
   function pool() {
     return `<div class="card"><h2>Import deposit addresses</h2>
-      <p class="muted">Pre-derived offline from the ONE exchange wallet (contrib/vault/pcoin-seed-vault.mjs). Paste the list only — never an xpub, never a key.
+      <p class="muted">Pre-derived offline from the ONE exchange wallet (private offline vault). Paste the list only — never an xpub, never a key.
       The two expected addresses are the ones the vault tool printed: a wrong-wallet file has the right shape and the wrong content, and this is what catches it.
       Import the receive chain AND a range of the change chain, or every PCN withdrawal will look like the wallet lost its change.</p>
       <form method="POST" action="${self}">${hidden('action', 'pool')}

@@ -33,7 +33,7 @@ import { esc, card, note } from './ui.mjs';
 // The one place the path appears. The tools resolve their key files relative to
 // the working directory, so the `cd` is part of every command rather than an
 // assumption about where a terminal happens to be.
-const DIR = 'D:\\xampp\\htdocs\\pcoin\\contrib\\vault';
+const DIR = 'D:\\pc.am\\vault';
 const cmd = (line) => `cd ${DIR}\nnode ${line}`;
 
 let uid = 0;

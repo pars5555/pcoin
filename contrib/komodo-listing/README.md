@@ -176,7 +176,7 @@ will conclude, wrongly, that this money does not exist.
 
 Second, **the passphrases live in exactly one place** --
 `/opt/kdf/secrets/wallets.json` on seed 3, mode 0600 -- and that host has no
-vault-pull timer. Nothing in `contrib/vault` covers them. Either seal them there
+vault-pull timer. Nothing in the private offline vault covers them. Either seal them there
 like every other system's seed, or move the coins out; leaving real money behind
 a single file on a single box is the one option that is not a decision.
 

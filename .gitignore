@@ -82,7 +82,6 @@ contrib/windows-tray/pcoin-pending-uri.txt
 # record of every consolidation this project has ever made. Same reasoning as
 # the pool listings above: privacy, not custody.
 sweep-*.json
-contrib/vault/node_modules/
 
 
 # Icon generator scratch output. The SVG/PNG/ICO that actually ship are tracked

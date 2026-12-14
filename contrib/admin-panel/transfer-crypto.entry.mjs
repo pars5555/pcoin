@@ -2,8 +2,8 @@
 // "Move PCN" page (transfer.mjs) runs in the owner's browser.
 //
 // It re-exports, and adds nothing to, the audited @noble / @scure packages that
-// contrib/vault/node_modules already pins for vault-sweep.mjs and
-// pcoin-seed-vault.mjs (versions in contrib/vault/package-lock.json, all 2.3.0).
+// the private offline vault (D:\pc.am\vault\node_modules) pins for
+// vault-sweep.mjs and pcoin-seed-vault.mjs (all 2.3.0).
 // The browser signer and the terminal signer therefore run the SAME library
 // code, which is what makes "byte-identical to vault-sweep" a claim a test can
 // check rather than a hope.

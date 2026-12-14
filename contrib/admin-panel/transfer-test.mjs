@@ -3,7 +3,7 @@
 // transfer-test.mjs -- the checks behind the admin panel's "Move PCN" page.
 // ═══════════════════════════════════════════════════════════════════════════
 //
-//   cd contrib/vault && npm ci            # once: the packages vault-sweep and the bundle use
+//   cd D:\pc.am\vault && npm ci           # once: the packages vault-sweep and the bundle use (or set PCOIN_VAULT_DIR)
 //   node contrib/admin-panel/transfer-test.mjs
 //   node contrib/admin-panel/transfer-test.mjs --browser    # ...and the real page, headless
 //
@@ -61,7 +61,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import vm from 'node:vm';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const VAULT = join(HERE, '..', 'vault');
+const VAULT = process.env.PCOIN_VAULT_DIR || 'D:\\pc.am\\vault';
 const NM = join(VAULT, 'node_modules');
 // --browser: also drive the REAL page in a real browser (section 9) -- a
 // HEADLESS Edge/Chromium this script launches itself, with a throwaway profile
@@ -89,7 +89,7 @@ async function refusalOf(fn) {
 const code = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:'"])\/\/.*$/gm, '$1');
 
 if (!existsSync(join(NM, '@scure', 'bip39', 'index.js'))) {
-  console.error('contrib/vault/node_modules is missing. Run `npm ci` in contrib/vault first.');
+  console.error(`Vault node_modules missing at ${NM}. Set PCOIN_VAULT_DIR or run \`npm ci\` in ${VAULT} first.`);
   process.exit(2);
 }
 const mod = (p) => import(pathToFileURL(join(NM, p)).href);

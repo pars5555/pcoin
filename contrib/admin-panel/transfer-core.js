@@ -8,7 +8,7 @@
  *
  * WHAT IT IS A COPY OF, AND WHY THAT IS THE POINT
  * Every step that decides money is a line-for-line mirror of
- * contrib/vault/vault-sweep.mjs: finding used addresses from the xpub on both
+ * vault-sweep.mjs (kept in the private offline vault): finding used addresses from the xpub on both
  * branches, reading UTXOs, largest-first coin selection, the fee (2 sat/vB,
  * vsize = ceil(10.5 + 68*ins + 31*outs)), the 1000-sat change rule, where
  * change goes, the xpub-vs-seed check, BIP143 signing, DER, serialisation and

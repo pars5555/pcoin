@@ -81,7 +81,7 @@ the script, and the watching host. If it was that host's only rail, uninstall
 the watcher there -- do not just empty the list, because an empty
 `RAILS_EXPECTED` falls back to the full estate list and reports every other rail
 as unmonitored. The rail's sealed seed stays in the vault so coins it took stay
-recoverable (`contrib/vault/which-rail.mjs` still names its phrase).
+recoverable (the private offline vault still names its phrase).
 
 `webai` runs alone on its own host, which already carried `pcoin-notify` and the
 fork and seed watchers but not this one -- so its deposits were watched by

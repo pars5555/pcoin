@@ -351,7 +351,7 @@ careful operator stops and asks, and that is what happened.
 the `wallet.dat` file and the four `xprv` descriptors from
 `listdescriptors true`. The descriptors are the better backup: they are text,
 and a descriptor wallet derives every address it will ever hold from them, so a
-copy taken once never goes stale. Keep a sealed copy in `contrib/vault` beside
+copy taken once never goes stale. Keep a sealed copy in your private offline vault beside
 the other systems' blobs -- a backup that lives on the same filesystem as the
 wallet it protects is not a backup, it is a second copy of one disk.
 

@@ -31,7 +31,7 @@ BOT_USERNAME=PcoinAiBot
 # ---- storage -------------------------------------------------------------
 DB_PATH=/var/lib/pcnaibot/pcnaibot.db
 # The derived (index, address) pool. ONLY this list is on the server -- never the
-# account xpub, never a child private key. See contrib/vault/README.md.
+# account xpub, never a child private key. Derived offline at m/84'/9444'/0'.
 ADDRESS_POOL_FILE=/var/lib/pcnaibot/pcnaibot-pool-1000-2999.txt
 HEARTBEAT_FILE=/var/lib/pcnaibot/heartbeat.json
 WATCHER_LOG=/var/log/pcnaibot/watcher.log

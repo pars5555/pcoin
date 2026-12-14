@@ -63,19 +63,19 @@
 // THE CRYPTO BUNDLE -- how to rebuild it, and the hash it must have
 // ───────────────────────────────────────────────────────────────────────────
 // transfer-crypto.bundle.js is @noble/hashes, @noble/curves, @scure/bip32,
-// @scure/bip39 and @scure/base 2.3.0 -- the exact packages contrib/vault's
-// lockfile pins for vault-sweep.mjs -- bundled by esbuild 0.28.0 from the
+// @scure/bip39 and @scure/base 2.3.0 -- the exact packages the private offline
+// vault lockfile pins for vault-sweep.mjs -- bundled by esbuild 0.28.0 from the
 // ten-line entry file transfer-crypto.entry.mjs, NOT minified, so it can be
 // read. Rebuild from THIS directory (the paths esbuild writes into its comments
 // are relative to it, so another directory gives other bytes):
 //
-//   cd contrib/vault && npm ci && cd ../admin-panel
-//   NODE_PATH=../vault/node_modules npx esbuild@0.28.0 transfer-crypto.entry.mjs \
+//   cd D:\pc.am\vault && npm ci
+//   NODE_PATH=D:\pc.am\vault\node_modules npx esbuild@0.28.0 transfer-crypto.entry.mjs \
 //     --bundle --format=iife --global-name=PCoinCrypto --platform=browser \
 //     --target=es2022 --charset=utf8 --legal-comments=inline \
 //     --outfile=transfer-crypto.bundle.js
 //
-//   (PowerShell: $env:NODE_PATH='../vault/node_modules'; then the same npx line.)
+//   (PowerShell: $env:NODE_PATH='D:\pc.am\vault\node_modules'; then the same npx line.)
 //
 // SHA-256 of the committed bundle:
 //   eba0ad718e3ebb20aba9834a4d69956efdd701eaf38cec07150021cbd269b632
