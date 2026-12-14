@@ -130,7 +130,16 @@ export function exchangeSection({ base, creds, actor, sendLogPath = null,
     const o = r.json;
     const l = o.liability;
     const q = o.queue;
-    const late = q.oldestAgeSeconds !== null && q.oldestAgeSeconds >= 36 * 3600;
+    const missedWeekend = (ageSec) => {
+      if (ageSec == null || ageSec <= 0) return false;
+      const nowSec = Math.floor(Date.now() / 1000);
+      const created = nowSec - ageSec;
+      const wday = (new Date(created * 1000).getUTCDay() + 6) % 7;
+      const dayStart = Math.floor(created / 86400) * 86400;
+      const deadline = dayStart + ((7 - wday) + (wday >= 5 ? 7 : 0)) * 86400;
+      return nowSec >= deadline;
+    };
+    const late = missedWeekend(q.oldestAgeSeconds);
     const rec = o.lastReconcile;
     const bots = o.lastBots;
     return `
@@ -149,7 +158,7 @@ export function exchangeSection({ base, creds, actor, sendLogPath = null,
           ? form('setting', hidden('key', 'exchange_open') + hidden('type', 'bool') + hidden('value', 'false'), 'Close to the public')
           : `<p class="muted">Opening is a public-surface change: create the exchange.pc.am DNS record, drop "tls internal" from its Caddy site, and publish the pc.am page and an owner-approved announcement with it.</p>
              ${form('setting', hidden('key', 'exchange_open') + hidden('type', 'bool') + hidden('value', 'true'), 'OPEN to the public', true)}`}</div>
-      <div class="card"><h2>Withdrawals</h2><p${late ? ' class="bad"' : ''}><b>${q.open}</b> open, oldest ${esc(age(q.oldestAgeSeconds))}${late ? ' — the site promises 48 hours' : ''}.
+      <div class="card"><h2>Withdrawals</h2><p${late ? ' class="bad"' : ''}><b>${q.open}</b> open, oldest ${esc(age(q.oldestAgeSeconds))}${late ? ' — missed the weekend payout batch' : ' (payouts on weekends)'}.
         <a href="${self}?view=withdrawals">Open the queue</a></p></div>
       <div class="card"><h2>What you owe</h2><table>
         <tr><td style="width:40%">USD owed to users</td><td><b>${esc(l.usdOwedToUsers)}</b></td></tr>
@@ -333,7 +342,7 @@ export function exchangeSection({ base, creds, actor, sendLogPath = null,
           <tr><td>To address</td><td style="font-size:16px">${payable(w) ? mono(w.address) : mono(maskAddr(w.address))}</td></tr>
           <tr><td>${payable(w) ? 'Scan to pay' : 'Payment'}</td><td>${payQr(w)}</td></tr>
           <tr><td>Fee charged to the user</td><td>${esc(w.fee)}</td></tr>
-          <tr><td>Waiting</td><td${w.ageSeconds >= 36 * 3600 && payable(w) ? ' class="bad"' : ''}>${esc(age(w.ageSeconds))}${payable(w) ? ' (promised within 48 h)' : ''}</td></tr>
+          <tr><td>Waiting</td><td${payable(w) && (() => { const n = Math.floor(Date.now() / 1000); const c = n - (w.ageSeconds || 0); const wd = (new Date(c * 1000).getUTCDay() + 6) % 7; return n >= Math.floor(c / 86400) * 86400 + ((7 - wd) + (wd >= 5 ? 7 : 0)) * 86400; })() ? ' class="bad"' : ''}>${esc(age(w.ageSeconds))}${payable(w) ? ' (payouts on weekends)' : ''}</td></tr>
           <tr><td>Requested from</td><td>${geoCell(w)}</td></tr>
           <tr><td>Balance came from</td><td>${w.sources.pcnDepositsCredited} PCN deposit(s), ${w.sources.usdDepositsCredited} USD deposit(s), ${w.sources.trades} trade(s)</td></tr>
           ${w.txid ? `<tr><td>Txid</td><td>${mono(w.txid)}</td></tr>` : ''}

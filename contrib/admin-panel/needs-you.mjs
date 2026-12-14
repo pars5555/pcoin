@@ -144,12 +144,18 @@ export function needsYou({ svcs = [], tasks = [], exOver = null, wrap = null, wo
     const q = o.queue || {};
 
     if (q.open > 0) {
-      // 48 hours is the promise made to users on the site.
-      const late = typeof q.oldestAgeSeconds === 'number' && q.oldestAgeSeconds > 172800;
+      // Payouts are sent by hand in weekend batches (Sat-Sun UTC).
+      const late = typeof q.oldestAgeSeconds === 'number' && (() => {
+        const nowSec = Math.floor(Date.now() / 1000);
+        const created = nowSec - q.oldestAgeSeconds;
+        const wd = (new Date(created * 1000).getUTCDay() + 6) % 7;
+        const deadline = Math.floor(created / 86400) * 86400 + ((7 - wd) + (wd >= 5 ? 7 : 0)) * 86400;
+        return nowSec >= deadline;
+      })();
       add('action',
         `${q.open} withdrawal${q.open === 1 ? '' : 's'} waiting for you to pay`,
         `Oldest has been waiting ${hours(q.oldestAgeSeconds)}`
-        + (late ? ' — PAST the 48 hour promise on the site.' : ' of the 48 hours promised.')
+        + (late ? ' — PAST the weekend payout batch.' : ' — due in the weekend payout batch.')
         + ' The exchange holds no spending key; only you can send this.',
         `${base}/exchange?view=withdrawals`);
     }
