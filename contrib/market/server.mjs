@@ -533,7 +533,7 @@ async function saleGate(usd = null, email = null) {
   // The master switch, checked first: an operator turning sales off means off,
   // regardless of what every other signal says.
   if (!S.get('saleOpen')) {
-    return { open: false, reason: 'sales are paused by the operator.' };
+    return { open: false, reason: 'direct buying on market.pc.am has moved to https://exchange.pc.am — please buy PCN on the exchange order book.' };
   }
   const st = await L.ladderState();
 

@@ -251,8 +251,7 @@ DISCORD_COMMUNITY_TEXT = (
     "💬 **Telegram Group (Chat & Support):** https://t.me/PCoinPCNChat\n"
     "🎮 **Discord Server:** https://discord.gg/dGmdwJkb9f\n"
     "🌐 **Official Website:** https://pc.am\n\n"
-    "🛒 **Market (Buy PCN):** https://market.pc.am\n"
-    "📈 **Exchange (PCN/USD):** https://exchange.pc.am"
+    "📈 **Buy / Trade PCN (Exchange):** https://exchange.pc.am"
 )
 
 LINK_CMD_RE = re.compile(

@@ -162,8 +162,7 @@ COMMUNITY_TEXT = (
     "<i>(Mining setup, help, wallet support & chat)</i>\n\n"
     "🌐 <b>Official Website:</b> https://pc.am\n"
     "<i>(Downloads, documentation & explorer)</i>\n\n"
-    "🛒 <b>Market (Buy PCN):</b> https://market.pc.am\n"
-    "📈 <b>Exchange (Order Book):</b> https://exchange.pc.am"
+    "📈 <b>Buy / Trade PCN (Exchange):</b> https://exchange.pc.am"
 )
 
 COMMUNITY_BUTTONS = json.dumps({"inline_keyboard": [
@@ -176,17 +175,14 @@ COMMUNITY_BUTTONS = json.dumps({"inline_keyboard": [
         {"text": "🌐 Official Website", "url": "https://pc.am"},
     ],
     [
-        {"text": "🛒 Buy PCN (Market)", "url": "https://market.pc.am"},
-        {"text": "📈 Exchange (pc.am)", "url": "https://exchange.pc.am"},
+        {"text": "📈 Buy / Trade PCN (exchange.pc.am)", "url": "https://exchange.pc.am"},
     ],
 ]})
 
 BUY_TEXT = (
     "💰 <b>How to Buy PCoin (PCN)</b>\n\n"
-    "🛒 <b>market.pc.am:</b> Buy PCN directly and pay with USDT or any coin NOWPayments accepts. "
-    "The PCN is sent to your own address once the payment confirms.\n"
-    "👉 https://market.pc.am\n\n"
-    "📈 <b>exchange.pc.am:</b> The PCN/USD order book. Buy from other people at their price, or sell yours.\n"
+    "📈 <b>exchange.pc.am:</b> Deposit USDT or any crypto supported by NOWPayments, "
+    "buy PCN on the PCN/USD order book (0% maker / 0.2% taker), and withdraw to your own wallet.\n"
     "👉 https://exchange.pc.am\n\n"
     "<b>Official PCoin Communities & Links:</b>\n"
     "📢 Channel: https://t.me/PCoinPCN\n"
@@ -195,8 +191,7 @@ BUY_TEXT = (
     "🌐 Website: https://pc.am"
 )
 BUY_BUTTONS = json.dumps({"inline_keyboard": [
-    [{"text": "Buy on market.pc.am", "url": "https://market.pc.am"}],
-    [{"text": "Trade on exchange.pc.am", "url": "https://exchange.pc.am"}],
+    [{"text": "📈 Buy PCN on exchange.pc.am", "url": "https://exchange.pc.am"}],
     [{"text": "📢 Channel", "url": "https://t.me/PCoinPCN"},
      {"text": "🎮 Discord", "url": "https://discord.gg/dGmdwJkb9f"}],
 ]})

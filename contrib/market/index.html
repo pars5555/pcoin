@@ -9,6 +9,7 @@
    desk used to land on "Buy PCoin with crypto" with the form at the bottom. */
 #ssoNote{display:none;color:var(--dim,#9aa2b8);margin:.2rem 0 1.2rem}
 body.sso #lede,body.sso .grid,body.sso #calcPanel,body.sso #app,body.sso footer{display:none}
+body.moved #lede,body.moved .grid,body.moved #calcPanel,body.moved #legacyBuy,body.moved footer{display:none}
 body.sso #ssoNote{display:block}
 .xconfirm-back{position:fixed;inset:0;background:rgba(5,8,16,.62);display:flex;align-items:center;
 justify-content:center;z-index:9999;padding:16px}
@@ -32,7 +33,8 @@ border:1px solid var(--border,#2a3346);background:transparent;color:inherit}
     </div>
   </header>
 
-  <h1 id="title">Buy PCoin with crypto</h1>
+  <h1 id="title">PCoin account</h1>
+  <noscript><div class="panel" style="border-color:var(--accent,#2dd4bf)"><b>Buying PCN has moved to <a href="https://exchange.pc.am">exchange.pc.am</a>.</b></div></noscript>
   <p id="ssoNote"></p>
   <!-- Deliberately true however the price is set: the script below replaces it
        with the description of the pricing actually in force, read from
@@ -127,7 +129,12 @@ border:1px solid var(--border,#2a3346);background:transparent;color:inherit}
       <button id="evBtn" onclick="resendVerify(true)" style="margin-top:.6rem">Send confirmation email</button>
       <div class="msg" id="evMsg"></div>
     </div>
-    <div class="panel">
+    <div id="movedBanner" class="panel" style="border-color:var(--accent,#2dd4bf)">
+      <h2 style="margin-top:0">Buying PCN has moved to exchange.pc.am</h2>
+      <p style="color:var(--dim);margin:.4rem 0 1rem">Direct PCN purchases are now consolidated on the PCoin Exchange order book. Deposit USDT or supported crypto, buy PCN on the book, and withdraw to your own wallet.</p>
+      <a class="btn-sm" href="https://exchange.pc.am" style="padding:8px 16px;font-size:14px">Go to exchange.pc.am &rarr;</a>
+    </div>
+    <div id="legacyBuy" class="panel" hidden>
       <h2>Buy PCN</h2>
       <label for="usd">Amount in USD</label>
       <!-- No min/value typed in here. Both were hardcoded to 10 while the real
@@ -292,9 +299,17 @@ const SSO_APP = NEXT.startsWith('https://wrapdesk.pc.am/')
 if (SSO_APP) {
   document.body.classList.add('sso');
   $('title').textContent = 'Sign in to continue to ' + SSO_APP.name;
-  $('ssoNote').textContent = 'Use your market.pc.am account — the same one works for the market, '
-    + 'the exchange and the wrap desk. No account yet? Choose “Create account”.';
+  $('ssoNote').textContent = 'Use your PCoin account — the same sign-in works for '
+    + 'exchange.pc.am and wrapdesk.pc.am. No account yet? Choose “Create account”.';
   document.title = 'Sign in — PCoin';
+} else {
+  const SHOW_ORDERS = new URL(location.href).searchParams.get('orders') === '1';
+  if (!RESET_TOKEN && !VERIFY_TOKEN && !SHOW_ORDERS) {
+    location.replace('https://exchange.pc.am');
+  }
+  document.body.classList.add('moved');
+  $('title').textContent = SHOW_ORDERS ? 'Past market orders' : 'PCoin account';
+  document.title = 'PCoin account';
 }
 
 function showTab(m) {
@@ -497,7 +512,7 @@ async function refresh() {
     // "please confirm" text above would contradict it.
     if (verifyNote === 'ok' && me.emailVerified) {
       $('evBanner').hidden = false; $('evAsk').hidden = true; $('evBtn').hidden = true;
-      show($('evMsg'), 'ok', 'Your email is confirmed and your account is active. Welcome!');
+      show($('evMsg'), 'ok', 'Your email is confirmed and your account is active. You can now sign in and buy PCN on exchange.pc.am.');
     }
     // Already signed in here: carry straight on to the app that asked -- but
     // NOT for a flow that must re-prompt for email+password (the exchange).

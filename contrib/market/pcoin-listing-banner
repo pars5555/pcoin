@@ -618,12 +618,12 @@ def caption(count, usd, target, as_of_utc):
     return (
         "<b>%s</b>\n"
         "%s  <b>%s</b> / %s\n\n"
-        "Every <b>$20+</b> purchase counts as one: on <a href=\"%s\">market.pc.am</a>, or on exchange.pc.am "
+        "Every <b>$20+</b> PCN purchase on <a href=\"https://exchange.pc.am\">exchange.pc.am</a> counts as one "
         "once the PCN is withdrawn to your own wallet. "
         "At <b>%s</b>, PCoin goes on a tracked exchange.\n"
         "<i>%s purchases · $%s bought · as of %s UTC · read live, not typed in · "
         "no price promises</i>"
-    ) % (BANNER_MARKER, bar, format(count, ","), format(target, ","), MARKET_URL,
+    ) % (BANNER_MARKER, bar, format(count, ","), format(target, ","),
          format(target, ","), format(count, ","), format(usd, ",.0f"), as_of_utc)
 
 
@@ -670,11 +670,11 @@ def widget_text(count, usd, target, as_of_utc):
         # purchase counts when the buyer takes the PCN to their own wallet, and
         # a line saying every exchange purchase counts would be a promise the
         # number does not keep.
-        "<i>Every $20+ purchase counts: on <a href=\"%s\">market.pc.am</a>, or on exchange.pc.am once "
+        "<i>Every $20+ PCN purchase on <a href=\"https://exchange.pc.am\">exchange.pc.am</a> counts once "
         "the PCN is withdrawn to your own wallet. No price promises.  \u00b7  "
         "<a href=\"https://t.me/PCoinPCNChat\">Questions? Ask in the chat</a></i>"
     ) % (bar, pct, BANNER_MARKER, format(count, ","), format(target, ","),
-         format(usd, ",.0f"), as_of_utc, MARKET_URL)
+         format(usd, ",.0f"), as_of_utc)
 
 
 # ----------------------------------------------------------------- telegram -
