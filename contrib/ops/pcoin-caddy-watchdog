@@ -38,12 +38,16 @@ notify() {
   # config.json; this shell script had no such fallback.
   chat=$(sed -n 's/^MARKET_CHAT=//p' "$CONF" | head -1)
   [ -n "$chat" ] || chat=$(sed -n 's/^ALERT_CHAT=//p' "$CONF" | head -1)
-  [ -n "$tok" ] && [ -n "$chat" ] || return
-  curl -s --max-time 10 -o /dev/null -X POST \
-    "https://api.telegram.org/bot$tok/sendMessage" \
-    -H 'content-type: application/json' \
-    -d "$(printf '{"chat_id":"%s","parse_mode":"HTML","text":%s}' "$chat" \
-          "$(printf '%s' "$1" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))')")"
+  [ -n "$tok" ] && [ -n "$chat" ] || { logger -t pcoin-caddy-watchdog "no token or chat in $CONF, not told: $1"; return; }
+  # The address holds the bot token, so it goes in on standard input: arguments
+  # are readable by every local user. -f: a refused message is HTTP 400, which
+  # curl calls a success without it.
+  printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$tok" \
+    | curl -sf --max-time 10 -o /dev/null -X POST --config - \
+      -H 'content-type: application/json' \
+      -d "$(printf '{"chat_id":"%s","parse_mode":"HTML","text":%s}' "$chat" \
+            "$(printf '%s' "$1" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))')")" \
+    || logger -t pcoin-caddy-watchdog "Telegram did not take the message: $1"
 }
 
 if probe; then

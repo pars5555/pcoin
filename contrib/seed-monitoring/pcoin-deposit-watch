@@ -38,8 +38,19 @@
 # still runs and logs -- a monitor that dies because it cannot report is worse
 # than one that reports nowhere.
 #
-# Exit code is 0 unless the script itself broke. A detected problem is an alert,
-# not a non-zero exit: cron mail on top of a Telegram alert is just noise.
+# A detected problem is an alert, not a non-zero exit. The exit code says only
+# whether this script did its own job:
+#   0  every rail was looked at, and every alert it raised reached the channel
+#   2  at least one alert did not arrive; the next run raises it again
+#   1  the script itself broke
+#
+# NOTHING FROM AN APP'S SETTINGS FILE IS EVER RUN. This runs as root, and the
+# settings files of the websites it watches belong to the web server's user.
+# Until 2026-12-23 their database logins were read with `eval`, so whoever could
+# write such a file -- a hacked website is enough -- could run commands as root,
+# on a host that holds every backup and the key to every other server. The
+# values are now read as text (db_login), and passwords travel in the
+# environment, never as an argument that `ps` shows to every local user.
 
 set -u
 
@@ -63,13 +74,44 @@ STALE_SECONDS="${STALE_SECONDS:-900}"      # 15 min; watchers tick every 60 s
 HOLD_TICKS="${HOLD_TICKS:-30}"             # how many ticks the holding check judges
 HOLD_MIN_TICKS="${HOLD_MIN_TICKS:-10}"     # fewer than this is UNKNOWN, not healthy
 HOLD_PCT="${HOLD_PCT:-80}"                 # alert when this % of them credited nothing
-STUCK_HOURS="${STUCK_HOURS:-6}"            # 6 conf is ~1 h, so 6 h is well past
+STUCK_HOURS="${STUCK_HOURS:-6}"            # 3 confirmations take ~30 min, so 6 h is well past
 PROBLEMS=0
+UNSENT=0
+now=$(date +%s)
 
 log() { logger -t pcoin-deposit-watch -- "$*" 2>/dev/null || printf '%s\n' "$*"; }
 
-alert() {   # alert <subject> <body>
+# ONE PROBLEM, ONE MESSAGE, AND THEN ONE EVERY SIX HOURS.
+#
+# pcoin-notify holds back a text it has already sent. Most texts here carry a
+# figure that moves -- "has not run for 21 min", "failing for 7 checks" -- so to
+# it every run was a new alert, and a checker that stopped for a day would have
+# posted 288 of them. So each problem has a name, and pcoin-notify is told that
+# name plus the moment the problem began (ALERT_KEY) instead of comparing texts.
+#
+# The moment matters: the same problem coming back an hour after it cleared is a
+# new event and is told at once. `closed` is what ends an event, and it belongs
+# on the branch where the check PASSED -- never on "could not tell".
+OPEN_DIR="${STATE_DIR:-/var/lib/pcoin-deposit-watch}/open"
+mkdir -p "$OPEN_DIR" 2>/dev/null || true
+_open_file() { printf '%s/%s' "$OPEN_DIR" "$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')"; }
+closed() { rm -f "$(_open_file "$1")" 2>/dev/null || true; }
+# Not writable? Then every run counts as the beginning: too many messages, never
+# too few.
+open_since() {
+    local f t
+    f=$(_open_file "$1")
+    t=$(cat "$f" 2>/dev/null)
+    case "$t" in
+        ''|*[!0-9]*) t=$now; { printf '%s' "$t" > "$f"; } 2>/dev/null || true ;;
+    esac
+    printf '%s' "$t"
+}
+
+alert() {   # alert <subject> <body> [<name of the problem> [<what makes it a new one>]]
     PROBLEMS=$((PROBLEMS + 1))
+    local key=""
+    [ -n "${3:-}" ] && key="deposit-watch:$3:$(open_since "$3"):${4:-}"
     # Every PCoin alert opens with a severity colour (🟢 fine, 🟡 watch, 🔴 act
     # now). The common messages below carry their own; anything still worded
     # the old way gets one from its subject, so no alert arrives uncoloured.
@@ -86,7 +128,25 @@ alert() {   # alert <subject> <body>
     # these bodies is meant as Markdown, so escape the four markup characters.
     local body
     body=$(printf '%s' "$2" | sed 's/[_*`[]/\\&/g')
-    [ -x "$NOTIFY" ] && "$NOTIFY" "$subj" "$body" >/dev/null 2>&1
+    # pcoin-notify exits 0 only when the message is in the channel.
+    if [ -x "$NOTIFY" ] && ALERT_KEY="$key" "$NOTIFY" "$subj" "$body" >/dev/null 2>&1; then return 0; fi
+    UNSENT=$((UNSENT + 1))
+    log "NOT DELIVERED, the next run raises it again: $subj"
+    return 1
+}
+
+# broken <label> <what could not be read> <tech line>
+#
+# THE CHECK COULD NOT RUN. That is not "no stuck payments" and not "a payment is
+# stuck", and it is the one answer a monitor must never keep to itself: every
+# branch below that cannot read something ends here.
+broken() {
+    alert "🟡 $1: its PCN payments cannot be checked" \
+          "$2 It may be perfectly fine -- this check itself failed, so until it works again nobody would notice a stuck payment on $1.
+Customers affected: unknown.
+What to do: nothing if the next check (in 5 min) clears it. If it repeats, repair what the last line names.
+—
+tech: PCN monitor BROKEN: $1. $3"
 }
 
 # plain_reason <raw reason>  ->  PR (plain words), PR_TODO (what to do)
@@ -144,6 +204,7 @@ _err_file() {   # _err_file <key>
 # alerted at once -- the tolerance silently gone for good.
 err_clear() {   # a tick succeeded: the run of failures, if any, is over
     rm -f "$(_err_file "$1")" 2>/dev/null || true
+    closed "$1"
 }
 
 alert_persistent() {   # alert_persistent <key> <subject> <body> [<tech line> [<what to do>]]
@@ -158,9 +219,9 @@ alert_persistent() {   # alert_persistent <key> <subject> <body> [<tech line> [<
 Failing for $n checks in a row (about $((n * 5)) min).${5:+
 What to do: $5}
 —
-$4"
+$4" "$1"
         else
-            alert "$2" "$3 (failing for $n consecutive checks)"
+            alert "$2" "$3 (failing for $n consecutive checks)" "$1"
         fi
     else
         # Logged, never silent -- the journal carries it and the next tick
@@ -193,11 +254,55 @@ RAILS_EXPECTED="${RAILS_EXPECTED:-checker webbuilderbot aicontrol 3dmodels.pc.am
 RAILS_SEEN=""
 seen_rail() { RAILS_SEEN="$RAILS_SEEN $1"; }
 
-now=$(date +%s)
+# age_of <unix time>  -- seconds since then, EMPTY when it is not a whole number.
+#
+# An arithmetic error in bash abandons the whole rail block it happens in, and
+# the script goes on with the next one: an unreadable time would have skipped
+# every check of that rail without a word.
+age_of() {
+    local t="${1%%.*}"
+    case "$t" in ''|*[!0-9]*) return 0 ;; esac
+    printf '%s' "$((now - t))"
+}
+
+# db_login <config.json>  -- sets u, p and db from an app's settings file, or
+# leaves u empty. Read as text, one value per line. Never eval (see the header).
+db_login() {
+    u=""; p=""; db=""
+    { IFS= read -r u; IFS= read -r p; IFS= read -r db; } < <(python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+v = [str(d[k]) for k in ("db_user", "db_pass", "db_name")]
+if any("\n" in x for x in v):
+    raise SystemExit(1)
+print("\n".join(v))' "$1" 2>/dev/null)
+    [ -n "$u" ] && [ -n "$db" ] || { u=""; p=""; db=""; }
+}
+
+# env_login <file>  -- the same from a KEY=value file.
+env_login() {
+    u=$(sed -n 's/^DB_USER=//p' "$1" 2>/dev/null | head -1 | tr -d '\r')
+    p=$(sed -n 's/^DB_PASS=//p' "$1" 2>/dev/null | head -1 | tr -d '\r')
+    db=$(sed -n 's/^DB_NAME=//p' "$1" 2>/dev/null | head -1 | tr -d '\r')
+    [ -n "$u" ] && [ -n "$db" ] || { u=""; p=""; db=""; }
+}
+
+# hb_field <heartbeat json> <at|ok|last_error|skipped>  -- empty when unreadable.
+hb_field() {
+    printf '%s' "$1" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+k = sys.argv[1]
+if k == "skipped":
+    print(",".join((d.get("summary") or {}).get("skipped") or []))
+else:
+    v = d.get(k)
+    print("" if v is None else v)' "$2" 2>/dev/null
+}
 
 # mysql_q <user> <pass> <db> <sql>  -- one scalar, empty on any failure.
 mysql_q() {
-    mysql -h127.0.0.1 -u"$1" -p"$2" "$3" -N -B --raw -e "$4" 2>/dev/null
+    MYSQL_PWD="$2" mysql -h127.0.0.1 -u"$1" "$3" -N -B --raw -e "$4" 2>/dev/null
 }
 
 # sqlite_q <dbfile> <sql>  -- one scalar, empty on any failure.
@@ -229,7 +334,16 @@ check_heartbeat() {
 Customers affected: unknown.
 What to do: nothing if the next check (in 5 min) clears it. If it repeats, look at $label's payment checker.
 —
-tech: PCN watcher unreadable: $label. $extra"
+tech: PCN watcher unreadable: $label. $extra" "heartbeat-unreadable-$label"
+        return
+    fi
+    closed "heartbeat-unreadable-$label"
+    # A heartbeat from the future can never become old. webai wrote milliseconds
+    # for seconds until 2026-09-06: its age was about -1.8e12, the check below
+    # could not fire, and a dead watcher would have read as healthy.
+    if [ "$age" -lt -3600 ]; then
+        broken "$label" "The time in the heartbeat of $label's payment checker lies in the future, so a checker that stopped would look healthy." \
+               "The heartbeat of $label is more than an hour ahead of this server's clock -- milliseconds instead of seconds?"
         return
     fi
     if [ "$age" -gt "$STALE_SECONDS" ]; then
@@ -238,7 +352,9 @@ tech: PCN watcher unreadable: $label. $extra"
 Customers affected: yes -- anyone paying $label in PCN waits. Nothing is lost; it credits them once the checker runs again.
 What to do: restart the payment checker. $extra
 —
-tech: PCN watcher STOPPED: $label"
+tech: PCN watcher STOPPED: $label" "stopped-$label"
+    else
+        closed "stopped-$label"
     fi
 }
 
@@ -254,14 +370,28 @@ tech: PCN watcher STOPPED: $label"
 # threshold of 25. It stayed quiet for the whole 2026-08-30 outage. The summary
 # line is the one carrying `seen=`, so that is what a tick is counted by.
 check_holding() {
-    local label="$1" logf="$2" ticks held reason
-    [ -r "$logf" ] || return 0          # readability is already alerted on by check_heartbeat
+    local label="$1" logf="$2" ticks held reason lines
+    if [ ! -r "$logf" ]; then
+        broken "$label" "The log of $label's payment checker cannot be read, so \"it runs but credits nothing\" would go unnoticed." \
+               "Unreadable: $logf"
+        return
+    fi
     local recent
+    lines=$(tail -n 400 "$logf" 2>/dev/null | wc -l)
     recent=$(tail -n 400 "$logf" 2>/dev/null | grep 'seen=' | tail -n "$HOLD_TICKS")
     ticks=$(printf '%s\n' "$recent" | grep -c 'seen=')
     held=$(printf '%s\n' "$recent" | grep -c 'skipped=')
-    # Too few ticks to judge is UNKNOWN, not healthy: say nothing rather than pass.
-    [ "${ticks:-0}" -ge "$HOLD_MIN_TICKS" ] || return 0
+    if [ "${ticks:-0}" -lt "$HOLD_MIN_TICKS" ]; then
+        # Too few ticks to judge is UNKNOWN, not healthy. Right after the log is
+        # rotated that is normal and clears by itself. A log with plenty of lines
+        # and hardly a tick among them is not: the line this counts has changed,
+        # and the check would stay silent for ever.
+        if [ "${lines:-0}" -ge 200 ]; then
+            broken "$label" "The log of $label's payment checker no longer looks the way this check expects, so \"it runs but credits nothing\" would go unnoticed." \
+                   "Fewer than $HOLD_MIN_TICKS of the last 400 lines of $logf carry seen="
+        fi
+        return
+    fi
     if [ "$held" -ge $(( ticks * HOLD_PCT / 100 )) ]; then
         reason=$(printf '%s\n' "$recent" | grep -o 'skipped=[^ ]*' | tail -1)
         plain_reason "$reason"
@@ -270,7 +400,9 @@ check_holding() {
 Customers affected: yes, if anyone pays $label in PCN now -- they wait. Nothing is lost; the payment is credited once this clears.
 What to do: $PR_TODO
 —
-tech: PCN watcher HOLDING: $label ($reason). Alive, exiting clean, settling no money."
+tech: PCN watcher HOLDING: $label ($reason). Alive, exiting clean, settling no money." "holding-$label" "$reason"
+    else
+        closed "holding-$label"
     fi
 }
 
@@ -293,8 +425,8 @@ check_deposits() {
         # An empty result is a FAILED query, not "no stuck deposits". Saying
         # nothing here would be the monitor reproducing the bug it is watching
         # for: a check that cannot run reported as a check that passed.
-        alert "PCN monitor BROKEN: $label" \
-              "The stuck-deposit query returned nothing against $db.$tbl. Assume deposits are UNMONITORED on $label until this is fixed."
+        broken "$label" "The list of $label's waiting payments could not be read." \
+               "The stuck-deposit query returned nothing against $db.$tbl"
     elif [ "$stuck" -gt 0 ]; then
         local detail
         detail=$(mysql_q "$u" "$p" "$db" \
@@ -305,7 +437,9 @@ check_deposits() {
 Customers affected: yes.
 What to do: open $label's admin and look at these deposits; its payment-checker log says why it holds them.
 —
-tech: PCN deposit STUCK: $label (status seen or confirming). $detail"
+tech: PCN deposit STUCK: $label (status seen or confirming). $detail" "stuck-$label" "$stuck"
+    else
+        closed "stuck-$label"
     fi
 
     # The three integrations mark a post-credit reorg THREE different ways, and
@@ -327,8 +461,8 @@ tech: PCN deposit STUCK: $label (status seen or confirming). $detail"
     done
 
     if [ -z "$reorged" ]; then
-        alert "PCN monitor BROKEN: $label" \
-              "No reorg marker on $db.$tbl could be evaluated (tried reorg_flagged_at, reorg_flagged, note LIKE 'REORG %'). A credited deposit could leave the chain on $label and nothing would notice."
+        broken "$label" "Whether a credited payment later left the chain could not be read." \
+               "No reorg marker on $db.$tbl could be evaluated (tried reorg_flagged_at, reorg_flagged, note LIKE 'REORG %')"
     elif [ "$reorged" -gt 0 ]; then
         alert "PCN REORG on credited deposit: $label" \
               "$reorged credited deposit(s) flagged as reorged. Credit was NOT reversed automatically -- a human decides. Review before the balance is spent."
@@ -353,7 +487,7 @@ check_deposits_sqlite() {
     local label="$1" dbf="$2" tbl="$3" seen="$4"
 
     if [ ! -r "$dbf" ]; then
-        alert "PCN monitor BROKEN: $label"               "Cannot read $label's deposit database at $dbf. Assume deposits are UNMONITORED on $label until this is fixed."
+        broken "$label" "Its payment database cannot be read." "Unreadable: $dbf"
         return
     fi
 
@@ -363,7 +497,8 @@ check_deposits_sqlite() {
     if [ -z "$stuck" ]; then
         # An empty result is a FAILED query, not "no stuck deposits". Saying
         # nothing here would be the monitor reproducing the bug it watches for.
-        alert "PCN monitor BROKEN: $label"               "The stuck-deposit query returned nothing against $dbf. Assume deposits are UNMONITORED on $label until this is fixed."
+        broken "$label" "The list of $label's waiting payments could not be read." \
+               "The stuck-deposit query returned nothing against $dbf"
     elif [ "$stuck" -gt 0 ]; then
         local detail
         detail=$(sqlite_q "$dbf"             "SELECT group_concat(s, '; ') FROM (SELECT substr(txid,1,12) || ' h' || COALESCE(block_height,'?') || ' ' || status AS s
@@ -373,7 +508,9 @@ check_deposits_sqlite() {
 Customers affected: yes.
 What to do: open $label's admin and look at these deposits; its payment-checker log says why it holds them.
 —
-tech: PCN deposit STUCK: $label (status not credited or rejected). $detail"
+tech: PCN deposit STUCK: $label (status not credited or rejected). $detail" "stuck-$label" "$stuck"
+    else
+        closed "stuck-$label"
     fi
 
     # This rail marks a post-credit reorg with reorg_flagged_at -- the cleanest
@@ -382,17 +519,23 @@ tech: PCN deposit STUCK: $label (status not credited or rejected). $detail"
     local reorged
     reorged=$(sqlite_q "$dbf" "SELECT COUNT(*) FROM $tbl WHERE status='credited' AND reorg_flagged_at IS NOT NULL;")
     if [ -z "$reorged" ]; then
-        alert "PCN monitor BROKEN: $label"               "The reorg marker on $dbf ($tbl.reorg_flagged_at) could not be evaluated. A credited deposit could leave the chain on $label and nothing would notice."
+        broken "$label" "Whether a credited payment later left the chain could not be read." \
+               "$tbl.reorg_flagged_at in $dbf could not be evaluated"
     elif [ "$reorged" -gt 0 ]; then
-        alert "PCN REORG on credited deposit: $label"               "$reorged credited deposit(s) flagged as reorged. Credit was NOT reversed automatically -- a human decides. Review before the balance is spent."
+        alert "PCN REORG on credited deposit: $label" \
+              "$reorged credited deposit(s) flagged as reorged. Credit was NOT reversed automatically -- a human decides. Review before the balance is spent."
     fi
 
     # Money that arrived at an address whose user is gone. The watcher records
     # and holds it; nothing else would ever surface it.
     local orphan
     orphan=$(sqlite_q "$dbf" "SELECT COUNT(*) FROM $tbl WHERE chat_id IS NULL AND status NOT IN ('credited','rejected');")
-    if [ -n "$orphan" ] && [ "$orphan" -gt 0 ]; then
-        alert "PCN deposit ORPHANED: $label"               "$orphan deposit(s) arrived at an issued address with no user bound to it. The money is on chain and cannot be credited to anybody until a human decides whose it is."
+    if [ -z "$orphan" ]; then
+        broken "$label" "Whether a payment arrived for a user who no longer exists could not be read." \
+               "The orphan query (chat_id IS NULL) returned nothing against $dbf"
+    elif [ "$orphan" -gt 0 ]; then
+        alert "PCN deposit ORPHANED: $label" \
+              "$orphan deposit(s) arrived at an issued address with no user bound to it. The money is on chain and cannot be credited to anybody until a human decides whose it is."
     fi
 
     # A deposit credited over a 30-day cap, uncorroborated, or while floor
@@ -401,8 +544,12 @@ tech: PCN deposit STUCK: $label (status not credited or rejected). $detail"
     # nobody reads is the same as no flag.
     local flagged
     flagged=$(sqlite_q "$dbf" "SELECT COUNT(*) FROM $tbl WHERE flagged_reason IS NOT NULL AND credited_at > $(( now - 86400 ));")
-    if [ -n "$flagged" ] && [ "$flagged" -gt 0 ]; then
-        alert "PCN deposit FLAGGED: $label"               "$flagged deposit(s) were credited WITH A FLAG in the last 24h (over-cap, uncorroborated or floor-parity). They were credited on purpose; a human should look at why."
+    if [ -z "$flagged" ]; then
+        broken "$label" "Which payments were credited with a warning could not be read." \
+               "The flagged_reason query returned nothing against $dbf"
+    elif [ "$flagged" -gt 0 ]; then
+        alert "PCN deposit FLAGGED: $label" \
+              "$flagged deposit(s) were credited WITH A FLAG in the last 24h (over-cap, uncorroborated or floor-parity). They were credited on purpose; a human should look at why."
     fi
 }
 
@@ -410,16 +557,15 @@ tech: PCN deposit STUCK: $label (status not credited or rejected). $detail"
 CHK=/var/www/checker_pc_am/config/config.json
 if [ -r "$CHK" ]; then
     seen_rail checker
-    eval "$(python3 -c "
-import json;d=json.load(open('$CHK'))
-print('u=%r;p=%r;db=%r' % (d['db_user'],d['db_pass'],d['db_name']))
-" 2>/dev/null)"
-    if [ -n "${u:-}" ]; then
+    db_login "$CHK"
+    if [ -n "$u" ]; then
         last=$(mysql_q "$u" "$p" "$db" \
             "SELECT JSON_UNQUOTE(JSON_EXTRACT(value,'\$.last_poll_at')) FROM settings WHERE \`key\`='pcoin';")
-        age=""; [ -n "$last" ] && [ "$last" != "null" ] && age=$((now - last))
+        age=$(age_of "$last")
         check_heartbeat "checker.pc.am" "$age" "Cron: /etc/cron.d/checker_pc_am hits /cron every minute."
         check_deposits  "checker.pc.am" "$u" "$p" "$db" pcn_deposits first_seen_at
+    else
+        broken "checker.pc.am" "Its database login could not be read." "No db_user/db_name in $CHK"
     fi
     unset u p db
 fi
@@ -433,18 +579,17 @@ fi
 WBB=${WBB-/var/www/ai-bots/bots/webbuilderbot/config.json}
 if [ -r "$WBB" ]; then
     seen_rail webbuilderbot
-    eval "$(python3 -c "
-import json;d=json.load(open('$WBB'))
-print('u=%r;p=%r;db=%r' % (d['db_user'],d['db_pass'],d['db_name']))
-" 2>/dev/null)"
-    if [ -n "${u:-}" ]; then
+    db_login "$WBB"
+    if [ -n "$u" ]; then
         last=$(mysql_q "$u" "$p" "$db" \
             "SELECT JSON_UNQUOTE(JSON_EXTRACT(value,'\$.last_poll_at')) FROM settings WHERE name='pcoin';")
         [ -z "$last" ] && last=$(mysql_q "$u" "$p" "$db" \
             "SELECT JSON_UNQUOTE(JSON_EXTRACT(value,'\$.last_poll_at')) FROM settings WHERE \`key\`='pcoin';")
-        age=""; [ -n "$last" ] && [ "$last" != "null" ] && age=$((now - last))
+        age=$(age_of "$last")
         check_heartbeat "webbuilderbot" "$age" "Cron: pars crontab runs cron/1min.php every minute."
         check_deposits  "webbuilderbot" "$u" "$p" "$db" pcn_deposits first_seen_at
+    else
+        broken "webbuilderbot" "Its database login could not be read." "No db_user/db_name in $WBB"
     fi
     unset u p db
 fi
@@ -453,16 +598,14 @@ fi
 AIC=/var/www/ai-control-server/.env
 if [ -r "$AIC" ]; then
     seen_rail aicontrol
-    u=$(grep -E '^DB_USER=' "$AIC" | head -1 | cut -d= -f2-)
-    p=$(grep -E '^DB_PASS=' "$AIC" | head -1 | cut -d= -f2-)
-    db=$(grep -E '^DB_NAME=' "$AIC" | head -1 | cut -d= -f2-)
-    if [ -n "${u:-}" ]; then
+    env_login "$AIC"
+    if [ -n "$u" ]; then
         hb=$(mysql_q "$u" "$p" "$db" \
             "SELECT value FROM settings WHERE \`key\`='pcoin_watcher_heartbeat';")
-        last=$(printf '%s' "$hb" | python3 -c "import json,sys;print(json.load(sys.stdin).get('at',''))" 2>/dev/null)
-        okflag=$(printf '%s' "$hb" | python3 -c "import json,sys;print(json.load(sys.stdin).get('ok'))" 2>/dev/null)
-        err=$(printf '%s' "$hb" | python3 -c "import json,sys;print(json.load(sys.stdin).get('last_error') or '')" 2>/dev/null)
-        age=""; [ -n "$last" ] && age=$((now - last))
+        last=$(hb_field "$hb" at)
+        okflag=$(hb_field "$hb" ok)
+        err=$(hb_field "$hb" last_error)
+        age=$(age_of "$last")
         check_heartbeat "aicontrol" "$age" "In-process setInterval in pm2 'ai-control-server' -- pm2 restart revives it."
         if [ "$okflag" = "False" ]; then
             plain_reason "$err"
@@ -474,6 +617,8 @@ Customers affected: yes, if anyone pays aicontrol in PCN now -- they wait. Nothi
             err_clear "aicontrol-erroring"
         fi
         check_deposits "aicontrol" "$u" "$p" "$db" pcn_deposits first_seen_at
+    else
+        broken "aicontrol" "Its database login could not be read." "No DB_USER/DB_NAME in $AIC"
     fi
     unset u p db
 fi
@@ -485,29 +630,17 @@ fi
 WEBAI=/var/www/webai-server/.env
 if [ -r "$WEBAI" ]; then
     seen_rail webai
-    u=$(grep -E '^DB_USER=' "$WEBAI" | head -1 | cut -d= -f2-)
-    p=$(grep -E '^DB_PASS=' "$WEBAI" | head -1 | cut -d= -f2-)
-    db=$(grep -E '^DB_NAME=' "$WEBAI" | head -1 | cut -d= -f2-)
-    if [ -n "${u:-}" ]; then
+    env_login "$WEBAI"
+    if [ -n "$u" ]; then
         hb=$(mysql_q "$u" "$p" "$db" \
             "SELECT value FROM settings WHERE \`key\`='pcoin_watcher_heartbeat';")
-        last=$(printf '%s' "$hb" | python3 -c "import json,sys;print(json.load(sys.stdin).get('at',''))" 2>/dev/null)
-        okflag=$(printf '%s' "$hb" | python3 -c "import json,sys;print(json.load(sys.stdin).get('ok'))" 2>/dev/null)
-        err=$(printf '%s' "$hb" | python3 -c "import json,sys;print(json.load(sys.stdin).get('last_error') or '')" 2>/dev/null)
-        skipped=$(printf '%s' "$hb" | python3 -c "import json,sys;print(','.join(json.load(sys.stdin).get('summary',{}).get('skipped',[])))" 2>/dev/null)
-        age=""; [ -n "$last" ] && age=$((now - last))
+        last=$(hb_field "$hb" at)
+        okflag=$(hb_field "$hb" ok)
+        err=$(hb_field "$hb" last_error)
+        skipped=$(hb_field "$hb" skipped)
+        age=$(age_of "$last")
 
-        # `at` is UNIX SECONDS here. It was milliseconds until 2026-09-06, which
-        # made age about -1.8e12 -- never greater than STALE_SECONDS, so the
-        # staleness alert could not fire and a dead watcher read as healthy.
-        # If age is wildly negative the unit has regressed; say so rather than
-        # silently passing, because that is the failure mode being guarded.
-        if [ -n "$age" ] && [ "$age" -lt -86400 ]; then
-            alert "PCN monitor BROKEN: webai" \
-                  "webai's heartbeat 'at' is $last, which is $((0 - age)) s in the future. It is almost certainly milliseconds instead of seconds, and while that is true the staleness check CANNOT fire. Treat webai as unmonitored until fixed."
-        else
-            check_heartbeat "webai" "$age" "In-process setInterval in docker container 'webai' -- 'docker compose restart' in /var/www/webai-server revives it."
-        fi
+        check_heartbeat "webai" "$age" "In-process setInterval in docker container 'webai' -- 'docker compose restart' in /var/www/webai-server revives it."
 
         if [ "$okflag" = "False" ]; then
             plain_reason "$err"
@@ -527,7 +660,10 @@ Customers affected: yes, if anyone pays webai in PCN now -- they wait. Nothing i
         case ",$skipped," in
             *,disabled,*)
                 issued=$(mysql_q "$u" "$p" "$db" "SELECT COUNT(*) FROM pcn_addresses WHERE user_id IS NOT NULL;")
-                if [ -n "$issued" ] && [ "$issued" -gt 0 ]; then
+                if [ -z "$issued" ]; then
+                    broken "webai" "Its payment checker is switched off, and whether customers already hold a deposit address could not be read." \
+                           "The issued-address query returned nothing against $db.pcn_addresses"
+                elif [ "$issued" -gt 0 ]; then
                     alert "PCN watcher DISABLED: webai" \
                           "webai's watcher reports itself disabled while $issued user(s) already hold a deposit address. Anything they send is landing on chain and is NOT being credited. Re-enable it in the admin Payments page, or take webai out of RAILS_EXPECTED."
                 else
@@ -537,6 +673,8 @@ Customers affected: yes, if anyone pays webai in PCN now -- they wait. Nothing i
         esac
 
         check_deposits "webai" "$u" "$p" "$db" pcn_deposits first_seen_at
+    else
+        broken "webai" "Its database login could not be read." "No DB_USER/DB_NAME in $WEBAI"
     fi
     unset u p db
 fi
@@ -550,8 +688,7 @@ M3D_DIR=/var/www/3dmodels.pc.am/code
 if [ -d "$M3D_DIR" ]; then
     seen_rail 3dmodels.pc.am
     if [ -r "$M3D_LOG" ]; then
-        mtime=$(stat -c %Y "$M3D_LOG" 2>/dev/null)
-        age=""; [ -n "$mtime" ] && age=$((now - mtime))
+        age=$(age_of "$(stat -c %Y "$M3D_LOG" 2>/dev/null)")
         check_heartbeat "3dmodels.pc.am" "$age" "Cron: root crontab runs scripts/pcn-watch.php --once every minute."
     else
         check_heartbeat "3dmodels.pc.am" "" "Log $M3D_LOG is unreadable."
@@ -572,29 +709,47 @@ if [ -d "$M3D_DIR" ]; then
     # are different.
     #
     # Reached the only way it can be: through the db container, with the root
-    # password read from the secret file INSIDE that container so it never
-    # appears here or in a process list.
+    # password read from the secret file INSIDE that container and handed to the
+    # client in its environment, so it is never here and never in a process list.
+    #
+    # Each step that can fail says so. Docker missing, the container gone, its
+    # settings renamed: until 2026-12-23 every one of them skipped the query and
+    # the run ended "all healthy".
+    m3dbc=""; m3pwf=""; m3db=""
     if command -v docker >/dev/null 2>&1; then
-        m3dbc=$(cd "$M3D_DIR" 2>/dev/null && docker compose ps -q db 2>/dev/null)
+        m3dbc=$(cd "$M3D_DIR" 2>/dev/null && docker compose ps -q db 2>/dev/null | head -1)
         if [ -n "$m3dbc" ]; then
+            # Names of settings and one path. The values are the container's own.
             m3pwf=$(docker inspect "$m3dbc" --format '{{range .Config.Env}}{{println .}}{{end}}' 2>/dev/null | sed -n 's/^MARIADB_ROOT_PASSWORD_FILE=//p')
             m3db=$(docker inspect "$m3dbc" --format '{{range .Config.Env}}{{println .}}{{end}}' 2>/dev/null | sed -n 's/^MARIADB_DATABASE=//p')
-            if [ -n "$m3pwf" ] && [ -n "$m3db" ]; then
-                m3stuck=$(docker exec -i "$m3dbc" sh -lc "mariadb -N -uroot -p\"\$(cat $m3pwf)\" \"$m3db\" -e \"SELECT COUNT(*) FROM pcn_deposits WHERE status IN ('seen','confirming') AND first_seen_at < (NOW() - INTERVAL $STUCK_HOURS HOUR);\"" 2>/dev/null | tr -d '[:space:]')
-                if [ -z "$m3stuck" ]; then
-                    # Same rule as everywhere else: a query that did not run is
-                    # not a clean result.
-                    alert "PCN monitor BROKEN: 3dmodels.pc.am"                           "The held-deposit query returned nothing against the 3dmodels db container. Assume its deposits are UNMONITORED until this is fixed."
-                elif [ "$m3stuck" -gt 0 ]; then
-                    m3detail=$(docker exec -i "$m3dbc" sh -lc "mariadb -N -uroot -p\"\$(cat $m3pwf)\" \"$m3db\" -e \"SELECT GROUP_CONCAT(CONCAT(LEFT(txid,12),' ',FORMAT(amount_sat/1e8,2),'PCN ',status) SEPARATOR '; ') FROM pcn_deposits WHERE status IN ('seen','confirming') AND first_seen_at < (NOW() - INTERVAL $STUCK_HOURS HOUR) LIMIT 5;\"" 2>/dev/null)
-                    alert "🔴 3dmodels.pc.am: $m3stuck PCN payment(s) stuck for over ${STUCK_HOURS} h" \
-                          "$m3stuck deposit(s) were seen more than ${STUCK_HOURS} hours ago and are still not credited -- somebody paid 3dmodels.pc.am and has not received their credit.
+        fi
+    fi
+    # m3_q <sql>  -- one scalar from inside the db container, empty on any failure.
+    m3_q() {
+        docker exec -i "$m3dbc" sh -c 'MYSQL_PWD="$(cat "$1")" exec mariadb -N -uroot "$2" -e "$3"' \
+            sh "$m3pwf" "$m3db" "$1" 2>/dev/null </dev/null
+    }
+    if [ -z "$m3dbc" ]; then
+        broken "3dmodels.pc.am" "Its database container is not running or cannot be reached." \
+               "docker compose ps -q db in $M3D_DIR returned nothing"
+    elif [ -z "$m3pwf" ] || [ -z "$m3db" ]; then
+        broken "3dmodels.pc.am" "Its database login could not be read." \
+               "The db container has no MARIADB_ROOT_PASSWORD_FILE or MARIADB_DATABASE setting"
+    else
+        m3stuck=$(m3_q "SELECT COUNT(*) FROM pcn_deposits WHERE status IN ('seen','confirming') AND first_seen_at < (NOW() - INTERVAL $STUCK_HOURS HOUR);" | tr -d '[:space:]')
+        if [ -z "$m3stuck" ]; then
+            broken "3dmodels.pc.am" "The list of its waiting payments could not be read." \
+                   "The held-deposit query returned nothing against the 3dmodels db container"
+        elif [ "$m3stuck" -gt 0 ]; then
+            m3detail=$(m3_q "SELECT GROUP_CONCAT(CONCAT(LEFT(txid,12),' ',FORMAT(amount_sat/1e8,2),'PCN ',status) SEPARATOR '; ') FROM pcn_deposits WHERE status IN ('seen','confirming') AND first_seen_at < (NOW() - INTERVAL $STUCK_HOURS HOUR) LIMIT 5;")
+            alert "🔴 3dmodels.pc.am: $m3stuck PCN payment(s) stuck for over ${STUCK_HOURS} h" \
+                  "$m3stuck deposit(s) were seen more than ${STUCK_HOURS} hours ago and are still not credited -- somebody paid 3dmodels.pc.am and has not received their credit.
 Customers affected: yes.
 What to do: open 3dmodels.pc.am's admin and look at these deposits; its payment-checker log says why it holds them.
 —
-tech: PCN deposit STUCK: 3dmodels.pc.am (held). $m3detail"
-                fi
-            fi
+tech: PCN deposit STUCK: 3dmodels.pc.am (held). $m3detail" "stuck-3dmodels.pc.am" "$m3stuck"
+        else
+            closed "stuck-3dmodels.pc.am"
         fi
     fi
 fi
@@ -616,46 +771,56 @@ if [ -n "$P2V_URL" ] && [ -n "$P2V_TOKEN" ]; then
     seen_rail portrait2video
     # The token is a PATH segment, not a header, and a wrong one answers 404 --
     # deliberately indistinguishable from "no such route", so a leaked URL
-    # cannot be probed for whether the token half is close.
-    p2v_out=$(curl -fsS --max-time 20 "${P2V_URL%/}/$P2V_TOKEN" 2>/dev/null || true)
+    # cannot be probed for whether the token half is close. It is handed to curl
+    # on its standard input: an argument is readable by every local user.
+    p2v_out=$(printf 'url = "%s/%s"\n' "${P2V_URL%/}" "$P2V_TOKEN" | curl -fsS --max-time 20 --config - 2>/dev/null || true)
     if [ -z "$p2v_out" ]; then
-        check_heartbeat "portrait2video" ""             "Status endpoint $P2V_URL did not answer. The rail may be fine and the endpoint down; nothing here can tell."
+        check_heartbeat "portrait2video" "" \
+            "Status endpoint $P2V_URL did not answer. The rail may be fine and the endpoint down; nothing here can tell."
     else
-        p2v_age=$(printf '%s' "$p2v_out" | python3 -c "import json,sys
+        # One value per field, "?" for a field that is missing or not what it
+        # should be. A default of 0 was how "the number is not there any more"
+        # used to read as "nothing is stuck".
+        read -r p2v_age p2v_en p2v_stuck p2v_reorg < <(printf '%s' "$p2v_out" | python3 -c '
+import json, sys
+def num(v):
+    return str(int(v)) if isinstance(v, (int, float)) and not isinstance(v, bool) else "?"
 try:
     d = json.load(sys.stdin)
+    assert isinstance(d, dict)
 except Exception:
+    print("? ? ? ?")
     raise SystemExit
-a = d.get('heartbeat_age_s', d.get('heartbeat_age_seconds', d.get('age_seconds')))
-print(int(a) if isinstance(a, (int, float)) else '')" 2>/dev/null)
+age = d.get("heartbeat_age_s", d.get("heartbeat_age_seconds", d.get("age_seconds")))
+en = d.get("enabled")
+print(num(age), {True: "1", False: "0"}.get(en, "?") if isinstance(en, bool) else "?",
+      num(d.get("stuck")), num(d.get("reorged")))' 2>/dev/null)
         # enabled:false means the rail turned its own watcher off. That is not a
         # fault and not health -- it is a deliberate state somebody chose, and it
         # must not read as "fine" just because the endpoint answered.
-        p2v_en=$(printf '%s' "$p2v_out" | python3 -c "import json,sys
-try:
-    print('1' if json.load(sys.stdin).get('enabled', True) else '0')
-except Exception:
-    pass" 2>/dev/null)
-        if [ "$p2v_en" = "0" ]; then
-            alert "PCN watcher DISABLED: portrait2video"                   "The rail reports its own deposit watcher as disabled. Deposits are not being credited. This is a chosen state, not a crash -- re-enable it there, or take the rail out of RAILS_EXPECTED."
+        if [ "${p2v_en:-?}" = "0" ]; then
+            alert "PCN watcher DISABLED: portrait2video" \
+                  "The rail reports its own deposit watcher as disabled. Deposits are not being credited. This is a chosen state, not a crash -- re-enable it there, or take the rail out of RAILS_EXPECTED."
         else
-            check_heartbeat "portrait2video" "$p2v_age"                 "systemd timer portrait2video-pcn-watch on that host runs the watcher."
+            [ "${p2v_age:-?}" = "?" ] && p2v_age=""
+            check_heartbeat "portrait2video" "$p2v_age" \
+                "systemd timer portrait2video-pcn-watch on that host runs the watcher."
         fi
-        p2v_stuck=$(printf '%s' "$p2v_out" | python3 -c "import json,sys
-try:
-    print(int(json.load(sys.stdin).get('stuck', 0)))
-except Exception:
-    pass" 2>/dev/null)
-        if [ -n "$p2v_stuck" ] && [ "$p2v_stuck" -gt 0 ]; then
-            alert "PCN deposits HELD: portrait2video"                   "$p2v_stuck deposit(s) seen but not credited for over $STUCK_HOURS h. Somebody paid and is holding nothing."
+        p2v_bad=""
+        [ "${p2v_en:-?}" = "?" ] && p2v_bad="$p2v_bad enabled"
+        [ "${p2v_stuck:-?}" = "?" ] && p2v_bad="$p2v_bad stuck"
+        [ "${p2v_reorg:-?}" = "?" ] && p2v_bad="$p2v_bad reorged"
+        if [ -n "$p2v_bad" ]; then
+            broken "portrait2video" "Its status page answers, but without the numbers this check needs." \
+                   "Missing or not a number in the status answer:$p2v_bad"
         fi
-        p2v_reorg=$(printf '%s' "$p2v_out" | python3 -c "import json,sys
-try:
-    print(int(json.load(sys.stdin).get('reorged', 0)))
-except Exception:
-    pass" 2>/dev/null)
-        if [ -n "$p2v_reorg" ] && [ "$p2v_reorg" -gt 0 ]; then
-            alert "PCN REORG on credited deposit: portrait2video"                   "$p2v_reorg credited deposit(s) flagged as reorged. Credit was NOT reversed automatically -- a human decides."
+        if [ "${p2v_stuck:-?}" != "?" ] && [ "$p2v_stuck" -gt 0 ]; then
+            alert "PCN deposits HELD: portrait2video" \
+                  "$p2v_stuck deposit(s) seen but not credited for over $STUCK_HOURS h. Somebody paid and is holding nothing."
+        fi
+        if [ "${p2v_reorg:-?}" != "?" ] && [ "$p2v_reorg" -gt 0 ]; then
+            alert "PCN REORG on credited deposit: portrait2video" \
+                  "$p2v_reorg credited deposit(s) flagged as reorged. Credit was NOT reversed automatically -- a human decides."
         fi
     fi
 fi
@@ -686,21 +851,14 @@ if [ -r "$PCNAI_CONF" ] || [ -r "$PCNAI_DB" ]; then
     hb=""; [ -r "$PCNAI_HB" ] && hb=$(cat "$PCNAI_HB" 2>/dev/null)
     last=""; okflag=""; err=""; skipped=""
     if [ -n "$hb" ]; then
-        last=$(printf '%s' "$hb" | python3 -c "import json,sys;print(json.load(sys.stdin).get('at',''))" 2>/dev/null)
-        okflag=$(printf '%s' "$hb" | python3 -c "import json,sys;print(json.load(sys.stdin).get('ok'))" 2>/dev/null)
-        err=$(printf '%s' "$hb" | python3 -c "import json,sys;print(json.load(sys.stdin).get('last_error') or '')" 2>/dev/null)
-        skipped=$(printf '%s' "$hb" | python3 -c "import json,sys;print(','.join(json.load(sys.stdin).get('summary',{}).get('skipped',[])))" 2>/dev/null)
+        last=$(hb_field "$hb" at)
+        okflag=$(hb_field "$hb" ok)
+        err=$(hb_field "$hb" last_error)
+        skipped=$(hb_field "$hb" skipped)
     fi
-    age=""; [ -n "$last" ] && age=$((now - last))
+    age=$(age_of "$last")
 
-    # `at` is UNIX SECONDS. If it is ever milliseconds, age goes hugely negative
-    # and the staleness check CANNOT FIRE -- a dead watcher then reads as
-    # healthy. That is webai's 2026-09-06 bug; refuse to be quiet about it.
-    if [ -n "$age" ] && [ "$age" -lt -86400 ]; then
-        alert "PCN monitor BROKEN: pcnaibot"               "pcnaibot's heartbeat 'at' is $last, which is $((0 - age)) s in the future. It is almost certainly milliseconds instead of seconds, and while that is true the staleness check CANNOT fire. Treat pcnaibot as unmonitored until fixed."
-    else
-        check_heartbeat "pcnaibot" "$age" "systemd timer pcnaibot-watch.timer on this host -- 'systemctl start pcnaibot-watch.service' runs one tick."
-    fi
+    check_heartbeat "pcnaibot" "$age" "systemd timer pcnaibot-watch.timer on this host -- 'systemctl start pcnaibot-watch.service' runs one tick."
 
     if [ "$okflag" = "False" ]; then
         plain_reason "$err"
@@ -722,8 +880,12 @@ Customers affected: yes, if anyone pays pcnaibot in PCN now -- they wait. Nothin
     case ",$skipped," in
         *,disabled,*)
             issued=$(sqlite_q "$PCNAI_DB" "SELECT COUNT(*) FROM pcn_addresses WHERE assigned_at IS NOT NULL;")
-            if [ -n "$issued" ] && [ "$issued" -gt 0 ]; then
-                alert "PCN watcher DISABLED: pcnaibot"                       "pcnaibot's watcher reports itself disabled while $issued user(s) already hold a deposit address. Anything they send is landing on chain and is NOT being credited. Re-enable it, or take pcnaibot out of RAILS_EXPECTED."
+            if [ -z "$issued" ]; then
+                broken "pcnaibot" "Its payment checker is switched off, and whether customers already hold a deposit address could not be read." \
+                       "The issued-address query returned nothing against $PCNAI_DB"
+            elif [ "$issued" -gt 0 ]; then
+                alert "PCN watcher DISABLED: pcnaibot" \
+                      "pcnaibot's watcher reports itself disabled while $issued user(s) already hold a deposit address. Anything they send is landing on chain and is NOT being credited. Re-enable it, or take pcnaibot out of RAILS_EXPECTED."
             else
                 log "pcnaibot: watcher disabled and no address issued yet -- rail not launched, not a fault"
             fi
@@ -731,17 +893,13 @@ Customers affected: yes, if anyone pays pcnaibot in PCN now -- they wait. Nothin
     esac
 
     # "Alive and crediting nothing." This rail gets a real log FILE for exactly
-    # this reason: check_holding is file-based (`[ -r "$logf" ] || return 0`)
-    # and journald is not a file, so every DB-heartbeat rail in this estate --
+    # this reason: check_holding reads a file and journald is not a file, so every DB-heartbeat rail in this estate --
     # checker, webbuilderbot, aicontrol, webai, portrait2video -- has NO holding
     # check at all. That gap is the 2026-08-30 three-and-a-half-day outage.
     check_holding "pcnaibot" "$PCNAI_LOG"
 
     check_deposits_sqlite "pcnaibot" "$PCNAI_DB" pcn_deposits first_seen_at
 fi
-
-
-
 
 # ------------------------------------------------------ coverage report ----
 #
@@ -769,15 +927,15 @@ if [ -n "$RAILS_MISSING" ]; then
     stamp="$(date -u +%Y-%m-%d) $RAILS_MISSING"
     prev=$(cat "$STATE_FILE" 2>/dev/null || true)
     if [ "$stamp" != "$prev" ]; then
-        printf '%s
-' "$stamp" > "$STATE_FILE" 2>/dev/null || true
         n=$(printf '%s' "$RAILS_MISSING" | wc -w)
         alert "🟡 $n of $(printf '%s' "$RAILS_EXPECTED" | wc -w) payment rails are not being watched from this server" \
               "Nothing checked:$(printf '%s' " $RAILS_MISSING") -- their data cannot be read from $(hostname 2>/dev/null || echo "this host"). This does NOT mean they are broken, and does NOT mean they are fine: nobody looked.
 Customers affected: unknown -- stuck payments there would go unnoticed.
 What to do: make sure another monitoring server covers them (RAILS_EXPECTED), or fix access from this one.
 —
-tech: PCN rails NOT MONITORED"
+tech: PCN rails NOT MONITORED" && printf '%s\n' "$stamp" > "$STATE_FILE" 2>/dev/null
+        # Remembered only once it has arrived. Until 2026-12-23 it was written
+        # first, so one message Telegram refused silenced the gap for a day.
     fi
 else
     rm -f "${STATE_DIR:-/var/lib/pcoin-deposit-watch}/unmonitored" 2>/dev/null || true
@@ -787,5 +945,9 @@ if [ "$PROBLEMS" -eq 0 ] && [ -z "$RAILS_MISSING" ]; then
     log "all PCN deposit watchers healthy ($(printf '%s' "$RAILS_EXPECTED" | wc -w) rails checked)"
 elif [ "$PROBLEMS" -eq 0 ]; then
     log "no faults found, but coverage is incomplete -- unchecked:$RAILS_MISSING"
+fi
+if [ "$UNSENT" -gt 0 ]; then
+    log "$UNSENT alert(s) were not delivered; the next run raises them again"
+    exit 2
 fi
 exit 0

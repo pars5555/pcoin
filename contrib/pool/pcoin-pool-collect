@@ -27,6 +27,8 @@ POOL_CFG="${POOL_CFG:-/opt/pcoin-pool/pool.config.json}"
 TOKEN_FILE="/etc/pcoin-ops-token"
 [ -r "$TOKEN_FILE" ] || { echo "no token at $TOKEN_FILE" >&2; exit 1; }
 TOKEN="$(cat "$TOKEN_FILE")"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
 
 # Unknown stays unknown: if the pool API is down its fields arrive as null,
 # never as zero.
@@ -100,9 +102,12 @@ print(json.dumps({"pool": {
 PY
 )"
 
-curl -sf --max-time 25 -X POST "$ENDPOINT" \
-     -H "Authorization: Bearer $TOKEN" \
-     -H "Content-Type: application/json" \
-     --data "$PAYLOAD" >/dev/null
+# The token goes in on standard input and the payload in a file. Arguments are
+# readable by every local user, and one argument may not exceed 128 KiB.
+printf '%s' "$PAYLOAD" > "$TMP/payload.json"
+printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" \
+  | curl -sf --max-time 25 -X POST "$ENDPOINT" --config - \
+         -H "Content-Type: application/json" \
+         --data-binary "@$TMP/payload.json" >/dev/null
 
 echo "posted $POOL_NAME: $(printf '%s' "$PAYLOAD" | python3 -c 'import json,sys;d=json.load(sys.stdin)["pool"];print(len(d["miners"]),"miners,",d["blocks"]["mature"],"mature blocks,",d["connectedMiners"],"connected")')"

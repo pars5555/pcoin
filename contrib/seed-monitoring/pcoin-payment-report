@@ -23,6 +23,16 @@
 # re-running never double-reports.
 #   --seed   stamp everything already credited WITHOUT reporting (first install)
 #   --dry    print what would be sent, send nothing
+#
+# Exit code: 0 = every credit is reported, or there was none. 2 = a report or an
+# alert did not reach the channel, the next run sends it again. 1 = this script
+# itself broke.
+#
+# NOTHING FROM AN APP'S SETTINGS FILE IS EVER RUN. Until 2026-12-23 the database
+# logins were read with `eval`, as root, from files that belong to the web
+# server's user: a hacked website could have run commands as root here. They are
+# read as text now, and passwords go to the client in its environment, never as
+# an argument that `ps` shows to every local user.
 
 set -u
 NOTIFY="${NOTIFY:-/usr/local/bin/pcoin-notify}"
@@ -53,8 +63,38 @@ RAILS_EXPECTED=""
 [ -r "$CONF" ] && . "$CONF"
 RAILS_SEEN=""
 seen_rail() { RAILS_SEEN="$RAILS_SEEN $1"; }
+UNSENT="$(mktemp)"
+trap 'rm -f "$UNSENT"' EXIT
 
 log() { logger -t pcoin-payment-report -- "$*" 2>/dev/null || printf '%s\n' "$*"; }
+
+# db_login <config.json>, env_login <file>  -- set U, P and D, or leave U empty.
+db_login() {
+  U=""; P=""; D=""
+  { IFS= read -r U; IFS= read -r P; IFS= read -r D; } < <(python3 -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+v = [str(d[k]) for k in ("db_user", "db_pass", "db_name")]
+if any("\n" in x for x in v):
+    raise SystemExit(1)
+print("\n".join(v))' "$1" 2>/dev/null)
+  [ -n "$U" ] && [ -n "$D" ] || { U=""; P=""; D=""; }
+}
+env_login() {
+  U=$(sed -n 's/^DB_USER=//p' "$1" 2>/dev/null | head -1 | tr -d '\r')
+  P=$(sed -n 's/^DB_PASS=//p' "$1" 2>/dev/null | head -1 | tr -d '\r')
+  D=$(sed -n 's/^DB_NAME=//p' "$1" 2>/dev/null | head -1 | tr -d '\r')
+  [ -n "$U" ] && [ -n "$D" ] || { U=""; P=""; D=""; }
+}
+# local_db <args...>  -- the client for a database on this host.
+local_db() { MYSQL_PWD="$P" mysql -h127.0.0.1 -u"$U" "$D" "$@"; }
+# m3_db <args...>  -- the client inside the 3dmodels database container, with the
+# root password read there. </dev/null, or docker eats the rest of this script.
+m3_db() {
+  ( cd "$M3D" && docker compose exec -T db sh -c \
+      'MYSQL_PWD="$(cat "$MARIADB_ROOT_PASSWORD_FILE")" exec mariadb -uroot "$@"' \
+      sh models3d_pc_am "$@" ) </dev/null
+}
 
 # The live rate. An unreadable oracle is reported as unknown, never as a number.
 #
@@ -122,32 +162,40 @@ https://explorer.pc.am/tx/$txid"
     # No stamp on failure: an unreported credit is retried next run, not
     # remembered as delivered.
     log "FAILED to report $prod $txid"
+    echo x >> "$UNSENT"
   fi
 }
 
-run_rows() {  # run_rows <product> <unit> <sql> <mysql-cmd...>
-  local prod="$1" unit="$2" sql="$3"; shift 3
-  "$@" -N -B -e "$sql" 2>/dev/null | while IFS=$'\t' read -r id who addr sat usd rate credited txid height confs when; do
+# A rail counts as seen only when its query was ANSWERED. A login that no longer
+# works returns no rows, and "no rows" is also what a quiet day looks like: until
+# 2026-12-23 the rail was marked seen before anything was asked, so such a rail
+# went silent for good while this reported nothing unusual.
+run_rows() {  # run_rows <product> <unit> <sql> <client>
+  local prod="$1" unit="$2" sql="$3" client="$4" rows
+  if ! rows=$("$client" -N -B -e "$sql" 2>/dev/null); then
+    log "could not read the credits of $prod"
+    return 1
+  fi
+  seen_rail "$prod"
+  [ -n "$rows" ] || return 0
+  while IFS=$'\t' read -r id who addr sat usd rate credited txid height confs when; do
     [ -n "${id:-}" ] || continue
     emit "$prod" "$who" "$addr" "$sat" "$usd" "$rate" "$credited" "$unit" \
          "$txid" "$height" "$confs" "$when"
-  done
+  done <<< "$rows"
 }
 
 # ── checker (152.53.171.190) ──────────────────────────────────────────────
 CHK=/var/www/checker_pc_am/config/config.json
 if [ -r "$CHK" ]; then
-  eval "$(python3 -c "
-import json;d=json.load(open('$CHK'))
-print('U=%s;P=%s;D=%s' % (d['db_user'], d['db_pass'], d['db_name']))" 2>/dev/null)"
-  [ -n "${U:-}" ] && seen_rail "checker.pc.am"
-  [ -n "${U:-}" ] && run_rows "checker.pc.am" "credits" \
+  db_login "$CHK"
+  [ -n "$U" ] && run_rows "checker.pc.am" "credits" \
     "SELECT d.id, IFNULL(u.username,CONCAT('user#',d.user_id)), d.address, d.amount_sat,
             IFNULL(d.credited_usd,0), IFNULL(d.credited_rate_usd,0), IFNULL(d.credited_credits,0),
             d.txid, IFNULL(d.block_height,0), IFNULL(d.confirmations_at_credit,0), IFNULL(d.credited_at,'')
        FROM pcn_deposits d LEFT JOIN users u ON u.id=d.user_id
       WHERE d.status='credited' AND d.credited_at IS NOT NULL" \
-    mysql -h127.0.0.1 -u"$U" -p"$P" "$D"
+    local_db
   unset U P D
 fi
 
@@ -159,50 +207,41 @@ fi
 # runs its own copy of this script, per the one-copy-per-host rule.
 WBB=${WBB-/var/www/ai-bots/bots/webbuilderbot/config.json}
 if [ -r "$WBB" ]; then
-  eval "$(python3 -c "
-import json;d=json.load(open('$WBB'))
-print('U=%s;P=%s;D=%s' % (d['db_user'], d['db_pass'], d['db_name']))" 2>/dev/null)"
-  [ -n "${U:-}" ] && seen_rail "webbuilderbot"
-  [ -n "${U:-}" ] && run_rows "webbuilderbot" "USD balance" \
+  db_login "$WBB"
+  [ -n "$U" ] && run_rows "webbuilderbot" "USD balance" \
     "SELECT d.id, CONCAT('chat ',d.chat_id), d.address, d.amount_sat,
             IFNULL(d.credited_usd,0), IFNULL(d.credited_rate_usd,0), IFNULL(d.credited_usd,0),
             d.txid, IFNULL(d.block_height,0), IFNULL(d.confirmations_at_credit,0), IFNULL(d.credited_at,'')
        FROM pcn_deposits d
       WHERE d.status='credited' AND d.credited_at IS NOT NULL" \
-    mysql -h127.0.0.1 -u"$U" -p"$P" "$D"
+    local_db
   unset U P D
 fi
 
 # ── aicontrol (116.203.221.42) ────────────────────────────────────────────
 AIC=/var/www/ai-control-server/.env
 if [ -r "$AIC" ]; then
-  U=$(grep -E '^DB_USER=' "$AIC" | head -1 | cut -d= -f2-)
-  P=$(grep -E '^DB_PASS=' "$AIC" | head -1 | cut -d= -f2-)
-  D=$(grep -E '^DB_NAME=' "$AIC" | head -1 | cut -d= -f2-)
-  [ -n "${U:-}" ] && seen_rail "aicontrol"
-  [ -n "${U:-}" ] && run_rows "aicontrol" "USD credit" \
+  env_login "$AIC"
+  [ -n "$U" ] && run_rows "aicontrol" "USD credit" \
     "SELECT d.id, IFNULL(u.email,CONCAT('user#',d.user_id)), d.address, d.amount_sat,
             IFNULL(d.credited_usd,0), IFNULL(d.credited_rate_usd,0), IFNULL(d.credited_usd,0),
             d.txid, IFNULL(d.block_height,0), IFNULL(d.confirmations_at_credit,0), IFNULL(d.credited_at,'')
        FROM pcn_deposits d LEFT JOIN users u ON u.id=d.user_id
       WHERE d.status='credited' AND d.credited_at IS NOT NULL" \
-    mysql -h127.0.0.1 -u"$U" -p"$P" "$D"
+    local_db
   unset U P D
 fi
 
 # ── 3dmodels (116.203.221.42, MariaDB in Docker) ──────────────────────────
 M3D=/var/www/3dmodels.pc.am/code
-if [ -d "$M3D" ] && [ -r /var/www/3dmodels.pc.am/secrets/db_root_password ]; then
-  RP=$(cat /var/www/3dmodels.pc.am/secrets/db_root_password)
-  seen_rail "3dmodels.pc.am"
-  # docker compose exec -T reads stdin; </dev/null or it eats the rest of this script.
-  ( cd "$M3D" && run_rows "3dmodels.pc.am" "credits" \
+if [ -d "$M3D" ]; then
+  run_rows "3dmodels.pc.am" "credits" \
     "SELECT d.id, IFNULL(u.email,CONCAT('user#',d.user_id)), d.address, d.amount_sat,
             IFNULL(d.credited_usd,0), IFNULL(d.credited_rate_usd,0), IFNULL(d.credited_credits,0),
             d.txid, IFNULL(d.block_height,0), IFNULL(d.confirmations_at_credit,0), IFNULL(d.credited_at,'')
        FROM pcn_deposits d LEFT JOIN users u ON u.id=d.user_id
       WHERE d.status='credited' AND d.credited_at IS NOT NULL" \
-    docker compose exec -T db mariadb -uroot -p"$RP" "models3d_pc_am" ) </dev/null
+    m3_db
 fi
 
 # -- the else that four `[ -r ... ]` gates never had -----------------------
@@ -222,10 +261,14 @@ for want in $RAILS_EXPECTED; do
           "The payment reporter could not read $want's database this run, so its 'payment received' messages will not come until it can. Payments themselves are probably fine -- only the reporting is blind.
 What to do: check that the reporter's config and database login on $(hostname) still work.
 —
-tech: PCN payment reporting BLIND: $want (pcoin-payment-report)" >/dev/null 2>&1
+tech: PCN payment reporting BLIND: $want (pcoin-payment-report)" >/dev/null 2>&1 || {
+          log "the alert about $want was not delivered"
+          echo x >> "$UNSENT"
+        }
       fi
       ;;
   esac
 done
 
+[ -s "$UNSENT" ] && exit 2
 exit 0

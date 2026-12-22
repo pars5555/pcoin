@@ -40,12 +40,13 @@ notify() {
         say "no token or ALERT_CHAT -- alert NOT sent: $1"; return 1
     fi
     # -f: Telegram answers a refused message with HTTP 400, which curl calls a
-    # success without it.
-    curl -sf --max-time 20 -o /dev/null \
+    # success without it. The address holds the bot token, so it goes in on
+    # standard input: arguments are readable by every local user.
+    printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$TELEGRAM_TOKEN" \
+      | curl -sf --max-time 20 -o /dev/null --config - \
         --data-urlencode "chat_id=${ALERT_CHAT}" \
         --data-urlencode "text=$1" \
         --data-urlencode "disable_web_page_preview=true" \
-        "https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage" \
         || { say "telegram send failed (will retry next tick)"; return 1; }
 }
 

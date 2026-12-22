@@ -28,31 +28,37 @@ CLI="docker exec pcoin-seed bitcoin-cli"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-fetch() {                      # fetch <basename> <fallback-json> <rpc...>
-  local out="$TMP/$1" fallback="$2"; shift 2
-  if $CLI "$@" > "$out" 2>/dev/null && [ -s "$out" ]; then return 0; fi
-  printf '%s' "$fallback" > "$out"
+# A NODE THAT DOES NOT ANSWER HAS NOT GOT ZERO PEERS. A failed call used to be
+# replaced by an empty list, so for as long as the node was down the dashboard
+# was told "0 connections, 0 competing tips" -- a fresh, confident, wrong
+# snapshot written over the last good one. Nothing is posted now, the last
+# snapshot stays, and the page says how old it is.
+fetch() {                      # fetch <basename> <rpc...>
+  local out="$TMP/$1"; shift
+  if $CLI "$@" > "$out" 2>"$TMP/err" && [ -s "$out" ]; then return 0; fi
+  echo "the node did not answer $1, nothing posted: $(head -c 200 "$TMP/err" | tr '\n' ' ')" >&2
+  exit 1
 }
 
-fetch peers.json   '[]' getpeerinfo
-fetch tips.json    '[]' getchaintips
-fetch mempool.json '{}' getmempoolinfo
+fetch peers.json   getpeerinfo
+fetch tips.json    getchaintips
+fetch mempool.json getmempoolinfo
 
 PAYLOAD="$(OPS_TMP="$TMP" python3 - <<'PY'
 import json, os, collections, datetime
 
 _tmp = os.environ["OPS_TMP"]
 
-def _load(name, default):
-    try:
-        with open(os.path.join(_tmp, name), encoding="utf-8") as fh:
-            return json.load(fh)
-    except Exception:
-        return default
+def _load(name, kind):
+    with open(os.path.join(_tmp, name), encoding="utf-8") as fh:
+        v = json.load(fh)
+    if not isinstance(v, kind):
+        raise SystemExit("%s is not what the node normally answers" % name)
+    return v
 
-peers = _load("peers.json", [])
-tips  = _load("tips.json", [])
-mp    = _load("mempool.json", {})
+peers = _load("peers.json", list)
+tips  = _load("tips.json", list)
+mp    = _load("mempool.json", dict)
 
 by = collections.defaultdict(lambda: {"connections": 0, "height": None, "inbound": 0, "outbound": 0})
 for p in peers:
@@ -97,9 +103,12 @@ PY
 # snapshot with nothing and still read as a success on the dashboard.
 [ -n "$PAYLOAD" ] || { echo "collector produced no payload; refusing to post" >&2; exit 1; }
 
-curl -sf --max-time 25 -X POST "$ENDPOINT" \
-     -H "Authorization: Bearer $TOKEN" \
-     -H "Content-Type: application/json" \
-     --data "$PAYLOAD" >/dev/null
+# The token goes in on standard input and the payload in a file. Arguments are
+# readable by every local user, and one argument may not exceed 128 KiB.
+printf '%s' "$PAYLOAD" > "$TMP/payload.json"
+printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" \
+  | curl -sf --max-time 25 -X POST "$ENDPOINT" --config - \
+         -H "Content-Type: application/json" \
+         --data-binary "@$TMP/payload.json" >/dev/null
 
 echo "posted $(echo "$PAYLOAD" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["peers"]["distinctIps"], "IPs,", d["peers"]["total"], "conns,", d["tips"]["competing"], "competing tips")')"

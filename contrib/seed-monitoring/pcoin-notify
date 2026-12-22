@@ -32,6 +32,17 @@
 # 144 identical messages a day, and a channel that does that gets muted, taking
 # the one message that mattered with it. The same text is sent at most once
 # every REPEAT_HOURS.
+#
+# A text with a moving figure in it ("has not run for 21 min") is a new text on
+# every run, and none of that applies to it. A caller with such a text names the
+# problem in ALERT_KEY and the key is compared instead. It has to put into the
+# key whatever makes this a NEW problem -- when it began, how many -- because the
+# same key within REPEAT_HOURS is held back and reported as delivered.
+#
+# THE BOT TOKEN IS NEVER AN ARGUMENT. Any local user can read the arguments of
+# every process, and these hosts are shared with websites. curl reads the
+# address from its standard input instead (`--config -`); printf is part of bash
+# and never becomes a process of its own.
 set -u
 
 CONF=/etc/pcoin/alert.conf
@@ -70,8 +81,9 @@ Send one operational alert to the private ops channel.
 Config: /etc/pcoin/alert.conf (0600 root) with TELEGRAM_TOKEN and ALERT_CHAT.
 Exits 0 only when the message is in the channel. If it could not be delivered,
 or that file is missing, this exits 1. Identical text is sent at most once every
-6 hours (REPEAT_HOURS overrides; the repeat exits 0). Alerts are private ops
-traffic and must never reach a public channel.
+6 hours (REPEAT_HOURS overrides; the repeat exits 0). With ALERT_KEY set, that
+key is compared instead of the text. Alerts are private ops traffic and must
+never reach a public channel.
 USAGE
         exit 0
         ;;
@@ -102,7 +114,7 @@ if [ -z "${TELEGRAM_TOKEN:-}" ] || [ -z "${ALERT_CHAT:-}" ]; then
 fi
 
 mkdir -p "$SEEN_DIR" 2>/dev/null
-KEY=$(printf '%s' "$SUBJECT$BODY" | sha256sum | cut -c1-32)
+KEY=$(printf '%s' "${ALERT_KEY:-$SUBJECT$BODY}" | sha256sum | cut -c1-32)
 STAMP="$SEEN_DIR/$KEY"
 NOW=$(date +%s)
 if [ -f "$STAMP" ]; then
@@ -134,8 +146,8 @@ send() {
             [ -n "$resp" ] || resp="not sent: the ${BUDGET}s limit for one alert was used up"
             break
         fi
-        resp=$(curl -s --max-time "$left" \
-            -X POST "https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage" \
+        resp=$(printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$TELEGRAM_TOKEN" \
+          | curl -s --max-time "$left" -X POST --config - \
             --data-urlencode "chat_id=${ALERT_CHAT}" \
             --data-urlencode "disable_web_page_preview=true" "$@" 2>&1)
         rc=$?

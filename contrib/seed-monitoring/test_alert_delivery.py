@@ -146,6 +146,7 @@ def run_bash(bindir, script, args=(), env=None, timeout=50):
 FAKE_CURL = r"""#!/bin/bash
 n=$(( $(cat "$FAKE/n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE/n"
 printf '%s\n' "$@" > "$FAKE/call.$n"
+case " $* " in *" --config - "*) cat > "$FAKE/config.$n" ;; esac
 [ -f "$FAKE/slow" ] && command -p sleep "$(cat "$FAKE/slow")"
 f="$FAKE/answer.$n"; [ -f "$f" ] || f="$FAKE/answer"
 cat "$f"
@@ -295,6 +296,27 @@ def notify_markdown(tmp):
     box.answers('{"ok":true,"result":{"message_id":5,"text":"Telegram said: can\'t parse entities"}}')
     rc, _ = box.run("subject", "Telegram said: can't parse entities")
     check(rc == 0 and len(box.calls()) == 1, "an alert ABOUT that error, accepted: sent once, not twice")
+
+
+def notify_named_problem(tmp):
+    """pcoin-notify: ALERT_KEY names a problem whose text changes on every run"""
+    box = NotifyBox(tmp)
+    box.run("stopped", "for 16 min", ALERT_KEY="watch:stopped:1000")
+    rc, _ = box.run("stopped", "for 21 min", ALERT_KEY="watch:stopped:1000")
+    check(rc == 0 and len(box.calls()) == 1, "the same problem, another figure: held back, exit 0")
+    rc, _ = box.run("stopped", "for 16 min", ALERT_KEY="watch:stopped:2000")
+    check(rc == 0 and len(box.calls()) == 2, "it began again: sent, although the text is an old one")
+    rc, _ = box.run("stopped", "for 16 min", ALERT_KEY="")
+    check(rc == 0 and len(box.calls()) == 3, "an empty key means: compare the text")
+
+
+def notify_token(tmp):
+    """pcoin-notify: the bot token is never an argument, where every local user could read it"""
+    box = NotifyBox(tmp, conf="TELEGRAM_TOKEN=12:secrettoken\nALERT_CHAT=-1\n")
+    box.run("subject", "body")
+    check("secrettoken" not in "".join(box.calls()), "not among the arguments of curl")
+    check(read(os.path.join(box.fake, "config.1")) == 'url = "https://api.telegram.org/bot12:secrettoken/sendMessage"\n',
+          "it reaches curl on standard input")
 
 
 # =========================================================== pcoin-solvency-watch
@@ -657,7 +679,7 @@ def concentration(tmp):
 
 PARTS = {
     "notify": [notify_basics, notify_unconfigured, notify_flood_short, notify_flood_long, notify_budget,
-               notify_no_answer, notify_markdown],
+               notify_no_answer, notify_markdown, notify_named_problem, notify_token],
     "solvency": [solvency_lost_alert, solvency_stays_open, solvency_second_fall, solvency_tiny_fall,
                  solvency_acknowledged, solvency_planned, solvency_other_alerts, solvency_low_supply, solvency_dry_run],
     "disk": [disk], "majority": [majority], "thirdparty": [thirdparty], "concentration": [concentration],
