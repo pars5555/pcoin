@@ -111,7 +111,7 @@ export function tableColumns(db, table) {
   return db.pragma(`table_info(${table})`).map((c) => c.name);
 }
 
-// The three structural facts the money path depends on. Called at startup by
+// The structural facts the money path depends on. Called at startup by
 // both processes; throws rather than warning, because a check that only prints
 // is not a check.
 export function assertSchema(db) {
@@ -144,6 +144,11 @@ export function assertSchema(db) {
     u.columns.includes('txhash') && u.columns.includes('log_index'));
   if (!hasHashLog) {
     problems.push('wpcn_claims is missing UNIQUE (txhash, log_index)');
+  }
+
+  // Two users with one payment tag would each be credited the other's wPCN (migration 019).
+  if (!uniqueIndexColumns(db, 'wpcn_tags').some((u) => u.columns.length === 1 && u.columns[0] === 'tag')) {
+    problems.push('wpcn_tags is missing UNIQUE (tag)');
   }
 
   if (problems.length) {

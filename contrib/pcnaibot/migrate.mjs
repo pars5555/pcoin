@@ -50,7 +50,7 @@ console.log(`\ndatabase: ${path}`);
 console.log(`applied versions: ${[...appliedVersions(db)].sort((a, b) => a - b).join(', ') || 'none'}`);
 
 console.log('\nPRAGMA index_list / index_info -- unique indexes that matter:');
-for (const t of ['pcn_deposits', 'ledger', 'wpcn_claims', 'pcn_addresses', 'reservations']) {
+for (const t of ['pcn_deposits', 'ledger', 'wpcn_claims', 'wpcn_tags', 'pcn_addresses', 'reservations']) {
   for (const u of uniqueIndexColumns(db, t)) {
     console.log(`  ${t.padEnd(15)} UNIQUE (${u.columns.join(', ')})  [${u.name}, origin=${u.origin}]`);
   }

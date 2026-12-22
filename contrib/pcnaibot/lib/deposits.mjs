@@ -5,7 +5,7 @@
 // any money has moved, so there is no window in which a concurrent tick can
 // apply the same deposit twice. It is not defence in depth; it is the defence.
 
-import { immediate, nowSec } from './db.mjs';
+import { immediate, nowSec, kvGet } from './db.mjs';
 import { satsToNanoUsd, splitNano } from './money.mjs';
 
 // P3, the AI-spend rebate. OFF unless the environment says otherwise, so this
@@ -43,6 +43,32 @@ export const CreditResult = {
   ALREADY: 'already_credited',
   DUPLICATE: 'duplicate_ledger_key',
 };
+
+// The open deposits to ask the explorer about this tick, most useful first.
+//
+// It used to be the fifty oldest. A tick has some forty requests, and rows that can only wait for a
+// person -- or for a transaction that will never be mined -- are the oldest of all: enough of them,
+// and a deposit made today was never asked about again.
+//   moving   confirming or seen: every one of them can be credited soon. One per address before
+//            anybody's second, so a hundred tiny payments to one address cannot hold up the others.
+//   waiting  held or dropped: ten per tick, in turn. The caller saves the last id it asked about
+//            under REDRIVE_FROM.
+export const REDRIVE_FROM = 'watch:redrive_from';
+export function openDeposits(db, { moving = 50, waiting = 10 } = {}) {
+  const from = Number(kvGet(db, REDRIVE_FROM) ?? 0);
+  return {
+    moving: db.prepare(
+      `SELECT * FROM (
+         SELECT d.*, ROW_NUMBER() OVER (PARTITION BY address ORDER BY status = 'seen', first_seen_at, id) AS turn
+           FROM pcn_deposits d WHERE status IN ('confirming','seen'))
+        ORDER BY turn, status = 'seen', first_seen_at, id LIMIT ?`
+    ).all(moving),
+    waiting: db.prepare(
+      `SELECT * FROM pcn_deposits WHERE status NOT IN ('credited','rejected','confirming','seen')
+        ORDER BY id <= ?, id LIMIT ?`
+    ).all(Number.isInteger(from) ? from : 0, waiting),
+  };
+}
 
 function isUniqueViolation(e) {
   return /UNIQUE constraint failed/i.test(String(e && e.message));

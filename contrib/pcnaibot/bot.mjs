@@ -27,7 +27,10 @@ import { rebatePromo } from './lib/promo.mjs';
 import { microUsdToString, trimZeros, usdToPcnString, satsToPcnString, parseScaled } from './lib/money.mjs';
 import { OonaCodeClient } from './lib/oonacode.mjs';
 import { release, ageOutReservations } from './lib/billing.mjs';
-import { WpcnService, isTxHash, STATE as WSTATE, FINAL_STATES, recordCheck, noteCheck, dueChecks } from './lib/wpcn.mjs';
+import { WpcnService, isTxHash, STATE as WSTATE, NEEDS_PERSON, FINAL_STATES, recordCheck, noteCheck, dueChecks, giveUpChecks } from './lib/wpcn.mjs';
+import { WpcnChain, WPCN_CONTRACT } from './lib/wpcn-chain.mjs';
+import { tagText, tagExample, tagsUsed, TAGS_TOTAL } from './lib/wpcn-tags.mjs';
+import { alertReviews, settleReviews, reviewsWaiting } from './lib/wpcn-review.mjs';
 import { startAdminApi } from './lib/admin-api.mjs';
 import QRCode from 'qrcode';
 import { MEDIA_MODELS, MediaClient, mediaOffer, priceFor, usdToMicro, moneyLabel, videoDurations } from './lib/media.mjs';
@@ -78,7 +81,7 @@ function botFacts(s) {
   const facts = [
     'Commands: /balance shows the balance and recent activity; /topup adds money; /invite gives a personal invite link; /help explains everything.',
     `Top up with ${[s.starsEnabled ? 'Telegram Stars (credited at once)' : null, 'PCN (credited after '
-      + MIN_CONF + ' confirmations, about 30 minutes)', WPCN_ENABLED ? 'wPCN on BNB Smart Chain (about a minute)' : null]
+      + MIN_CONF + ' confirmations, about 30 minutes)', WPCN_ENABLED ? "wPCN on BNB Smart Chain (about a minute; the amount must end in the user's own code, shown on the wPCN screen of /topup)" : null]
       .filter(Boolean).join(', ')}. Everything is charged only when the user presses ✅ on a card.`,
   ];
   const promo = promoLine('en');
@@ -143,6 +146,8 @@ const wpcn = new WpcnService(db, {
   token: cfg.strOr('WPCN_PAY_TOKEN', null),
   endpoint: cfg.strOr('WPCN_PAY_URL', 'https://wpcnpay.pc.am'),
   enabled: WPCN_ENABLED && !!cfg.strOr('WPCN_PAY_TOKEN', null),
+  chain: new WpcnChain({ urls: cfg.list('WPCN_RPC_URLS') }),
+  alert: alertAdmins,
 });
 
 // A global ceiling on work being handled at once. Not about money -- about not letting a burst of
@@ -312,7 +317,14 @@ async function checkChatModel() {
 let chatRecheck = null;
 
 const note = noteFor(db);
-const jobDeps = (draft = null) => ({ db, tg, media, marginE6: marginE6(), note, draft, onDelivered: afterDelivery });
+const jobDeps = (draft = null) => ({ db, tg, media, marginE6: marginE6(), note, draft, onDelivered: afterDelivery, alert: alertAdmins });
+
+// Tell the admins what a person must know. True once it reached one of them, or may have: whoever
+// has to be told exactly once writes that down, and asks again while this says false.
+async function alertAdmins(html) {
+  const sent = await Promise.all([...ADMIN_CHATS].map((a) => tg.sendMessage(a, html).catch(() => ({ ok: false }))));
+  return sent.some((r) => r.ok || r.unknown);
+}
 
 // The bot's @username, for invite links (read from getMe at start).
 let BOT_USERNAME = null;
@@ -666,14 +678,15 @@ async function depositScreen(chatId, L) {
 // The wPCN token and the one PancakeSwap route to it, pinned by contract address -- a search for
 // "wPCN" can land on any token that claims the name, and buying the wrong one is unrecoverable
 // (webbuilderbot's WPCN_SWAP_URL).
-const WPCN_CONTRACT = '0x290A5779a419Cb9cB22fa087CDD1CD16dA2D95F1';
 const WPCN_SWAP_URL = `https://pancakeswap.finance/swap?inputCurrency=0x55d398326f99059fF775485246999027B3197955&outputCurrency=${WPCN_CONTRACT}`;
 
 // ➕ → wPCN: pay the shared address, paste the hash. Returns { html, keyboard }.
 async function wpcnScreen(chatId, L) {
   if (!WPCN_ENABLED) return { html: t(L, 'wpcn.off'), keyboard: backKeyboard(L) };
   const info = await wpcn.paymentInfo();
-  if (!info) return { html: t(L, 'wpcn.unreachable'), keyboard: backKeyboard(L) };
+  // No screen without the user's own tag: a payment sent without it has to wait for a person.
+  const tag = info ? wpcn.tagOf(chatId) : null;
+  if (tag === null) return { html: t(L, 'wpcn.unreachable'), keyboard: backKeyboard(L) };
   const lines = [
     t(L, 'wpcn.title'),
     '',
@@ -688,6 +701,8 @@ async function wpcnScreen(chatId, L) {
     '',
     t(L, 'wpcn.step1'),
     `<code>${escapeHtml(info.payTo)}</code>`,
+    '',
+    t(L, 'wpcn.tag', { tag: tagText(tag), example: tagExample(tag) }),
     '',
     t(L, 'wpcn.network', { contract: WPCN_CONTRACT }),
     '',
@@ -733,6 +748,7 @@ async function checkWpcn(chatId, txhash) {
   try {
     const r = await wpcn.verifyAndCredit(chatId, txhash);
     noteCheck(db, chatId, txhash, r.state);
+    if (r.review) wpcnReviews(); // tells the owner; the customer's answer does not wait for it
     return r;
   } finally {
     wpcnInFlight.delete(key);
@@ -751,13 +767,29 @@ async function handleTxHash(chatId, txhashRaw, L) {
   return FINAL_STATES.has(r.state) ? text : `${text}\n\n${t(L, 'wpcn.auto')}`;
 }
 
+function wpcnCreditedText(chatId, micro, L) {
+  const bal = db.prepare('SELECT balance_micro_usd b FROM users WHERE chat_id = ?').get(chatId)?.b ?? 0;
+  return t(L, 'wpcn.credited', { usd: escapeHtml(microUsdToString(micro, 4)), balance: balanceLabel(bal) });
+}
+
+// A payment a person has to look at (lib/wpcn-review.mjs). The customer reads what was wrong with the
+// amount and that nothing is lost -- never whose code it did end in.
+function wpcnReviewText(chatId, { why, logs }, L) {
+  const tag = why === 'untagged' ? wpcn.tagOf(chatId) : null;
+  if (tag === null) return t(L, 'wpcn.review_other');
+  return t(L, 'wpcn.review', { wpcn: satsToPcnString(logs.reduce((a, l) => a + l.raw, 0n)), tag: tagText(tag), example: tagExample(tag) });
+}
+
 // The verifier's answer, as the user reads it.
 function wpcnVerdict(chatId, r, L) {
-  if (r.state === WSTATE.CREDITED && r.creditedMicro > 0n) {
-    const bal = db.prepare('SELECT balance_micro_usd b FROM users WHERE chat_id = ?').get(chatId)?.b ?? 0;
-    return t(L, 'wpcn.credited', { usd: escapeHtml(microUsdToString(r.creditedMicro, 4)), balance: balanceLabel(bal) })
-      + (r.healed ? `\n\n${t(L, 'wpcn.healed')}` : '');
+  // Not `creditedMicro > 0`: a first try with the tag alone is worth less than a millionth of a
+  // dollar, and it did arrive.
+  if (r.state === WSTATE.CREDITED && !r.duplicate) {
+    return wpcnCreditedText(chatId, r.creditedMicro, L)
+      + (r.healed ? `\n\n${t(L, 'wpcn.healed')}` : '')
+      + (r.review ? `\n\n${wpcnReviewText(chatId, r.review, L)}` : '');
   }
+  if (r.state === NEEDS_PERSON) return wpcnReviewText(chatId, r.review, L);
   if (r.state === WSTATE.CREDITED && r.duplicate) return t(L, 'wpcn.dup');
   if (r.state === WSTATE.ALREADY_CLAIMED) return r.yours ? t(L, 'wpcn.dup') : t(L, 'wpcn.claimed_other');
   // 503 unreadable -> THE QUESTION IS UNANSWERED. Resolve nothing, and never
@@ -781,23 +813,39 @@ function wpcnVerdict(chatId, r, L) {
 async function wpcnSweep() {
   if (!WPCN_ENABLED) return { asked: 0 };
   let asked = 0;
+  const tellAbout = (c, text) => tg.sendMessage(c.chat_id, `<code>${escapeHtml(c.txhash.slice(0, 12))}…</code>\n${text}`)
+    .catch((e) => log.warn('wpcn sweep notice failed', errFields(e)));
+  for (const c of giveUpChecks(db)) await tellAbout(c, t(langOfUser(ensureUser(c.chat_id)), 'wpcn.review_other'));
   for (const c of dueChecks(db)) {
     if (wpcnInFlight.has(`${c.chat_id}:${c.txhash}`)) continue;
     asked++;
     const L = langOfUser(ensureUser(c.chat_id));
     const r = await checkWpcn(c.chat_id, c.txhash);
-    const tell = (r.state === WSTATE.CREDITED && r.creditedMicro > 0n)
-      || r.state === WSTATE.NO_PAYMENT || r.state === WSTATE.REVERTED
+    const tell = (r.state === WSTATE.CREDITED && !r.duplicate)
+      || r.state === WSTATE.NO_PAYMENT || r.state === WSTATE.REVERTED || r.state === NEEDS_PERSON
       || (r.state === WSTATE.ALREADY_CLAIMED && !r.yours);
-    if (r.state === WSTATE.CREDITED && r.creditedMicro > 0n) {
+    if (r.state === WSTATE.CREDITED && !r.duplicate) {
       log.info('wpcn: a pasted hash was credited by the sweep', { chat: chatTag(c.chat_id), tx: c.txhash.slice(0, 12), micro: Number(r.creditedMicro), attempts: c.attempts + 1 });
     }
-    if (tell) {
-      await tg.sendMessage(c.chat_id, `<code>${escapeHtml(c.txhash.slice(0, 12))}…</code>\n${wpcnVerdict(c.chat_id, r, L)}`)
-        .catch((e) => log.warn('wpcn sweep notice failed', errFields(e)));
-    }
+    if (tell) await tellAbout(c, wpcnVerdict(c.chat_id, r, L));
   }
+  await wpcnReviews();
   return { asked };
+}
+
+// Payments waiting for a person: those the owner has credited by hand are closed and their customer
+// told, then the owner hears about the new ones. One run at a time; what fails is done by the next.
+let reviewsBusy = false;
+async function wpcnReviews() {
+  if (reviewsBusy || !wpcn.client) return;
+  reviewsBusy = true;
+  try {
+    for (const p of await settleReviews(db, wpcn.client)) {
+      await tg.sendMessage(p.chatId, wpcnCreditedText(p.chatId, p.micro, langOfUser(ensureUser(p.chatId)))).catch(() => undefined);
+      if (p.elsewhere) await alertAdmins(`⚠️ The wPCN payment <code>${p.txhash}</code>, which you credited by hand to chat <code>${p.chatId}</code>, had already been claimed before that. Check that it was not used on another PCoin service.`);
+    }
+    await alertReviews(db, { alert: alertAdmins, rate: async () => { const r = await readRate(kvStore, cfg); return r.usable ? r.rateE12 : null; } });
+  } catch (e) { log.error('wpcn: the payments waiting for a person could not be handled', errFields(e)); } finally { reviewsBusy = false; }
 }
 
 // One screen, sent with its buttons. The text is what the slash command would have returned;
@@ -921,6 +969,7 @@ function ledgerLabel(l, L) {
   if (key.startsWith('stars-refund:') && key.endsWith(':undo')) return t(L, 'led.adjust');
   if (key.startsWith('stars-refund:')) return t(L, 'led.stars_refund');
   if (key.startsWith('rebate:')) return t(L, 'led.rebate');
+  if (key.startsWith('undelivered:')) return t(L, 'led.undelivered', { id: escapeHtml(key.slice('undelivered:'.length)) });
   return t(L, 'led.adjust');
 }
 
@@ -1366,7 +1415,7 @@ function statsText() {
     '<b>Rail status</b>',
     `pool: ${st.issued} issued / ${st.total} (free ${st.free}, index ${st.minIndex}-${st.maxIndex})`,
     `deposits: ${dep.length ? dep.map((d) => `${d.status}=${d.n}`).join(' ') : 'none yet'}`,
-    `wPCN: ${WPCN_ENABLED ? 'enabled' : 'off'}`,
+    `wPCN: ${WPCN_ENABLED ? `enabled · ${tagsUsed(db)} of ${TAGS_TOTAL} payment codes given out · waiting for a person: ${reviewsWaiting(db)}` : 'off'}`,
     '',
     '<b>Studio</b>',
     `chat: ${orderedChatModels(s).map((m) => escapeHtml(m)).join(' → ')} — ${chatHealth.ok === true ? 'OK' : chatHealth.ok === false ? `FAILING (${escapeHtml(chatHealth.why ?? '')})` : `unchecked (${escapeHtml(chatHealth.why ?? '')})`}`,
@@ -1699,6 +1748,9 @@ async function main() {
   };
   every(askWpcn, 60000);
   askWpcn();
+  // The bot reads the chain itself since 2026-12-22: without it no wPCN payment is credited, so the
+  // log says at every start whether it can.
+  if (WPCN_ENABLED) wpcn.chain.probe().then((p) => log[p.answer ? 'info' : 'error']('wpcn: BNB Smart Chain RPCs that answer', p));
 
   for (const m of recovered) {
     await tg.sendMessage(m.chatId, m.text).catch(() => undefined);

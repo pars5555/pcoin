@@ -164,6 +164,52 @@ if [ -n "$books" ]; then
     esac
 fi
 
+# What the chain says our PCN addresses received, against our own rows (lib/pcn-books.mjs, every
+# watcher tick, 2026-12-22). A payment with NO row is invisible to every other check on this rail.
+# Same shape as the Stars books above: an alert when the answer CHANGES, one more when it clears.
+# 'unknown' is the watcher's own word for "no complete comparison for a day", and a heartbeat that
+# does not carry the check at all is the same thing. A stopped watcher is caught by check() below.
+PCN_SENT="$STATE_DIR/pcn-books.alerted"
+pcn=$(python3 -c "
+import json, sys, hashlib
+try:
+    hb = json.load(open(sys.argv[1]))
+except Exception:
+    sys.exit(0)
+b = hb.get('pcn_books')
+if not isinstance(b, dict):
+    b = {'state': 'unknown'}
+st = str(b.get('state') or 'unknown')
+sig, detail = st, ''
+if st == 'mismatch':
+    probs = [p for p in (b.get('problems') or []) if isinstance(p, dict)]
+    sig = 'mismatch:' + hashlib.sha256(json.dumps(sorted(str(p.get('key')) for p in probs)).encode()).hexdigest()[:16]
+    detail = '; '.join(str(p.get('text')) for p in probs[:5]) + (' (+%d more)' % (len(probs) - 5) if len(probs) > 5 else '')
+print(st + '|' + sig + '|' + detail.replace('|', '/').replace('\n', ' '))
+" "$WATCH_HB" 2>/dev/null || true)
+if [ -n "$pcn" ]; then
+    p_state=${pcn%%|*}; p_rest=${pcn#*|}; p_sig=${p_rest%%|*}; p_detail=${p_rest#*|}
+    p_last=$(cat "$PCN_SENT" 2>/dev/null || true)
+    case "$p_state" in
+        mismatch|unknown)
+            if [ "$p_sig" != "$p_last" ]; then
+                case "$p_state" in
+                    mismatch) alert "PCN bot: PCN payments DO NOT MATCH the chain" \
+                                    "$p_detail. Nothing was credited or changed by this check; a person must look. The repair is in contrib/pcnaibot/README.md, Monitoring." ;;
+                    unknown)  alert "PCN bot: PCN payments cannot be checked against the chain" \
+                                    "No complete comparison for a day. This is NOT 'everything matches' -- a payment with no record would not be noticed. See skipped= and unsettled= in the watcher's log." ;;
+                esac
+                printf '%s\n' "$p_sig" > "$PCN_SENT" 2>/dev/null || true
+            fi ;;
+        ok)
+            if [ -n "$p_last" ]; then
+                [ -x "$NOTIFY" ] && "$NOTIFY" "PCN bot: PCN payments match the chain again" "The earlier alert about PCN payments and the chain has cleared." >/dev/null 2>&1
+                log "pcn books match again (was: $p_last)"
+                rm -f "$PCN_SENT"
+            fi ;;
+    esac
+fi
+
 check "pcnaibot (telegram)" "$BOT_HB" \
       "systemctl status pcnaibot -- note Restart=always means a crash loop still reports active (running)."
 check "pcnaibot (watcher)" "$WATCH_HB" \

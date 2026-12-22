@@ -14,7 +14,8 @@
 //     reservation's UNIQUE req_key ('proposal:<id>') makes a second one impossible at the database.
 //   * A job row exists BEFORE the provider is called, so a restart always knows what was running.
 //   * A paid result that could not be sent is re-sent (a duplicate picture is harmless; a missing
-//     paid one is not).
+//     paid one is not). One that can no longer be sent is refunded, once -- unless a send may have
+//     arrived, which a person decides (see "delivery" below).
 
 import { log, errFields, chatTag } from './log.mjs';
 import { nowSec } from './time.mjs';
@@ -25,6 +26,7 @@ import { creditsToMicroUsd } from './money.mjs';
 import { MEDIA_MODELS, MediaError, priceFor, usdToMicro, moneyLabel, balanceLabel } from './media.mjs';
 import { escapeHtml } from './telegram.mjs';
 import { t, langOf } from './i18n.mjs';
+import { itemChargedMicro } from './rewards.mjs';
 
 export const CARD_TTL_SEC = 24 * 3600;
 // A clip normally takes 1-5 minutes. One the provider still calls unfinished after this is given
@@ -37,6 +39,13 @@ const ORIGINAL_INPUT_MAX_BYTES = 4 * 1024 * 1024;
 const INPUT_MAX_BYTES = 10 * 1024 * 1024;
 const REDELIVER_AFTER_SEC = 300;
 const MAX_DELIVERY_ATTEMPTS = 4;
+// OonaCode keeps a result for 24 h (measured; /help promises it for the original file). Used when its
+// answer names an address but no expiry: not being told is not the same as expired.
+const RESULT_TTL_SEC = 24 * 3600;
+// Refunds the bot makes by itself, per chat and 24 h. Telegram refuses every send to somebody who
+// has blocked the bot, so "press ✅, block the bot, get the money back" costs them nothing and us a
+// generation each time; after this many a person looks.
+export const AUTO_REFUNDS_PER_DAY = 3;
 
 const parseIds = (json) => { try { const a = JSON.parse(json || '[]'); return Array.isArray(a) ? a.map(Number).filter(Number.isInteger) : []; } catch { return []; } };
 export const item = (db, id) => db.prepare('SELECT * FROM items WHERE id = ?').get(id);
@@ -343,17 +352,19 @@ export async function runImageJob(deps, begun, { draft = null } = {}) {
     kind: 'image', credits, url: first?.url ?? null,
     expires: Number.isFinite(expires) ? Math.floor(expires / 1000) : null,
   });
-  deps.note?.(p.chat_id, `(Picture #${it.id} was made and sent: ${p.summary})`);
   await setCardStatus(deps, p.id, 'card.st.made', { vars: { id: it.id } });
   const bytes = first?.b64_json ? Buffer.from(first.b64_json, 'base64') : null;
-  await deliverItem(deps, it.id, { bytes });
-  log.info('picture delivered', { chat: chatTag(p.chat_id), model: p.api_model, item: it.id, credits, ms: Date.now() - started });
+  const d = await deliverItem(deps, it.id, { bytes });
+  const facts = { chat: chatTag(p.chat_id), model: p.api_model, item: it.id, credits, ms: Date.now() - started };
+  if (d.ok) log.info('picture delivered', facts);
+  else log.warn('picture made but NOT delivered', { ...facts, ended: d.closed ?? 'no, will be tried again' });
   return null;
 }
 
 // The job is done: the item exists (not yet delivered), the card is done.
-function finishJob(db, begun, { kind, credits, url, expires }) {
+function finishJob(db, begun, { kind, credits, url, expires: said }) {
   const p = begun.proposal;
+  const expires = said ?? (url ? nowSec() + RESULT_TTL_SEC : null);
   return immediate(db, () => {
     const sources = parseIds(p.sources);
     const r = db.prepare(
@@ -480,12 +491,11 @@ export async function pollVideos(deps, { giveUpSec = VIDEO_GIVE_UP_SEC, now = no
     });
     counts.done++;
     await dropStatus(tg, j);
-    if (p) {
-      deps.note?.(j.chat_id, `(Video #${it.id} was made and sent: ${p.summary})`);
-      await setCardStatus(deps, p.id, 'card.st.made', { vars: { id: it.id } });
-    }
-    await deliverItem(deps, it.id);
-    log.info('video delivered', { chat: chatTag(j.chat_id), job: j.id, item: it.id, credits: v.credits, secs: now() - j.created_at });
+    if (p) await setCardStatus(deps, p.id, 'card.st.made', { vars: { id: it.id } });
+    const d = await deliverItem(deps, it.id);
+    const facts = { chat: chatTag(j.chat_id), job: j.id, item: it.id, credits: v.credits, secs: now() - j.created_at };
+    if (d.ok) log.info('video delivered', facts);
+    else log.warn('video made but NOT delivered', { ...facts, ended: d.closed ?? 'no, will be tried again' });
   }
   return counts;
 }
@@ -510,6 +520,21 @@ async function touchStatus(tg, j, nowS, lang = 'en') {
 }
 
 // ---- delivery -------------------------------------------------------------------------------
+//
+// WHEN A PAID RESULT IS GIVEN UP ON, AND WHERE THE MONEY GOES (2026-12-22). The charge is settled
+// before the result is sent, and an item with no address, no expiry or four failed sends used to
+// end in silence: charged, "delivered" in the log, never looked at again.
+//   * It is tried MAX_DELIVERY_ATTEMPTS times, for as long as there is something to send.
+//   * EVERY try definitely failed (nothing to send, or Telegram answered no): the customer has
+//     nothing, so the price goes back by itself, once -- ledger key undelivered:<item>.
+//   * ANY try got no answer: it may be in their chat right now. A timeout is not evidence of a
+//     loss, so it never makes a refund on its own -- keeping the picture AND the money must not be
+//     one slow upload away. The next tries usually settle it (a duplicate is harmless); when they
+//     do not, a person decides, and the customer and the owner are both told so.
+//   * "May have arrived" (items.maybe_sent) is written down BEFORE a send and taken back only by a
+//     definite no, so a process that dies mid-send leaves it standing. That mark and the closing are
+//     conditional updates of the same row: a refunded item cannot be sent any more, and a send
+//     under way stops the refund.
 
 export const resultKeyboard = (itemId, lang = 'en') => ({
   inline_keyboard: [[
@@ -524,37 +549,82 @@ const fileIdOf = (result) => {
   return result.video?.file_id ?? result.document?.file_id ?? result.animation?.file_id ?? null;
 };
 
+const jobOf = (db, it) => (it.job_id ? db.prepare('SELECT * FROM media_jobs WHERE id = ?').get(it.job_id) : null);
+const whatIs = (it) => (it.kind === 'video' ? 'video' : 'picture');
+
+// Is there a try left, and anything to send with it? A clip can be asked for again by its job id,
+// which is free; a picture exists only at the address the answer gave.
+function canRetry(db, it, now) {
+  if (it.delivery_attempts >= MAX_DELIVERY_ATTEMPTS) return false;
+  if (it.result_url && (it.result_expires_at ?? 0) > now) return true;
+  return it.kind === 'video' && !!jobOf(db, it)?.remote_id;
+}
+
+// The bytes of a made item ({ buf }), or why there are none ({ why }). An address is tried even when
+// it should have expired: the download is what knows.
+async function fetchResult(deps, it) {
+  const { db, media } = deps;
+  let url = it.result_url;
+  const remoteId = it.kind === 'video' && (!url || (it.result_expires_at ?? 0) <= nowSec()) ? jobOf(db, it)?.remote_id : null;
+  if (remoteId) {
+    try {
+      const v = await media.getVideo(remoteId);
+      if (v?.url) {
+        url = v.url;
+        const expires = Date.parse(v.expires_at);
+        db.prepare('UPDATE items SET result_url = ?, result_expires_at = ? WHERE id = ?')
+          .run(url, Number.isFinite(expires) ? Math.floor(expires / 1000) : nowSec() + RESULT_TTL_SEC, it.id);
+      }
+    } catch (e) {
+      if (!url) return { why: `the service did not say where the video is: ${e.message}` };
+    }
+  }
+  if (!url) return { why: 'the service returned no file and no address' };
+  try { return { buf: await media.download(url) }; } catch (e) { return { why: `it could not be downloaded: ${e.message}` }; }
+}
+
+// Telegram's own "no" is a fact. Its 5xx is its front end losing track, which says nothing about the
+// message -- so for a refund it counts as "may have arrived", like no answer at all.
+const definiteNo = (r) => !r.ok && !r.unknown && !(Number(r.errorCode) >= 500);
+
 // Send a made item. The attempt is recorded BEFORE sending, so the re-send sweep never races a
-// send in progress. A send that definitely failed falls back to a file; one whose outcome is
-// unknown is left to the sweep (a duplicate is harmless, a missing paid result is not).
-export async function deliverItem(deps, itemId, { bytes = null } = {}) {
-  const { db, tg, media } = deps;
+// send in progress (`seen`: the number of tries the caller saw; another worker's try since then
+// means this one is not needed). A send that definitely failed falls back to a file; one whose
+// outcome is unknown is left to the sweep (a duplicate is harmless, a missing paid result is not).
+// Returns { ok } and, when this was the last try, { closed: 'refunded' | 'person' }.
+export async function deliverItem(deps, itemId, { bytes = null, seen = null } = {}) {
+  const { db, tg } = deps;
   const it = item(db, itemId);
   if (!it || it.delivered_at) return { ok: !!it?.delivered_at };
-  db.prepare('UPDATE items SET delivery_attempts = delivery_attempts + 1, last_attempt_at = ? WHERE id = ?').run(nowSec(), it.id);
-  let buf = bytes;
-  if (!buf && it.result_url && (it.result_expires_at ?? 0) > nowSec()) {
-    try { buf = await media.download(it.result_url); } catch (e) { log.warn('result could not be downloaded for delivery', { item: it.id, ...errFields(e) }); }
-  }
-  if (!buf) return { ok: false };
+  const mine = db.prepare(
+    `UPDATE items SET delivery_attempts = delivery_attempts + 1, last_attempt_at = ?
+      WHERE id = ? AND delivery_attempts = ? AND delivered_at IS NULL AND outcome IS NULL`
+  ).run(nowSec(), it.id, seen ?? it.delivery_attempts).changes === 1;
+  if (!mine) return { ok: false };
+  const { buf = null, why = null } = bytes ? { buf: bytes } : await fetchResult(deps, it);
+  if (!buf) return notDelivered(deps, it.id, why);
 
   const caption = `<b>#${it.id}</b> · ${escapeHtml(String(it.summary ?? '').slice(0, 300))}`;
   const opts = { caption, replyMarkup: resultKeyboard(it.id, langOf(db, it.chat_id)) };
   const isVideo = it.kind === 'video';
+  const going = db.prepare('UPDATE items SET maybe_sent = maybe_sent + 1 WHERE id = ? AND delivered_at IS NULL AND outcome IS NULL').run(it.id).changes === 1;
+  if (!going) return { ok: false }; // closed while its bytes were being fetched
   let sent = isVideo
     ? await tg.sendVideo(it.chat_id, buf, { ...opts, filename: `video-${it.id}.mp4` })
     : buf.length <= PHOTO_MAX_BYTES
       ? await tg.sendPhoto(it.chat_id, buf, { ...opts, filename: `picture-${it.id}.png`, contentType: sniffMime(buf) ?? 'image/png' })
       : { ok: false, unknown: false };
+  let refused = definiteNo(sent);
   if (!sent.ok && !sent.unknown) {
     sent = await tg.sendDocument(it.chat_id, buf, {
       ...opts, filename: `${isVideo ? 'video' : 'picture'}-${it.id}.${isVideo ? 'mp4' : 'png'}`,
       contentType: isVideo ? 'video/mp4' : (sniffMime(buf) ?? 'image/png'),
     });
+    refused = refused && definiteNo(sent);
   }
   if (!sent.ok) {
-    log.warn('could not deliver a made item; the sweep will try again', { chat: chatTag(it.chat_id), item: it.id, desc: sent.description ?? null });
-    return { ok: false };
+    if (refused) db.prepare('UPDATE items SET maybe_sent = maybe_sent - 1 WHERE id = ?').run(it.id);
+    return notDelivered(deps, it.id, `${refused ? 'Telegram refused it' : 'no answer from Telegram'}: ${sent.description ?? '-'}`);
   }
   try {
     db.prepare('UPDATE items SET delivered_at = ?, tg_file_id = ?, tg_message_id = ? WHERE id = ?')
@@ -564,6 +634,8 @@ export async function deliverItem(deps, itemId, { bytes = null } = {}) {
     db.prepare('UPDATE items SET delivered_at = ?, tg_file_id = ? WHERE id = ?').run(nowSec(), fileIdOf(sent.result), it.id);
     log.warn('item message id not recorded', { item: it.id, ...errFields(e) });
   }
+  // The chat agent's record, written when it is true and not before.
+  if (it.proposal_id) deps.note?.(it.chat_id, `(${isVideo ? 'Video' : 'Picture'} #${it.id} was made and sent: ${it.summary})`);
   // Delivered, once (delivered_at was null above). What follows -- an inviter's reward -- must never
   // cost the user their result, so it cannot throw into here.
   if (deps.onDelivered) {
@@ -572,17 +644,116 @@ export async function deliverItem(deps, itemId, { bytes = null } = {}) {
   return { ok: true };
 }
 
-// Paid results that never arrived, re-sent while the provider still has them.
+// A try that did not work. The sweep tries again while it can; otherwise the item ends here.
+async function notDelivered(deps, itemId, why) {
+  const it = item(deps.db, itemId);
+  const again = canRetry(deps.db, it, nowSec());
+  log.warn(again ? 'could not deliver a made item; the sweep will try again' : 'could not deliver a made item, and nothing is left to try',
+    { chat: chatTag(it.chat_id), item: it.id, attempt: it.delivery_attempts, why });
+  return again ? { ok: false } : { ok: false, closed: await giveUp(deps, it.id, why) };
+}
+
+// End an item that cannot be sent any more: the price goes back, or a person decides (the rule is at
+// the top of this section). One transaction and one winner -- a retry, a restart or a second worker
+// finds `outcome` set, and the ledger's UNIQUE key is the second lock. Returns the outcome, or null
+// when it had already ended.
+async function giveUp(deps, itemId, why) {
+  const { db } = deps;
+  const now = nowSec();
+  const end = immediate(db, () => {
+    const it = item(db, itemId);
+    if (!it || it.delivered_at || it.outcome) return null;
+    const charged = itemChargedMicro(db, it.id);
+    const recent = db.prepare("SELECT COUNT(*) n FROM items WHERE chat_id = ? AND outcome = 'refunded' AND closed_at > ?").get(it.chat_id, now - 86400).n;
+    const outcome = it.maybe_sent > 0 || recent >= AUTO_REFUNDS_PER_DAY ? 'person' : 'refunded';
+    const back = outcome === 'refunded' ? charged : 0n;
+    if (back > 0n) {
+      const row = db.prepare(
+        `INSERT INTO ledger (chat_id, delta_micro_usd, kind, idem_key, note, created_at) VALUES (?,?, 'adjust', ?, ?, ?)
+         ON CONFLICT (idem_key) DO NOTHING`
+      ).run(it.chat_id, Number(back), `undelivered:${it.id}`, `refund: ${whatIs(it)} #${it.id} could not be sent`, now);
+      if (row.changes === 1
+          && db.prepare('UPDATE users SET balance_micro_usd = balance_micro_usd + ? WHERE chat_id = ?').run(Number(back), it.chat_id).changes !== 1) {
+        throw new Error(`refund of item ${it.id}: no users row`);
+      }
+    }
+    const said = outcome === 'refunded' ? `made but could not be sent; ${moneyLabel(back)} refunded`
+      : it.maybe_sent > 0 ? 'made; not known whether it arrived; not refunded'
+        : `made but could not be sent; not refunded: already ${recent} refunds in 24 h`;
+    db.prepare('UPDATE items SET outcome = ?, closed_at = ?, refund_micro = ? WHERE id = ?').run(outcome, now, Number(back), it.id);
+    db.prepare('UPDATE media_jobs SET state = ?, error = ? WHERE id = ?').run(outcome === 'refunded' ? 'failed' : 'unknown', `${said} (${why})`.slice(0, 300), it.job_id);
+    if (outcome === 'refunded') db.prepare("UPDATE proposals SET state = 'failed' WHERE id = ?").run(it.proposal_id);
+    return { it, outcome, said, charged };
+  });
+  if (!end) return null;
+  const { it, outcome, said, charged } = end;
+  log.error('A PAID RESULT WAS NOT DELIVERED', { chat: chatTag(it.chat_id), item: it.id, outcome, charged: String(charged), why });
+  if (it.proposal_id) deps.note?.(it.chat_id, `(${whatIs(it) === 'video' ? 'Video' : 'Picture'} #${it.id} was ${said}.)`);
+  if (outcome === 'refunded' && it.proposal_id) await setCardStatus(deps, it.proposal_id, 'card.st.refunded');
+  await tellEnding(deps, it.id);
+  return outcome;
+}
+
+// Tell the customer, in one short message, and the owner. Each is marked once it went out, so a
+// restart right after the refund, or a Telegram that is refusing everything just then -- which may
+// be why the item could not be sent -- only delays them: the sweep asks again.
+async function tellEnding(deps, itemId) {
+  const { db, tg } = deps;
+  const it = item(db, itemId);
+  const what = whatIs(it);
+  if (!it.told_at) {
+    const lang = langOf(db, it.chat_id);
+    const text = it.outcome === 'person' ? t(lang, `fail.${what}.unsure`, { id: it.id })
+      : it.refund_micro > 0 ? t(lang, `fail.${what}.undelivered`, { id: it.id, amount: moneyLabel(it.refund_micro) })
+        : t(lang, `fail.${what}.generic`); // a $0 result: there was nothing to give back
+    const sent = await tg.sendMessage(it.chat_id, text);
+    // "Not now" (429, 5xx) is asked again. No answer counts as told, and so does a real refusal: a
+    // customer who blocked the bot cannot be told anything.
+    if (sent.ok || sent.unknown || (!sent.rateLimited && definiteNo(sent))) db.prepare('UPDATE items SET told_at = ? WHERE id = ?').run(nowSec(), it.id);
+  }
+  if (!it.alerted_at && deps.alert) {
+    const price = moneyLabel(itemChargedMicro(db, it.id));
+    const head = `⚠️ ${what === 'video' ? 'Video' : 'Picture'} <b>#${it.id}</b> for chat <code>${it.chat_id}</code> (${price})`;
+    const reason = escapeHtml(jobOf(db, it)?.error ?? '-');
+    const told = await deps.alert(it.outcome === 'refunded'
+      ? `${head}: ${reason}. The refund is done; nothing to do.`
+      : `${head}: ${reason}. The customer was asked to write SUPPORT if it is missing. To refund it, credit ${price} on admin.pc.am → PcoinAiBot, with "#${it.id}" in the note.`);
+    if (told) db.prepare('UPDATE items SET alerted_at = ? WHERE id = ?').run(nowSec(), it.id);
+  }
+}
+
+// Paid results that never arrived: re-sent while they can be, ended when they cannot.
 export async function redeliverSweep(deps, { now = nowSec() } = {}) {
-  const rows = deps.db.prepare(
-    `SELECT id FROM items
-      WHERE delivered_at IS NULL AND kind IN ('image', 'video') AND delivery_attempts < ?
-        AND (last_attempt_at IS NULL OR last_attempt_at < ?)
-        AND result_url IS NOT NULL AND result_expires_at > ?`
-  ).all(MAX_DELIVERY_ATTEMPTS, now - REDELIVER_AFTER_SEC, now);
+  const { db } = deps;
+  const rows = db.prepare(
+    `SELECT * FROM items
+      WHERE delivered_at IS NULL AND outcome IS NULL AND kind IN ('image', 'video')
+        AND (last_attempt_at IS NULL OR last_attempt_at < ?)`
+  ).all(now - REDELIVER_AFTER_SEC);
+  let tried = 0;
   let sent = 0;
-  for (const r of rows) if ((await deliverItem(deps, r.id)).ok) sent++;
-  return { tried: rows.length, sent };
+  for (const it of rows) {
+    // One item that throws must not keep the others from their owners.
+    try {
+      if (canRetry(db, it, now)) {
+        tried++;
+        if ((await deliverItem(deps, it.id, { seen: it.delivery_attempts })).ok) sent++;
+      } else {
+        // Its time ran out between two tries, or the process died in the last one.
+        await giveUp(deps, it.id, it.delivery_attempts >= MAX_DELIVERY_ATTEMPTS ? `${it.delivery_attempts} tries`
+          : it.result_url ? 'its address has expired' : 'the service returned no file and no address');
+      }
+    } catch (e) { log.error('re-send of a paid result threw', { item: it.id, ...errFields(e) }); }
+  }
+  // Endings somebody has not been told about yet. Not the newest: giveUp() may be telling them now.
+  const untold = db.prepare(
+    `SELECT id FROM items WHERE outcome IN ('refunded', 'person') AND (told_at IS NULL OR alerted_at IS NULL)
+        AND closed_at BETWEEN ? AND ?`
+  ).all(now - 86400, now - 120);
+  for (const { id } of untold) {
+    try { await tellEnding(deps, id); } catch (e) { log.error('the ending of a paid result could not be told', { item: id, ...errFields(e) }); }
+  }
+  return { tried, sent };
 }
 
 // "Original file": the untouched bytes, as a document. Free.
@@ -590,7 +761,7 @@ export async function sendOriginal(deps, { chatId, itemId }) {
   const { db, tg, media } = deps;
   const lang = langOf(db, chatId);
   const it = item(db, itemId);
-  if (!it || it.chat_id !== chatId || it.kind === 'upload') return t(lang, 'orig.unavailable');
+  if (!it || it.chat_id !== chatId || it.kind === 'upload' || it.outcome === 'refunded') return t(lang, 'orig.unavailable');
   if (!it.result_url || (it.result_expires_at ?? 0) < nowSec()) return t(lang, 'orig.expired');
   let bytes;
   try { bytes = await media.download(it.result_url); } catch { return t(lang, 'orig.fetch_failed'); }

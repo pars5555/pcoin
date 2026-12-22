@@ -63,7 +63,7 @@ watch.mjs                the deposit watcher, a SEPARATE process on a timer
 Dockerfile               one image, used by both processes
 migrate.mjs              explicit versioned migrations + the structural proof
 heartbeat-check.sh       staleness check for both heartbeats; RUNS AS ROOT
-migrations/              001_init .. 017_durable_turns, explicit and versioned
+migrations/              001_init .. 019_wpcn_tags, explicit and versioned
 systemd/                 units + timers + logrotate; systemd/docker/ for the container
 test/                    money path, billing path, studio (cards, jobs, chat agent), Markdown
 lib/
@@ -75,12 +75,17 @@ lib/
   address.mjs            local bech32 validation
   pool.mjs               pool import and address allocation
   deposits.mjs           the atomic credit + the reconciliation invariant
+  pcn-history.mjs        an address's deposit rows and its new totals: saved together or not at all
+  pcn-books.mjs          every tick: what the chain says we received against our rows (heartbeat)
   rate.mjs               price.pc.am, three clocks, two catch arms
   explorer.mjs           explorer API, request budget, index health gate
   oonacode.mjs           the gateway client (the chat agent's calls) and the error buckets
   billing.mjs            reserve → settle | release | hold | age-out
   telegram.mjs           Bot API, HTML escaping, splitting, retry_after
   wpcn.mjs               wPCN top-ups, ported from checker_pc_am's WpcnService
+  wpcn-tags.mjs          each user's own five-digit code, the end of every wPCN amount they send
+  wpcn-chain.mjs         reads one BNB Smart Chain transaction, before anything is claimed
+  wpcn-review.mjs        wPCN payments a person decides: the admins' alert, the credit by hand
   vendor/wpcn-pay.mjs    the shared verifier client, VENDORED VERBATIM
   studio.mjs             the free chat agent: prompt, `propose` tool, checks, history, limits
   jobs.mjs               cards, the ✅ that pays, picture/video jobs, delivery, restart recovery
@@ -131,8 +136,9 @@ lib/
   credit. The credit is idempotent on the charge id, so it runs first; a database error re-fetches
   the same update instead of answering "could not be credited".
 * **A pasted wPCN hash is written down before the verifier is asked** (`wpcn_checks`) and asked again
-  every minute until the answer is final (6 h at most). The verifier commits before it answers; a
-  restart between the two used to park the payment there until the user pasted the hash again.
+  every minute until the answer is final (6 h at most; a payment that could not be read for that long
+  then goes to a person). The verifier commits before it answers; a restart between the two used to
+  park the payment there until the user pasted the hash again.
 * **A Stars refund takes the money off first**, then asks Telegram: a ✅ during the call cannot spend
   it. Refused → put back (`…:undo` ledger row). No answer → stays off, `pending`; Refund again asks
   again (`CHARGE_ALREADY_REFUNDED` settles it as done).
@@ -170,6 +176,24 @@ Re-audit, 2026-09-27 (migration 017):
   check stale) and once when it clears. A failed or partial read is never "the books match".
 * A read error on a clip gets the same 3 h as a clip in progress, not 45 min.
 
+Third review, 2026-12-22 (migrations 018 and 019):
+
+* **A PCN payment cannot be skipped.** An address's new totals are saved only together with the
+  deposit rows that account for them (`lib/pcn-history.mjs`). They used to be saved first: when the
+  history read then failed, the payment had no row and the address looked unchanged, for good.
+  `lib/pcn-books.mjs` compares the chain with the rows on every tick (see "Monitoring").
+* **A paid result that cannot be sent is refunded, once.** It is tried four times. If every try
+  definitely failed, the price goes back (ledger key `undelivered:<item>`), the customer gets one
+  message and the admins hear of it. If any try MAY have arrived (no answer, or a 5xx from
+  Telegram), nothing goes back by itself: a person decides. The same after 3 automatic refunds to one
+  chat in 24 h. The rule and its reasons are under "delivery" in `lib/jobs.mjs`.
+* **The free chat cannot switch itself off.** A reply without a rate-limit header is no reading (it
+  counted as 0 left), a reading is good for 60 s, and refusals are logged: `free chat refused`, one
+  line per reason per minute. A balance that is only the welcome gift no longer gets past the daily
+  budget.
+* **A wPCN payment belongs to whoever's code its amount carries**, not to whoever pastes the hash
+  first: see "wPCN: whose payment is it?".
+
 **Content rules (2026-09-27, before opening to the public).** `SAFETY_RULES` in `lib/studio.mjs` goes
 into EVERY chat request, after the instructions, so editing the instructions in admin cannot drop it:
 no sexual or nude content (and nothing suggestive involving anyone under 18); never undress,
@@ -180,6 +204,44 @@ crosses a line gets a kind refusal and no card. The provider's own filter is the
 **A card the model only describes is not a card (2026-10-06).** A user sent a photo, asked to change one letter, and was told three times to press the button on the card above. No card existed: mimo-v2.5 had written "(the card has been shown, waiting for your button)" as its own text instead of calling `propose`, and the button only exists on the card `sendCard` sends. `chatTurn` now detects a reply that claims a card (`CLAIMS_A_CARD`) without a tool call and asks once more, demanding the call. If the model still will not, the user gets `chat.nocard` ("send it once more") instead of the model's text, which would have repeated the lie.
 
 **The reply follows the language the user chose (2026-10-08).** The agent was told to answer in the language of the latest message, so a "yes" or a "?" — which have no language — switched the reply away from the language the user had picked. The prompt now ends with the chosen language's name and says a short message does not change it, and a card summary in another script is sent back once. A message whose script is unmistakable (Armenian, Cyrillic, Arabic) updates the stored choice, so the bot's own screens follow too; Latin text never does, because English, French, German and Spanish cannot be told apart from a sentence.
+
+## wPCN: whose payment is it? (2026-12-22, migration 019)
+
+Everybody pays one address and pastes the transaction hash, and every payment is public on BscScan
+the moment it is made. Knowing a hash proves nothing, and neither does naming its sender.
+
+* **Every user has a permanent five-digit code** (`wpcn_tags`, UNIQUE), drawn at random the first time
+  they open the wPCN screen or paste a hash. They send any amount that ends in it: with the code
+  01234, for example 50.00001234 wPCN. In 1e-8 units the amount modulo 100,000 is the code. Multiples
+  of 100 are never given out, because amounts people type (12.5) end in them; that leaves 99,000. From
+  90 % used the admins are warned once a day.
+* **The bot reads the transaction itself, first** (`lib/wpcn-chain.mjs`): asking the verifier IS
+  claiming, for every transfer in the transaction at once. It uses the verifier's public nodes, or
+  `WPCN_RPC_URLS`, and needs outbound HTTPS to them; the log says at every start how many answer (3 of
+  4 is normal: `rpc.ankr.com` wants an API key since at least 2026-12-22).
+* **Only a transfer that ends in the user's own code is claimed and credited**, each transfer judged
+  by its own amount, and only when what the verifier banked matches the chain: same log, same amount.
+* **Everything else waits for a person**, neither credited nor claimed. The customer is told that
+  nothing is lost. The admins get the hash, the amount, the sender, who pasted it and whose code it
+  ends in -- once per payment, at most 3 a day per person and 20 in all; the rest wait their turn.
+* Payments credited before the migration are not touched, and a hash pasted before it keeps the old
+  rule.
+* The verifier credits from `creditRateUsd` (`serviceRate` only on an origin still serving the old
+  body), never `price` or `sellPriceUsd`, and its bonus has been 0 since 2026-09-11: wPCN is worth
+  exactly what the same amount of PCN is. This rail's own PCN deposits read the rate the same way
+  (`lib/rate.mjs`): `creditRateUsd` first, `stale` must be exactly `false`, and the rate's `ageSeconds`
+  is bounded (900 s by default).
+
+**Crediting one by hand:** admin.pc.am → PcoinAiBot → credit, **with the whole transaction hash in the
+note**. Within a minute the bot tells the customer and claims the hash at the verifier (as `by-hand`),
+so that no other PCoin service can be paid with it too. Without the hash in the note neither happens.
+Never credit an amount that ends in ANOTHER user's code: that user gets it by pasting the hash. A claim
+you do not believe needs no action. `/stats` counts the ones that are waiting (30 days); to list them:
+
+```sql
+SELECT chat_id, txhash, datetime(review_at, 'unixepoch') AS since, review
+  FROM wpcn_checks WHERE review IS NOT NULL AND settled_at IS NULL;
+```
 
 ## Two processes, deliberately
 
@@ -240,6 +302,19 @@ systemctl enable --now pcnaibot
 structure before exiting — that output is the evidence that
 `UNIQUE (txid, address)` exists and no `vout` column does.
 
+**An update never migrates by itself.** Both processes refuse to start while a migration is pending.
+So: stop the bot and `pcnaibot-watch.timer`, run `migrate.mjs` from the NEW code, start both. With the
+container:
+
+```sh
+docker run --rm --network none -v /etc/pcoin/pcnaibot.conf:/etc/pcoin/pcnaibot.conf:ro \
+  -v /var/lib/pcnaibot:/var/lib/pcnaibot pcnaibot:latest node /app/migrate.mjs
+```
+
+018 and 019 only add, so the image from before them still runs on the migrated database.
+`heartbeat-check.sh` is NOT in the image: install it on the host again whenever it changed, after the
+new watcher has ticked once.
+
 ## The rules this rail is built around
 
 1. **Key the ledger on `(txid, address)`** — never `(txid, vout)`. `vout` is
@@ -284,6 +359,36 @@ Every one of those was **proven to fire against seeded bad input** before being
 trusted — and proven silent on a healthy baseline. A check that cannot fire is
 indistinguishable from a check that passes.
 
+**The PCN books** (`lib/pcn-books.mjs`, 2026-12-22). All of the above work from deposit ROWS, so a
+payment without one is invisible to them. Every tick compares, for every address ever issued, what the
+explorer says it received with the sum of its rows. That costs no request: the tick has read those
+totals already. The answer rides in the watcher's heartbeat (`pcn_books`), and `heartbeat-check.sh`
+alerts when it changes: a difference that has stood for an hour, or a day without one complete
+comparison. An address that could not be read is unknown, never a match. **It never credits.** When it
+reports a payment with no record, find the payment on the explorer and choose:
+
+* **Nobody has credited it.** Have the watcher read that address again; it records and credits the
+  payment by the normal rules within a few minutes:
+
+  ```sql
+  UPDATE pcn_addresses SET last_tx_count = NULL, last_received_sat = NULL WHERE derivation_index = <N>;
+  ```
+* **It was already credited by hand.** The first repair would pay it twice. Record it as dealt with:
+
+  ```sql
+  INSERT INTO pcn_deposits (txid, address, chat_id, status, amount_sat, block_height, flagged_reason, first_seen_at)
+  SELECT '<txid>', address, chat_id, 'rejected', <amount in sat>, <block height>, 'credited by hand',
+         CAST(strftime('%s', 'now') AS INTEGER) FROM pcn_addresses WHERE derivation_index = <N>;
+  ```
+
+**Paid results from before 2026-12-22 that never arrived** were marked by migration 018, not refunded:
+nothing says whether they arrived. To list them:
+
+```sql
+SELECT id, chat_id, kind, datetime(created_at, 'unixepoch') AS made, delivery_attempts, summary
+  FROM items WHERE outcome = 'legacy';
+```
+
 **`RAILS_EXPECTED` in the repo is documentation, not deployment.** Every host
 overrides it from `/etc/pcoin-deposit-watch.conf`, so editing the default here
 reaches zero hosts. The per-host narrowing must be written **before** the script
@@ -293,13 +398,17 @@ the owner from a monitoring-setup step.
 ## Testing
 
 ```sh
-node --test test/          # 233 tests, no network
-sh test/heartbeat-check.test.sh   # the host alert script's Stars books rules (needs python3)
+node --test test/          # 306 tests, no network
+sh test/heartbeat-check.test.sh   # the host alert script: Stars books and PCN books (needs python3)
 ```
 
-They need `better-sqlite3`, which has no Windows/node-24 prebuild — run them in the
-bot's own image: `docker run --rm --network none --entrypoint node -v $PWD/lib:/app/lib:ro
--v $PWD/test:/app/test:ro -v $PWD/migrations:/app/migrations:ro -w /app pcnaibot:latest --test test/`.
+They need `better-sqlite3`, which has no Windows/node-24 prebuild (Node 20 has one) — or run them in
+the bot's own image: `docker run --rm --network none --entrypoint node -v $PWD/lib:/app/lib:ro
+-v $PWD/test:/app/test:ro -v $PWD/migrations:/app/migrations:ro -v $PWD/bot.mjs:/app/bot.mjs:ro
+-v $PWD/watch.mjs:/app/watch.mjs:ro -v $PWD/migrate.mjs:/app/migrate.mjs:ro -w /app pcnaibot:latest
+--test test/`. Some tests start `bot.mjs`, `watch.mjs` or `migrate.mjs` as a process, with a made-up
+config and every request sent to localhost. `wpcn-e2e.test.mjs` starts the real
+`contrib/wpcn-pay/server.mjs` and is skipped where that file is not beside this folder, as in the image.
 
 ## Open items
 
@@ -311,16 +420,6 @@ bot's own image: `docker run --rm --network none --entrypoint node -v $PWD/lib:/
 * **Leftovers of the retired chat product**: the `agent_sessions`, `agent_files` and
   `model_prices` tables and `@resvg/resvg-js` in package.json are unused since 2026-09-26; drop them
   in a later migration / lockfile change.
-* **wPCN is implemented but OFF.** The verifier's rate basis is fixed and
-  deployed. The loophole this line used to describe -- wrapping PCN and paying in
-  wPCN yielded ~+4.5% more credit (10% bonus × 0.95 wrap fee) -- is closed: the
-  wPCN bonus has been 0 since 2026-09-11, so paying in wPCN earns nothing extra.
-* **wPCN is off** (`WPCN_ENABLED=0`). The condition this line used to set, that
-  the shared verifier stop crediting from `price`, is met: it credits from
-  `creditRateUsd` (`serviceRate` only on an origin still serving the old body),
-  never `price` or `sellPriceUsd`. This rail's own PCN deposits read the same
-  way (`lib/rate.mjs`): `creditRateUsd` first, `stale` must be exactly `false`,
-  and the rate's `ageSeconds` is bounded (900 s by default).
 
 ---
 

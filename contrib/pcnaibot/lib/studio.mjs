@@ -15,11 +15,12 @@
 import { kvGetJson, kvSetJson } from './db.mjs';
 import { nowSec } from './time.mjs';
 import { takeFreeTurn } from './billing.mjs';
+import { giftOnly } from './rewards.mjs';
 import { SHAPES, maxInputs, videoDurations, priceFor, usdToMicro, moneyLabel, balanceLabel } from './media.mjs';
 import { item } from './jobs.mjs';
 import { orderedChatModels } from './settings.mjs';
 import { t } from './i18n.mjs';
-import { log } from './log.mjs';
+import { log, chatTag } from './log.mjs';
 
 export const HISTORY_MAX = 24;
 export const MESSAGE_MAX_CHARS = 2000;
@@ -70,8 +71,9 @@ export const noteFor = (db) => (chatId, text) => appendHistory(db, chatId, [{ ro
 
 const ago = (sec) => (sec < 90 ? 'just now' : sec < 5400 ? `${Math.round(sec / 60)} min ago` : sec < 129600 ? `${Math.round(sec / 3600)} h ago` : `${Math.round(sec / 86400)} days ago`);
 
+// Not one that was refunded because it could not be sent: the user never had it.
 export function recentItems(db, chatId, limit = 12) {
-  return db.prepare('SELECT * FROM items WHERE chat_id = ? ORDER BY id DESC LIMIT ?').all(chatId, limit);
+  return db.prepare("SELECT * FROM items WHERE chat_id = ? AND outcome IS NOT 'refunded' ORDER BY id DESC LIMIT ?").all(chatId, limit);
 }
 
 export function itemLine(it, now = nowSec()) {
@@ -319,18 +321,41 @@ export function languageProblem(latest, summary, lang) {
 
 const dayKey = () => `studio:chatcalls:${new Date().toISOString().slice(0, 10)}`;
 
-// { ok } or { refuse: text }. Per user per hour, and a daily budget for the whole bot after which
-// only people who have paid something may chat (Telegram accounts are free to make).
+// Refusals, in the log: one line per reason per minute, saying how many it stands for. They were
+// silent, so the free chat could be off for everybody for a day with nothing written down; one line
+// per message would bury the rest of the log on exactly that day.
+export function refusalLog({ everyMs = 60_000, clock = Date.now } = {}) {
+  const last = new Map(); // reason -> { at, unlogged }
+  return (why, chatId, fields = {}) => {
+    const now = clock();
+    const l = last.get(why);
+    if (l && now - l.at >= 0 && now - l.at < everyMs) { l.unlogged++; return false; }
+    last.set(why, { at: now, unlogged: 0 });
+    // 'hourly' is one person's own limit; the other two are the chat being off for many.
+    (why === 'hourly' ? log.info : log.warn)('free chat refused', { why, chat: chatTag(chatId), refused: 1 + (l?.unlogged ?? 0), ...fields });
+    return true;
+  };
+}
+const logRefusal = refusalLog();
+
+// { ok } or { refuse: text, why }. Per user per hour, and a daily budget for the whole bot after
+// which only people who have paid something may chat (Telegram accounts are free to make -- and
+// each new one comes with the welcome gift, so a balance that is only the gift is not "paid").
 export function chatGate(db, chatId, { perHour, dailyBudget, balanceMicro, rateRemaining = null, rlFloor = 0, lang = 'en' }) {
   if (rateRemaining !== null && rateRemaining < rlFloor) {
-    return { refuse: t(lang, 'gate.busy') };
+    logRefusal('busy', chatId, { remaining: rateRemaining, floor: rlFloor });
+    return { refuse: t(lang, 'gate.busy'), why: 'busy' };
   }
   const day = kvGetJson(db, dayKey()) ?? { n: 0 };
-  if (day.n >= dailyBudget && !(BigInt(balanceMicro) > 0n)) {
-    return { refuse: t(lang, 'gate.resting', { topup: t(lang, 'kb.topup') }) };
+  if (day.n >= dailyBudget && (!(BigInt(balanceMicro) > 0n) || giftOnly(db, chatId))) {
+    logRefusal('resting', chatId, { today: day.n, budget: dailyBudget });
+    return { refuse: t(lang, 'gate.resting', { topup: t(lang, 'kb.topup') }), why: 'resting' };
   }
   const q = takeFreeTurn(db, chatId, { perHour });
-  if (!q.allowed) return { refuse: t(lang, 'gate.hourly', { n: q.limit }) };
+  if (!q.allowed) {
+    logRefusal('hourly', chatId, { limit: q.limit });
+    return { refuse: t(lang, 'gate.hourly', { n: q.limit }), why: 'hourly' };
+  }
   kvSetJson(db, dayKey(), { n: day.n + 1 });
   return { ok: true };
 }

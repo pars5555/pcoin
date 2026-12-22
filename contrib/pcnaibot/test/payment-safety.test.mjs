@@ -15,7 +15,7 @@ import { reconcile } from '../lib/deposits.mjs';
 import { sendStarsInvoice, creditStarsPayment, refundStarsPayment, RefundRefused } from '../lib/stars.mjs';
 import { reserve, InsufficientFunds } from '../lib/billing.mjs';
 import { openAccount, payInviteReward, usdToMicro, giftsToday } from '../lib/rewards.mjs';
-import { STATE, FINAL_STATES, CHECK_MAX_AGE_SEC, recordCheck, noteCheck, dueChecks } from '../lib/wpcn.mjs';
+import { STATE, FINAL_STATES, CHECK_MAX_AGE_SEC, CHECKS_PER_CHAT, recordCheck, noteCheck, dueChecks } from '../lib/wpcn.mjs';
 import { creditThenClaim, PAYMENT_QUICK_TRIES, parkPayment, parkedCount, retryParked } from '../lib/updates.mjs';
 import { turnQueue } from '../lib/turns.mjs';
 import { DEFAULT_SETTINGS } from '../lib/settings.mjs';
@@ -301,6 +301,27 @@ test('a pasted wPCN hash is asked about again until the answer is final', () => 
 
   for (const s of [STATE.CREDITED, STATE.ALREADY_CLAIMED, STATE.NO_PAYMENT, STATE.REVERTED]) assert.ok(FINAL_STATES.has(s), s);
   for (const s of [STATE.PENDING, STATE.CONFIRMING, STATE.UNREADABLE, STATE.REORGED]) assert.ok(!FINAL_STATES.has(s), s);
+});
+
+test('a hundred invented hashes from one person do not hold up another person\'s payment', () => {
+  const db = freshDb();
+  const t0 = 1_790_000_000;
+  const h = (n) => `0x${String(n).padStart(64, '0')}`;
+  for (let i = 0; i < 100; i++) recordCheck(db, 666, h(i), t0 + i);
+  recordCheck(db, 7, h(5000), t0 + 200);
+
+  const seen = new Set();
+  for (let round = 0; round < 20; round++) {
+    const now = t0 + 300 + round * 60;
+    const due = dueChecks(db, now);
+    assert.ok(due.some((c) => c.chat_id === 7), `round ${round}: the other person has their turn`);
+    assert.equal(due.filter((c) => c.chat_id === 666).length, CHECKS_PER_CHAT);
+    for (const c of due) {
+      if (c.chat_id === 666) seen.add(c.txhash);
+      noteCheck(db, c.chat_id, c.txhash, STATE.PENDING, now);
+    }
+  }
+  assert.equal(seen.size, 100, 'and all of theirs are asked about in turn');
 });
 
 test('a pasted hash is given up on after six hours', () => {

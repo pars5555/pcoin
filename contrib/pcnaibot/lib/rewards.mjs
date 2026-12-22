@@ -105,6 +105,20 @@ export function toppedUpMicro(db, chatId) {
   return BigInt(n);
 }
 
+// The account never received anything but the welcome gift, so its balance is money nobody paid.
+// Every credit is a ledger row, which makes this exact and one indexed read. A deposit, a hand
+// credit or an invite reward each make it false for good; an item that was refunded because it could
+// not be sent ('undelivered:', lib/jobs.mjs) gives back what was spent, so it changes nothing. No
+// credit row at all is an account we cannot explain: not called gift-only.
+export function giftOnly(db, chatId) {
+  const r = db.prepare(
+    `SELECT COALESCE(SUM(kind = 'gift'), 0) AS gifts,
+            COALESCE(SUM(kind <> 'gift' AND idem_key NOT LIKE 'undelivered:%'), 0) AS others
+       FROM ledger WHERE chat_id = ? AND delta_micro_usd > 0`
+  ).get(chatId);
+  return r.gifts > 0 && r.others === 0;
+}
+
 // A video of `referredId` was delivered: pay their inviter, if one is waiting and the conditions
 // hold. Returns { paid: true, referrerId, micro, balance } or { paid: false, why }. A 'pending' row
 // that does not qualify yet stays pending -- the next delivered video asks again.

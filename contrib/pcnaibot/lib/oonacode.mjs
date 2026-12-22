@@ -33,6 +33,18 @@ export const Bucket = {
   OK: 'ok',
 };
 
+// How long a rate-limit reading says anything. The gateway counts per 60 s, so an older number
+// describes a window that is over.
+export const RATE_READING_TTL_MS = 60_000;
+
+// A rate-limit header as a whole number, or null for "it did not say". Number(null) is 0, and that
+// is how a proxy's error page, which has no such header at all, once read as "no calls left"
+// (found 2026-12-22): absent, empty or not a number is UNKNOWN, never zero.
+function headerCount(res, name) {
+  const v = res.headers.get(name);
+  return typeof v === 'string' && /^-?\d+$/.test(v.trim()) ? Number(v) : null;
+}
+
 export class UpstreamError extends Error {
   constructor(bucket, message, extra = {}) {
     super(message);
@@ -72,6 +84,9 @@ export function classify(status, decoded, { hadJsonContentType = false } = {}) {
 
 export class OonaCodeClient {
   #key;
+  #clock;
+  #remaining = null; // { n, at } -- the last count the gateway really sent, and when
+  #reset = null;
 
   constructor(baseUrl, apiKey, {
     fetchImpl = fetch,
@@ -85,6 +100,7 @@ export class OonaCodeClient {
     idleTimeoutMs = 120000,
     connectTimeoutMs = 10000,
     maxConcurrent = 4,
+    clock = Date.now,
   } = {}) {
     this.base = baseUrl.replace(/\/+$/, '');
     this.#key = apiKey;
@@ -98,8 +114,21 @@ export class OonaCodeClient {
     this.maxConcurrent = maxConcurrent;
     this.inFlight = 0;
     this.queue = [];
-    this.rateLimitRemaining = null;
-    this.rateLimitReset = null;
+    this.#clock = clock;
+  }
+
+  // Calls left in the gateway's window, or null: never read, or read too long ago to mean anything.
+  // The free chat is refused below a floor (chatGate), and a refused chat makes no call -- so a low
+  // reading that never expired kept itself alive: nobody could chat, and nothing could refresh it
+  // until the daily model check, up to 24 h later.
+  get rateLimitRemaining() { return this.#current(this.#remaining); }
+  get rateLimitReset() { return this.#current(this.#reset); }
+
+  #current(reading) {
+    if (!reading) return null;
+    const age = this.#clock() - reading.at;
+    // A clock that went backwards says nothing either.
+    return age >= 0 && age < RATE_READING_TTL_MS ? reading.n : null;
   }
 
   #headers(extra = {}) {
@@ -144,10 +173,12 @@ export class OonaCodeClient {
   }
 
   #readRateLimit(res) {
-    const rem = Number(res.headers.get('x-ratelimit-remaining'));
-    const reset = Number(res.headers.get('x-ratelimit-reset'));
-    if (Number.isFinite(rem)) this.rateLimitRemaining = rem;
-    if (Number.isFinite(reset)) this.rateLimitReset = reset;
+    // A reply without the header changes nothing: the last real reading stands until it expires.
+    const rem = headerCount(res, 'x-ratelimit-remaining');
+    const reset = headerCount(res, 'x-ratelimit-reset');
+    const at = this.#clock();
+    if (rem !== null) this.#remaining = { n: rem, at };
+    if (reset !== null) this.#reset = { n: reset, at };
   }
 
   // Parse defensively. IF content-type IS NOT application/json, OR THE BODY

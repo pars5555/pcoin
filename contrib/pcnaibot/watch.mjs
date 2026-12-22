@@ -21,7 +21,9 @@ import { nowSec } from './lib/time.mjs';
 import { ExplorerClient, indexHealth, addressTouched, BudgetExhausted, explorerUrls, corroboratorIndependence } from './lib/explorer.mjs';
 import { readRate, floorParity } from './lib/rate.mjs';
 import { issuedAddresses, poolStats } from './lib/pool.mjs';
-import { creditDepositSafe, reconcile, creditedUsdLast30Days, CreditResult, configureRebate } from './lib/deposits.mjs';
+import { recordHistory } from './lib/pcn-history.mjs';
+import { checkPcnBooks, pcnBooksNow } from './lib/pcn-books.mjs';
+import { creditDepositSafe, reconcile, creditedUsdLast30Days, CreditResult, configureRebate, openDeposits, REDRIVE_FROM } from './lib/deposits.mjs';
 import { TelegramClient, escapeHtml } from './lib/telegram.mjs';
 import { t, langOf } from './lib/i18n.mjs';
 import { satsToPcnString, microUsdToString, satsToNanoUsd, splitNano } from './lib/money.mjs';
@@ -88,6 +90,11 @@ setLevel(cfg.strOr('LOG_LEVEL', 'info'));
 //
 // `at` in SECONDS. webai wrote milliseconds and its staleness alert could not
 // fire at all.
+//
+// `pcn_books` is the chain-against-rows check (lib/pcn-books.mjs), carried on
+// EVERY path so that a day of failing ticks ages into 'unknown' instead of
+// repeating the last good answer. It is never an `ok: false`: the monitor reads
+// that as "every run fails", and the run did not.
 // ---------------------------------------------------------------------------
 function writeHeartbeat({ ok, lastError, summary }) {
   const payload = JSON.stringify({
@@ -95,6 +102,7 @@ function writeHeartbeat({ ok, lastError, summary }) {
     ok: !!ok,
     last_error: lastError ?? null,
     summary: summary ?? {},
+    pcn_books: pcnBooksNow(db),
   });
   // tmp + fsync + rename + fsync(dir): an interrupted write must never leave a
   // truncated heartbeat, which would read as a corrupt rail rather than a
@@ -188,6 +196,7 @@ async function tick() {
   explorer.resetBudget();
   if (corroborator) corroborator.resetBudget();
   creditedThisTick = 0n;
+  checkPcnBooks(db, null); // starts the check's clock on the very first tick, whatever happens next
 
   const skipped = [];
   let seen = 0;
@@ -272,6 +281,9 @@ async function tick() {
 
   const byAddress = new Map(watched.map((w) => [w.address, w]));
   let touchedCount = 0;
+  const totals = new Map();   // address -> { txCount, received }, as read THIS tick
+  const unread = new Set();   // touched addresses whose history has not been read yet this tick
+  let unsettled = 0;
 
   try {
     // --- step 5/6: batch balances, detect touched --------------------------
@@ -291,25 +303,38 @@ async function tick() {
         for (const a of chunk) touched.push(a);
         continue;
       }
+      const answered = new Set();
       for (const entry of entries) {
         const row = byAddress.get(String(entry?.address ?? '').toLowerCase());
         if (!row) continue;
+        answered.add(row.address);
         const prev = row.last_tx_count === null || row.last_tx_count === undefined
           ? null
           : { txCount: row.last_tx_count, received: row.last_received_sat };
         const t = addressTouched(entry, prev);
+        if (Number.isInteger(t.txCount) && Number.isInteger(t.received)) {
+          totals.set(row.address, { txCount: t.txCount, received: t.received });
+        }
         if (t.touched) {
+          // THE NEW TOTALS ARE NOT SAVED HERE. They were until 2026-12-22, before the history was
+          // read, and a history that then failed left a payment with no row and an address that
+          // looked unchanged: missed for good, silently. recordHistory() saves them, with the rows.
           touched.push(row.address);
           log.debug('address touched', { addr: addrTag(row.address), reason: t.reason });
+        } else {
+          db.prepare('UPDATE pcn_addresses SET last_observed_at=? WHERE address=?').run(nowSec(), row.address);
         }
-        if (Number.isInteger(t.txCount) && Number.isInteger(t.received)) {
-          db.prepare(`UPDATE pcn_addresses SET last_tx_count=?, last_received_sat=?, last_observed_at=?
-                       WHERE address=?`).run(t.txCount, t.received, nowSec(), row.address);
-        }
+      }
+      // An address the reply left out is unknown, not unchanged.
+      const missing = chunk.filter((a) => !answered.has(a));
+      if (missing.length) {
+        log.warn('address batch left out some addresses; treating them as touched', { count: missing.length });
+        touched.push(...missing);
       }
     }
 
     touchedCount = touched.length;
+    for (const a of touched) unread.add(a);
     log.debug('touched set', { count: touched.length, first: touched[0] ? addrTag(touched[0]) : '-' });
 
     // --- step 7/8/10/11: per touched address ------------------------------
@@ -329,35 +354,31 @@ async function tick() {
         continue;
       }
 
-      // --- step 10: the mempool pass -------------------------------------
-      const unconf = txs.json?.unconfirmed;
-      const mempoolKnown = unconf?.known === true;
+      // --- steps 10 and 11: the mempool pass and the confirmed pass --------
+      // Rows first, and the totals with them (lib/pcn-history.mjs). Everything
+      // below this line may fail without losing a payment.
       log.debug('mempool pass', {
-        addr: addrTag(addr), known: String(unconf?.known),
-        items: Array.isArray(unconf?.items) ? unconf.items.length : 'not-an-array',
+        addr: addrTag(addr), known: String(txs.json?.unconfirmed?.known),
+        items: Array.isArray(txs.json?.unconfirmed?.items) ? txs.json.unconfirmed.items.length : 'not-an-array',
       });
-      if (mempoolKnown && Array.isArray(unconf.items)) {
-        for (const item of unconf.items) {
-          const txid = String(item?.txid ?? '');
-          const recv = item?.received_sat;
-          log.debug('mempool item', { txid: txid.slice(0, 12), recv: String(recv) });
-          if (!/^[0-9a-f]{64}$/i.test(txid) || !Number.isInteger(recv) || recv <= 0) continue;
-          const ins = db.prepare(
-            `INSERT INTO pcn_deposits (txid, address, chat_id, status, amount_sat, first_seen_at)
-             VALUES (?,?,?,'seen',?,?)
-             ON CONFLICT(txid, address) DO NOTHING`
-          ).run(txid, addr, row.chat_id, recv, nowSec());
-          if (ins.changes === 1) {
-            // Message the user ONCE, on the transition only.
-            await notify(row.chat_id, say(row.chat_id, 'dep.seen', { pcn: escapeHtml(satsToPcnString(recv)), conf: MIN_CONF }));
-          }
-        }
+      const hist = recordHistory(db, { address: addr, chatId: row.chat_id, totals: totals.get(addr) ?? null, txs: txs.json });
+      unread.delete(addr);
+      if (!hist.settled && totals.has(addr)) {
+        unsettled++;
+        log.warn('address history does not cover its totals; reading it again next tick', { addr: addrTag(addr), why: hist.why });
       }
 
-      // --- step 11: the confirmed pass -----------------------------------
-      const items = Array.isArray(txs.json?.confirmed?.items) ? txs.json.confirmed.items : [];
-      for (const item of items) {
-        const r = await handleConfirmedItem({ item, addr, row, tipHeight, rate, floorFlag });
+      // Message the user ONCE, on the transition only.
+      for (const sat of hist.seen) {
+        await notify(row.chat_id, say(row.chat_id, 'dep.seen', { pcn: escapeHtml(satsToPcnString(sat)), conf: MIN_CONF }));
+      }
+      for (const sat of hist.confirming) {
+        await notify(row.chat_id, say(row.chat_id, 'dep.confirming', { pcn: escapeHtml(satsToPcnString(sat)), conf: MIN_CONF }));
+      }
+      // New rows are credited on a LATER pass, deliberately: one thing per pass
+      // keeps the ordering auditable. Rows already open are re-driven now.
+      for (const dep of hist.open) {
+        const r = await redriveIsolated({ dep, tipHeight, rate, floorFlag });
         if (r === 'credited') credited++;
         else if (r === 'held') held++;
       }
@@ -370,38 +391,13 @@ async function tick() {
     // the 200-tx window -- and from that moment it is money received, recorded,
     // and never credited again, with nothing alerting. Its author documented
     // the cliff and did not remove it.
-    const open = db.prepare(
-      `SELECT * FROM pcn_deposits WHERE status NOT IN ('credited','rejected') ORDER BY first_seen_at ASC LIMIT 50`
-    ).all();
-    for (const dep of open) {
-      // ONE BAD DEPOSIT MUST NOT STOP THE OTHERS.
-      //
-      // Without this, a throw here escapes to the tick-level catch, which
-      // RETURNS -- so the whole tick dies and nothing after it runs. The
-      // condition that caused the throw is usually persistent (a deposit to an
-      // address whose user row is gone throws `no users row for chat` every
-      // time), so the rail stops crediting for EVERY user, permanently, on
-      // account of one row. Measured 2026-09-16 with §8 test 6.
-      //
-      // `held` is the state that already exists for "we cannot resolve this
-      // one": it is not credited, not rejected, and a human is told. So the
-      // bad row is held and the loop carries on. This is §7.13 -- isolate
-      // every step that runs before money moves.
-      let r;
-      try {
-        r = await redriveDeposit({ dep, tipHeight, rate, floorFlag, mempoolKnownHint: null });
-      } catch (e) {
-        if (e instanceof BudgetExhausted) throw e;   // a tick-wide condition, not this deposit's
-        log.error('deposit could not be processed; holding it and continuing', {
-          deposit: dep.id, ...errFields(e),
-        });
-        db.prepare(`UPDATE pcn_deposits SET status='held', flagged_reason=? WHERE id=?`)
-          .run(`redrive threw: ${String(e.message).slice(0, 160)}`, dep.id);
-        held++;
-        continue;
-      }
+    const { moving, waiting } = openDeposits(db);
+    for (const dep of [...moving, ...waiting]) {
+      const r = await redriveIsolated({ dep, tipHeight, rate, floorFlag });
       if (r === 'credited') credited++;
       else if (r === 'held') held++;
+      // After it was asked about, not before: the budget may run out on any of them.
+      if (waiting.includes(dep)) kvSet(db, REDRIVE_FROM, String(dep.id));
     }
 
     // --- step 12: the reorg re-check -------------------------------------
@@ -422,6 +418,16 @@ async function tick() {
 
   if (!rate.usable) skipped.push('rate_unusable');
 
+  // The safety net: what the chain says each address received against our rows.
+  // No requests -- it uses the totals this tick already read. It never credits.
+  const books = checkPcnBooks(db, { watched, totals, unread });
+  const booksView = pcnBooksNow(db);
+  if (booksView.state === 'mismatch') {
+    log.error('PCN BOOKS DO NOT MATCH THE CHAIN -- a person must look', {
+      addresses: booksView.problems.length, first: booksView.problems[0].text, compared: books.compared,
+    });
+  }
+
   // The reconciliation invariant, every tick.
   const rec = reconcile(db);
   if (!rec.ok) {
@@ -437,6 +443,8 @@ async function tick() {
     credited_usd: microUsdToString(creditedThisTick, 6),
     reqs: explorer.spent,
   };
+  // Not `skipped=`: the monitor reads that as a tick that credits nothing.
+  if (unsettled) summaryFields.unsettled = unsettled;
   if (skipped.length) summaryFields.skipped = skipped.join(',');
   writeSummaryLine(summaryFields);
   writeHeartbeat({
@@ -447,48 +455,32 @@ async function tick() {
 }
 
 // ---------------------------------------------------------------------------
-// One confirmed item off the address history.
+// ONE BAD DEPOSIT MUST NOT STOP THE OTHERS.
+//
+// Without this, a throw here escapes to the tick-level catch, which RETURNS --
+// so the whole tick dies and nothing after it runs. The condition that caused
+// the throw is usually persistent (a deposit to an address whose user row is
+// gone throws `no users row for chat` every time), so the rail stops crediting
+// for EVERY user, permanently, on account of one row. Measured 2026-09-16 with
+// §8 test 6.
+//
+// `held` is the state that already exists for "we cannot resolve this one": it
+// is not credited, not rejected, and a human is told. So the bad row is held
+// and the loop carries on. This is §7.13 -- isolate every step that runs before
+// money moves.
 // ---------------------------------------------------------------------------
-async function handleConfirmedItem({ item, addr, row, tipHeight, rate, floorFlag }) {
-  const txid = String(item?.txid ?? '');
-  if (!/^[0-9a-f]{64}$/i.test(txid)) return null;
-
-  const recv = item?.received_sat;
-  if (!Number.isInteger(recv) || recv <= 0) return null;
-
-  // Missing / non-numeric / <= 0 height -> HOLD. Never `rejected`.
-  // (int)null is 0, 0 is below any sane min_height, and `rejected` is terminal
-  // -- one malformed item would then permanently keep a customer's money.
-  // RESERVE `rejected` FOR THINGS YOU POSITIVELY ESTABLISHED FROM DATA YOU
-  // ACTUALLY READ.
-  const height = item?.height;
-
-  const existing = db.prepare('SELECT * FROM pcn_deposits WHERE txid=? AND address=?').get(txid, addr);
-
-  if (!existing) {
-    // Guard the insert against UNIQUE(txid,address): two concurrent ticks, or
-    // the mempool pass and the confirmed pass within one tick, will both
-    // insert. If the throw aborted the tick, the heartbeat would never be
-    // stamped and the rail would read as DOWN rather than as fine.
-    const ins = db.prepare(
-      `INSERT INTO pcn_deposits (txid, address, chat_id, status, amount_sat, block_height, block_hash, first_seen_at)
-       VALUES (?,?,?,'confirming',?,?,?,?)
-       ON CONFLICT(txid, address) DO NOTHING`
-    ).run(txid, addr, row?.chat_id ?? null, recv,
-          Number.isInteger(height) ? height : null,
-          typeof item?.block_hash === 'string' ? item.block_hash : null,
-          nowSec());
-    if (ins.changes === 1) {
-      await notify(row?.chat_id, say(row?.chat_id, 'dep.confirming', { pcn: escapeHtml(satsToPcnString(recv)), conf: MIN_CONF }));
-    }
-    // Credit on a LATER pass, deliberately: one thing per tick keeps the
-    // ordering auditable.
-    return 'confirming';
+async function redriveIsolated(args) {
+  try {
+    return await redriveDeposit(args);
+  } catch (e) {
+    if (e instanceof BudgetExhausted) throw e;   // a tick-wide condition, not this deposit's
+    log.error('deposit could not be processed; holding it and continuing', {
+      deposit: args.dep.id, ...errFields(e),
+    });
+    db.prepare(`UPDATE pcn_deposits SET status='held', flagged_reason=? WHERE id=?`)
+      .run(`redrive threw: ${String(e.message).slice(0, 160)}`, args.dep.id);
+    return 'held';
   }
-
-  if (existing.status === 'credited' || existing.status === 'rejected') return null;
-
-  return redriveDeposit({ dep: existing, tipHeight, rate, floorFlag });
 }
 
 // ---------------------------------------------------------------------------
@@ -543,11 +535,18 @@ async function redriveDeposit({ dep, tipHeight, rate, floorFlag }) {
     return 'rejected';
   }
 
-  // Self-consistency against the summary we recorded, and GATE 1 asserted a
-  // SECOND time from the authoritative record.
+  // Two readings must name the same block before anything is credited. When
+  // they do not, a reorganisation has moved the payment -- small
+  // ones are routine on this chain -- and it starts again from the block it is
+  // in now. It used to be held, with the OLD height kept, so the same two
+  // numbers disagreed on every later tick and the deposit waited for ever.
   if (Number.isInteger(dep.block_height) && dep.block_height !== height) {
-    return hold(`height disagrees: summary ${dep.block_height}, /tx ${height}`);
+    db.prepare("UPDATE pcn_deposits SET status='confirming', block_height=?, block_hash=?, note=? WHERE id=?")
+      .run(height, typeof tx.block_hash === 'string' ? tx.block_hash : null, `moved from block ${dep.block_height} to ${height}`, dep.id);
+    log.warn('a deposit is in another block than before; starting again from there', { deposit: dep.id, was: dep.block_height, now: height });
+    return 'confirming';
   }
+  // GATE 1 asserted a SECOND time from the authoritative record.
   if (height < MIN_BLOCK_HEIGHT) return hold('height below floor on re-assert');
 
   // GATE 3: coinbase maturity. is_coinbase comes from the AUTHORITATIVE /api/tx

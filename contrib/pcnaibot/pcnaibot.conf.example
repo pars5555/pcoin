@@ -179,6 +179,11 @@ ADMIN_API_PORT=8797
 # loudly if it is ever non-zero again.
 WPCN_ENABLED=1
 WPCN_PAY_URL=https://wpcnpay.pc.am
+# The BNB Smart Chain nodes the bot reads a pasted transaction from before it
+# claims anything (lib/wpcn-chain.mjs): comma-separated, tried in turn. Unset =
+# the verifier's own four public ones. Without outbound HTTPS to at least one of
+# them no wPCN payment is credited; the log says at every start how many answer.
+#WPCN_RPC_URLS=
 ENABLED=1
 
 # ---- the HTTP API (users calling their balance from outside Telegram) -----

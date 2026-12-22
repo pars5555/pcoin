@@ -68,9 +68,17 @@ function creditWpcn(db, sat, txhash) {
     : null;
 }
 
+// These amounts carry no payment tag, so they are hashes pasted before tags existed
+// (migration 019): claimed whole, without reading the chain. The arithmetic under test
+// is the same for both rules; test/wpcn-tags.test.mjs checks it for tagged payments.
+const pastedBeforeTags = (db, txhash) => db.prepare(
+  'INSERT OR IGNORE INTO wpcn_checks (chat_id, txhash, created_at, untagged_ok) VALUES (2, ?, ?, 1)'
+).run(txhash, nowSec());
+
 // The service exposes crediting only through verifyAndCredit(); for a unit test
 // we stub the client so no network is touched.
 function creditWpcnDirect(db, svc, txhash, rows) {
+  pastedBeforeTags(db, txhash);
   svc.client = {
     verify: async () => ({
       state: STATE.CREDITED,
@@ -165,6 +173,7 @@ test('one transaction with TWO Transfer logs writes two rows and credits both', 
   svc.client = {
     verify: async () => ({ state: STATE.CREDITED, usd_total: 1, transfers: [mk(0, 10), mk(7, 25)] }),
   };
+  pastedBeforeTags(db, `0x${'ee'.repeat(32)}`);
   const r = await svc.verifyAndCredit(2, `0x${'ee'.repeat(32)}`);
   assert.equal(r.state, STATE.CREDITED);
 
