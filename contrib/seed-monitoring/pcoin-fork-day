@@ -1,114 +1,259 @@
-#!/bin/bash
-# Watch an activation height go by, and say what happened.
+#!/usr/bin/env python3
+# Block 24,000, the post-quantum upgrade (rule "pqv2", pc1z addresses). Run every
+# ten minutes on every node of ours, before and after that block:
 #
-# WHY THIS IS SEPARATE FROM pcoin-fork-watch. That script asks "does the network
-# agree with me", every ten minutes, forever. This one asks a different question
-# that is only answerable in a narrow window around one specific block, and it
-# answers the thing nobody can check by hand at 4am.
+#   knows the rule   getdeploymentinfo lists pqv2 at block 24,000. A node put back
+#                    from an old build does not, and nothing else shows it in time.
+#   applies it       from there on the node itself says the rule is active.
+#   same chain       the block six under our tip is the one the public explorers
+#                    have. Each of them reads a different node.
 #
-# The only test that exercises the real consensus code path is: at height
-# ACTIVATION-1, does this node's `getmininginfo.next.bits` differ from the
-# current bits? Below that, both rule sets compute the SAME value and the check
-# proves nothing at all -- legacy retarget only recalculates on multiples of
-# 2016, and 2800 is not one, so an unpatched node returns the parent's bits
-# while an LWMA node returns something it worked out per-block.
+# On ONE host (ANNOUNCE=1) also what somebody has to hear exactly once: the
+# upgrade is a week away; the upgrade is on; coins were paid to an address nobody
+# can protect yet. Until block 24,000 whoever mines a block can take what lies on
+# a pc1z address, and older wallet versions let people pay to one.
 #
-# After activation it watches for the failure that has no warning attached: a
-# node below v1.2.0 rejects the LWMA block as bad-diffbits, the header never
-# reaches AddToBlockIndex, m_best_invalid is never set, and
-# getnetworkinfo.warnings stays empty. The visible symptom is a tip that stops
-# moving while peers advance -- so that is what this measures.
-set -u
+# pcoin-fork-watch asks something else: does the network follow this node, and did
+# this node refuse a block. It stays the first to see a split between miners.
+#
+# This script was written for the difficulty change at block 2,800 and asked the
+# question that mattered there. The upgrade is a different kind: the header of a
+# bad block is fine and only the block is refused.
+#
+# EXIT CODES: 0 = checked, and what had to be said was delivered. 2 = Telegram did
+# not take it; the next run says it again. 3 = the node did not answer, which is
+# pcoin-seed-watch's subject. 1 = this script itself broke.
+import json
+import os
+import shlex
+import subprocess
+import sys
+import time
+import urllib.request
 
-CLI="${PCOIN_CLI:-docker exec pcoin-seed bitcoin-cli}"
-ACTIVATION="${ACTIVATION:-2800}"
-STATE="${PCOIN_FORK_STATE:-/var/lib/pcoin-monitor/fork-day.json}"
-NOTIFY="${NOTIFY:-/usr/local/bin/pcoin-notify}"
+CLI = shlex.split(os.environ.get("PCOIN_CLI", "docker exec pcoin-seed bitcoin-cli"))
+STATE = os.environ.get("PCOIN_FORK_STATE", "/var/lib/pcoin-monitor/fork-day.json")
+NOTIFY = os.environ.get("PCOIN_NOTIFY", "/usr/local/bin/pcoin-notify")
+ANNOUNCE = os.environ.get("ANNOUNCE") == "1"
+EXPLORERS = os.environ.get("FORK_EXPLORERS", "https://explorer.pc.am https://explorer2.pc.am https://explorer3.pc.am").split()
 
-mkdir -p "$(dirname "$STATE")" 2>/dev/null
+EXPLORER_NAMES = [e.split("//")[-1] for e in EXPLORERS]
 
-say() { printf '%s\n' "$*"; }
-tell() { [ -x "$NOTIFY" ] && REPEAT_HOURS=0 "$NOTIFY" "$1" "$2" >/dev/null 2>&1 || true; }
+RULE, ACTIVATION = "pqv2", 24000
+DEEP = 6                # reorganisations of one or two blocks are ordinary here
+NEAR = 1000             # blocks before it, about a week
+SCAN = 144              # blocks looked through in one run at most
 
-INFO=$($CLI getblockchaininfo 2>/dev/null)
-MINING=$($CLI getmininginfo 2>/dev/null)
-if [ -z "$INFO" ] || [ -z "$MINING" ]; then
-    say "node did not answer; drawing no conclusion"
-    exit 3
-fi
 
-read -r HEIGHT BITS NEXTBITS NEXTHEIGHT < <(printf '%s' "$MINING" | python3 -c '
-import sys, json
-d = json.load(sys.stdin)
-n = d.get("next", {})
-print(d.get("blocks", 0), d.get("bits", "?"), n.get("bits", "?"), n.get("height", 0))
-')
+class NoAnswer(Exception):
+    pass
 
-LAST_STAGE=none
-[ -f "$STATE" ] && LAST_STAGE=$(python3 -c '
-import json,sys
-try: print(json.load(open(sys.argv[1])).get("stage","none"))
-except Exception: print("none")
-' "$STATE" 2>/dev/null)
 
-STAGE=waiting
-NOTE=""
+def node(*args):
+    try:
+        r = subprocess.run([*CLI, *map(str, args)], capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise NoAnswer(type(e).__name__) from None
+    if r.returncode:
+        raise NoAnswer(r.stderr.decode("utf-8", "replace").strip()[-150:])
+    out = r.stdout.decode("utf-8", "replace").strip()
+    return json.loads(out) if out[:1] in "[{" else out
 
-if [ "$HEIGHT" -lt $((ACTIVATION - 1)) ]; then
-    STAGE=waiting
-    NOTE="height $HEIGHT, $((ACTIVATION - HEIGHT)) blocks to go. Nothing to check yet: below $((ACTIVATION-1)) both rule sets agree."
 
-elif [ "$HEIGHT" -eq $((ACTIVATION - 1)) ]; then
-    # THE moment. next.bits is computed for the activation block itself.
-    if [ "$NEXTBITS" = "$BITS" ]; then
-        STAGE=armed_bad
-        NOTE="AT HEIGHT $HEIGHT AND next.bits ($NEXTBITS) STILL EQUALS current bits. This node looks like it is NOT applying LWMA at $ACTIVATION. Stop mining on it now."
-    else
-        STAGE=armed_ok
-        NOTE="At $HEIGHT. next.bits=$NEXTBITS differs from current $BITS -- this node is applying LWMA at $ACTIVATION. This is the check that actually exercises the consensus path."
-    fi
+def explorer_hash(base, height):
+    """The block an explorer has at that height; None when it does not know or is not up to date."""
+    try:
+        q = urllib.request.Request("%s/api/block/%d" % (base, height), headers={"User-Agent": "pcoin-fork-day"})
+        with urllib.request.urlopen(q, timeout=15) as r:
+            d = json.load(r)
+        return d["block"]["hash"] if d["index"]["stale"] is False else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
-else
-    # Past activation. Are we still moving, and do peers agree?
-    PEERMAX=$($CLI getpeerinfo 2>/dev/null | python3 -c '
-import sys, json
-try:
-    p = json.load(sys.stdin)
-    hs = [x.get("synced_headers", 0) for x in p if x.get("synced_headers", 0) > 0]
-    print(max(hs) if hs else 0)
-except Exception:
-    print(0)
-' 2>/dev/null)
-    if [ "${PEERMAX:-0}" -gt $((HEIGHT + 5)) ]; then
-        STAGE=post_stalled
-        NOTE="Past $ACTIVATION at height $HEIGHT but peers are at $PEERMAX. This node is behind the network -- the shape of a node that rejected the activation block."
-    else
-        STAGE=post_ok
-        NOTE="Past $ACTIVATION. Height $HEIGHT, bits $BITS, peers agree. Difficulty now retargets every block."
-    fi
-fi
 
-cat > "$STATE" <<EOF
-{"checked_at": $(date +%s), "stage": "$STAGE", "height": $HEIGHT,
- "bits": "$BITS", "next_bits": "$NEXTBITS", "next_height": $NEXTHEIGHT,
- "activation": $ACTIVATION}
-EOF
+def wait_text(blocks, tip):
+    """How long that many blocks take, at the pace of the last day."""
+    try:
+        now = node("getblockheader", node("getblockhash", tip))["time"]
+        then = node("getblockheader", node("getblockhash", max(1, tip - 144)))["time"]
+        hours = max(60.0, (now - then) / min(144, tip - 1)) * blocks / 3600
+    except (NoAnswer, KeyError, ZeroDivisionError):
+        return "%d blocks" % blocks
+    return "%d blocks, about %d %s" % ((blocks, hours, "hours") if hours < 48 else (blocks, hours / 24, "days"))
 
-say "[$STAGE] $NOTE"
 
-# Announce each stage once. Crossing an activation height is a one-off event, so
-# the interesting thing is the TRANSITION, not the state -- repeating "still
-# waiting" every ten minutes for a day would train everyone to ignore it.
-if [ "$STAGE" != "$LAST_STAGE" ]; then
-    case "$STAGE" in
-        armed_ok)     tell "Fork check: this node is ready" "$NOTE" ;;
-        armed_bad)    tell "FORK ALARM: node not applying LWMA" "$NOTE" ;;
-        post_ok)      tell "Height $ACTIVATION passed cleanly" "$NOTE" ;;
-        post_stalled) tell "FORK ALARM: node stalled after $ACTIVATION" "$NOTE" ;;
-    esac
-fi
+def unprotected(script, height):
+    """Does this output go to an address type that anybody can spend from in that block?"""
+    raw = bytes.fromhex(script)
+    if not 4 <= len(raw) <= 42 or not 0x52 <= raw[0] <= 0x60 or raw[1] != len(raw) - 2:
+        return False                                    # not a witness program of version 2 or higher
+    return not (raw[0] == 0x52 and len(raw) == 34 and height >= ACTIVATION)
 
-case "$STAGE" in
-    armed_bad|post_stalled) exit 1 ;;
-    *) exit 0 ;;
-esac
+
+def look_through(state, tip):
+    """News about coins paid to such addresses since the last run."""
+    news = {}
+    first = max(1, min(int(state.get("scanned", tip - 60)), tip) + 1)
+    last = min(tip, first + SCAN - 1)
+    for h in range(first, last + 1):
+        for tx in node("getblock", node("getblockhash", h), 2)["tx"]:
+            coins = sum(o["value"] for o in tx["vout"] if unprotected(o["scriptPubKey"]["hex"], h))
+            if coins:
+                news["early " + tx["txid"]] = (
+                    "🟡 Coins were paid to an address nobody can protect yet",
+                    "Somebody paid %.8g PCN to a new kind of address (block %d). %s\nCustomers affected: whoever sent it."
+                    "\nWhat to do: nothing can be called back. If the sender writes to us, tell them to move the coins to an"
+                    " ordinary pc1q address at once, and to update their wallet.\n—\ntech: transaction %s"
+                    % (coins, h, "Until block %s anybody who mines a block can take these coins." % format(ACTIVATION, ",")
+                       if h < ACTIVATION else "No rule protects this address type, so anybody can take these coins.", tx["txid"]))
+    return news, last
+
+
+def examine(state):
+    d, chain = node("getdeploymentinfo"), node("getblockchaininfo")
+    tip, rule, left = d["height"], d["deployments"].get(RULE), ACTIVATION - d["height"]
+    trouble, news = {}, {}
+    block = format(ACTIVATION, ",")
+
+    if not rule or rule.get("height") != ACTIVATION:
+        trouble["rule"] = (
+            "🔴 A node of ours does not know the upgrade at block " + block,
+            "It runs a build %s. From that block on it can follow a chain that our other nodes refuse.\nCustomers affected: %s."
+            "\nWhat to do: install the current PCoin release on this server%s."
+            % ("without the post-quantum rule" if not rule else "that has the rule at block %s" % rule.get("height"),
+               "not before that block (%s)" % wait_text(left, tip) if left > 0 else "possibly -- payments seen by this node may not be real",
+               " before then" if left > 0 else " now, and pay nothing out that only this node confirms"))
+    elif tip + 1 >= ACTIVATION and not rule.get("active"):
+        trouble["inactive"] = (
+            "🔴 A node of ours does not apply the upgrade",
+            "It is at block %d and says that the rule of block %s is not active.\nCustomers affected: possibly -- payments seen by"
+            " this node may not be real.\nWhat to do: pay nothing out that only this node confirms, and install the current"
+            " PCoin release on this server." % (tip, block))
+
+    if chain.get("initialblockdownload"):
+        print("still downloading the chain (block %d); the other checks wait" % tip)
+        return dict(tip=tip, trouble=trouble, news=news, same=set(), other=[])
+
+    height = tip - DEEP
+    ours, same, other = node("getblockhash", height), set(), []
+    for base in EXPLORERS:
+        name, theirs = base.split("//")[-1], explorer_hash(base, height)
+        if theirs == ours:
+            same.add(name)
+        elif theirs:
+            other.append((name, theirs))
+    if other:
+        trouble["split"] = (
+            "🔴 Our servers are on different chains",
+            "At height %d, %d blocks under its tip, this node has another block than %s.\nCustomers affected: possibly -- a payment"
+            " confirmed on one chain does not exist on the other.\nWhat to do: hold deposits and withdrawals by hand, and compare"
+            " getbestblockhash on every node. Trust the ones that run the current PCoin release.\n—\ntech: here %s; %s"
+            % (height, DEEP, ", ".join(n for n, _ in other), ours, "; ".join("%s %s" % x for x in other)))
+
+    if ANNOUNCE:
+        if 0 < left <= NEAR:
+            peers = [p.get("subver", "") for p in node("getpeerinfo")]
+            news["near"] = (
+                "📌 The post-quantum upgrade is close: block " + block,
+                "%s to go. From that block on, pc1z addresses are protected and our services accept them by themselves. Our own nodes"
+                " know the rule; each one checks itself every ten minutes.\nCustomers affected: no.\nWhat to do: ask the other pools"
+                " whether they run PCoin v1.5.0 or newer. On their node, `bitcoin-cli getdeploymentinfo` has to list pqv2 at %d. A"
+                " pool on an older version could one day build on a block that upgraded nodes refuse.\n—\ntech: block %d; of %d"
+                " connections here %d are builds from before September" % (wait_text(left, tip), ACTIVATION, tip, len(peers),
+                                                                          sum(s.startswith("/Satoshi:") for s in peers)))
+        if tip >= ACTIVATION and rule and rule.get("active"):
+            news["active"] = (
+                "🟢 Block %s is here: the post-quantum upgrade is on" % block,
+                "pc1z addresses are protected from now on, and our services accept them by themselves.\nCustomers affected: no,"
+                " everything else works as before.\nWhat to do: nothing.")
+        paid, state["next_scanned"] = look_through(state, tip)
+        news.update(paid)
+    print("block %d, %s: %s; %d of %d explorers have the same block %d" % (
+        tip, "%d to go" % left if left > 0 else "past %s" % block,
+        "rule %s" % ("active" if rule.get("active") else "known") if rule else "RULE UNKNOWN", len(same), len(EXPLORERS), height))
+    return dict(tip=tip, trouble=trouble, news=news, same=same, other=[n for n, _ in other])
+
+
+def tell(subject, body, key):
+    """True only when the message is in the channel."""
+    try:
+        r = subprocess.run([*shlex.split(NOTIFY), subject, body], timeout=60, env={**os.environ, "ALERT_KEY": key},
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return r.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def load():
+    try:
+        with open(STATE, encoding="utf-8") as fh:
+            s = json.load(fh)
+        if s.get("activation") == ACTIVATION:           # the file of the upgrade before this one says nothing here
+            return s
+    except (OSError, ValueError, AttributeError):
+        pass
+    return {"activation": ACTIVATION}
+
+
+def save(state):
+    os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    with open(STATE + ".new", "w", encoding="utf-8") as fh:
+        json.dump(state, fh, indent=1)
+    os.replace(STATE + ".new", STATE)
+
+
+def main():
+    state = load()
+    try:
+        found = examine(state)
+    except NoAnswer as e:
+        print("the node did not answer (%s); no conclusion, see pcoin-seed-watch" % e)
+        return 3
+    told, open_, late = state.setdefault("told", {}), state.setdefault("open", {}), False
+    now = int(time.time())
+
+    for key, (subject, body) in found["trouble"].items():
+        before = open_.get(key, {})
+        since = before.get("since", now)
+        print("TROUBLE %s since %s" % (key, time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(since))))
+        said = tell(subject, body, "upgrade %s %d" % (key, since))      # the same one again only every six hours
+        open_[key] = {"since": since, "told": said or before.get("told", False)}
+        if key == "split":
+            open_[key]["who"] = sorted({*before.get("who", []), *found["other"]})
+        late |= not said
+    for key in [k for k in open_ if k not in found["trouble"]]:
+        # An explorer that does not answer has not agreed: a split is over when
+        # everyone who had another block has ours.
+        if not {*open_[key].get("who", [])} & {*EXPLORER_NAMES} <= found["same"]:
+            continue
+        name = {"rule": "This node knows the upgrade now", "inactive": "This node applies the upgrade now"}.get(
+            key, "Our servers are on one chain again")
+        if open_[key]["told"] and not tell("🟢 " + name, "Customers affected: no.\nWhat to do: nothing.",
+                                           "upgrade over %s %d" % (key, open_[key]["since"])):
+            late = True
+            continue
+        del open_[key]
+    missed = False
+    for key, (subject, body) in found["news"].items():
+        if key in told:
+            continue
+        print("NEWS " + key)
+        if tell(subject, body, "upgrade " + key):
+            told[key] = now
+        else:
+            missed = late = True
+    scanned = state.pop("next_scanned", None)
+    if scanned is not None and not missed:              # otherwise the same blocks are looked through again
+        state["scanned"] = scanned
+    state.update(checked_at=now, height=found["tip"])
+    save(state)
+    if late:
+        print("NOT DELIVERED: Telegram did not take a message about the upgrade; the next run sends it again")
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="replace")          # under systemd the locale may be C
+    sys.exit(main())

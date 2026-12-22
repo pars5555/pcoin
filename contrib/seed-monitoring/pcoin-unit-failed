@@ -179,7 +179,11 @@ case "${UNIT%.service}" in
         NAME="Backup of the main pool and the market"; SEV_BROKE="🔴"
         WHAT="copies the main pool's ledger (hourly) and the market database (every 6 hours) to the backup server"
         IMPACT_BROKE="no -- but there is no fresh backup of these two until it runs again." ;;
-    pcoin-fork-watch|pcoin-fork-day)
+    pcoin-fork-day)
+        NAME="Check of the upgrade at block 24,000"
+        WHAT="checks that this node knows and applies the post-quantum upgrade, and is on the same chain as our other nodes"
+        IMPACT_BROKE="no -- the node itself is not affected; only this check did not run, or one of its messages did not reach Telegram." ;;
+    pcoin-fork-watch)
         NAME="Chain-split check"; KIND=check; FOUND_CODES="1 2"
         WHAT="compares our nodes to make sure they all follow the same chain"
         FOUND_TITLE="our nodes disagree about the chain"

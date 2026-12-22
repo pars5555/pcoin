@@ -97,6 +97,38 @@ still tells nobody. Verify with `systemctl show pcoin-seed-watch -p OnFailure`
 rather than assuming; an empty value means this host is recording its own health
 and nothing else.
 
+## The upgrade at block 24,000
+
+`pcoin-fork-day` runs every ten minutes on every node of ours and answers three
+questions: does this node know the post-quantum rule (`pqv2` at 24,000), does it
+apply it from that block on, and is the block six under its tip the one the
+public explorers have. The last one goes on being useful after the upgrade.
+
+`pcoin-fork-watch` asks something else: does the network follow this node, and
+has this node refused a block that somebody built on.
+
+```bash
+pcoin-fork-day                        # one line: where we are, 0 = checked and told
+systemctl list-timers pcoin-fork-day.timer
+```
+
+How a host reaches its node is in `pcoin-fork-day.service.d/host.conf`, and
+exactly one host has `ANNOUNCE=1` there. That one also says what has to be heard
+once: the upgrade is a week away, the upgrade is on, and somebody paid coins to
+an address that no rule protects yet.
+
+```ini
+[Service]
+Environment="PCOIN_CLI=/opt/pcoin/bin/bitcoin-cli -datadir=/var/lib/pcoin"
+```
+
+Without that file it asks the container `pcoin-seed`. Run by hand on a host with
+another node it therefore needs the same `PCOIN_CLI`, or it exits 3: "the node
+did not answer".
+
+For the next rule change, set `RULE` and `ACTIVATION` at the top of the script
+and rewrite its messages. A state file of an earlier upgrade is ignored.
+
 ## Servers
 
 Access details are in `D:\pc.am\PCOIN-SERVERS.md`, deliberately not in this

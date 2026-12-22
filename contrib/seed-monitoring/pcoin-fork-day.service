@@ -1,15 +1,15 @@
 [Unit]
-Description=PCoin activation-height watcher
+Description=Block 24,000: does this node follow the post-quantum upgrade, and is everybody on one chain
 Documentation=https://github.com/pars5555/pcoin/blob/main/doc/SEED-MONITORING.md
 OnFailure=pcoin-alert@%n.service
 
 [Service]
 Type=oneshot
-Environment="PCOIN_CLI=docker exec pcoin-seed bitcoin-cli"
-Environment="ACTIVATION=2800"
+# How this host reaches its node, and on one host only ANNOUNCE=1, are set in
+# pcoin-fork-day.service.d/host.conf.
 ExecStart=/usr/local/bin/pcoin-fork-day
-# Exit 3 is "the node did not answer", which is not a fork verdict.
+# Exit 3 is "the node did not answer". pcoin-seed-watch raises that alarm.
 SuccessExitStatus=3
 Nice=10
-MemoryMax=64M
-TimeoutStartSec=90
+MemoryMax=256M
+TimeoutStartSec=5min
