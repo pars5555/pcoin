@@ -35,6 +35,7 @@
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
+import { connect } from 'node:net';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
@@ -556,8 +557,14 @@ try {
     assert.ok(Math.abs(b.json.ageSeconds - a.json.ageSeconds) <= 1, 'both ages come off the primary\'s clock stamps');
     const [ca, cb] = await Promise.all([http(P, '/credit-rate'), http(R, '/credit-rate')]);
     assert.equal(cb.status, 200); assert.equal(cb.text, ca.text);
-    const [da, db] = await Promise.all([http(P, '/detail'), http(R, '/detail')]);
     const own = (o) => ({ ...unclock(o), role: '<role>' });
+    let da, db;
+    // The pool samples reach the replica on its next sync, so it can be one behind.
+    for (let i = 0; i < 40; i++) {
+      [da, db] = await Promise.all([http(P, '/detail'), http(R, '/detail')]);
+      if (JSON.stringify(own(db.json).pool?.samples) === JSON.stringify(own(da.json).pool?.samples)) break;
+      await sleep(100);
+    }
     assert.deepEqual(own(db.json), own(da.json), '/detail too, apart from which origin answered');
     assert.equal(db.json.role, 'replica');
   });
@@ -630,6 +637,21 @@ try {
     assert.deepEqual(Object.keys(await body(R2)), [...LEGACY_KEYS, ...APPENDED]);
     assert.equal((await http(R2, '/state')).json.bodyVersion, 1);
     OP.child.kill(); R2.child.kill();
+  });
+
+  await check('a request line Node cannot parse is answered 400, and the server keeps running', async () => {
+    const S = await start('bad-request', NEW_SRC, NEW_RELAY, state());
+    const { hostname, port } = new URL(S.base);
+    const raw = (target) => new Promise((done) => {
+      let out = '';
+      const c = connect(Number(port), hostname, () => c.write(`GET ${target} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n`));
+      c.on('data', (d) => { out += d; }).on('error', () => done(out)).on('close', () => done(out));
+      c.setTimeout(4000, () => c.destroy());
+    });
+    for (const target of ['//', 'http://[']) assert.match(await raw(target), /^HTTP\/1\.1 400 /, target);
+    assert.equal(S.child.exitCode, null, 'the process is still there');
+    assert.equal((await http(S, '/price')).status, 200);
+    S.child.kill();
   });
 
   console.log(`  -- index-mode sizes on the stub's figures: today's body (/detail) ${bytes(detailBody)} B, ` +

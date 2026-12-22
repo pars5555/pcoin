@@ -460,7 +460,7 @@ setInterval(() => R.scan().catch(e => console.error('[retire]', e.message)),
 
 // ── admin panel ────────────────────────────────────────────────────────────
 import { makeAdmin } from './admin.mjs';
-import { opsSendPcn } from './ops-send.mjs';
+import { opsSendPcn, same } from './ops-send.mjs';
 const ADMIN = makeAdmin({ pool, cfg, settings: S, ladder: L, delivery: D, backing: B,
                           waivers: W, notify });
 await ADMIN.ensureTable();
@@ -696,7 +696,7 @@ function verifyTok(t) {
   const p = t.slice(0, i);
   const want = createHmac('sha256', cfg.sessionSecret).update(p).digest('hex');
   const got = t.slice(i + 1);
-  if (got.length !== want.length || !timingSafeEqual(Buffer.from(got), Buffer.from(want))) return null;
+  if (!same(got, want)) return null;
   // Split from the RIGHT. The payload is `${email}|${expiry}`, and splitting
   // from the left made the FIRST field the identity -- so an address containing
   // the delimiter, e.g. `victim@example.com|99999999999999`, minted a token that
@@ -779,7 +779,7 @@ function freshOf(req) {
   const i = t.lastIndexOf('.');
   if (i < 0) return null;
   const p = t.slice(0, i), got = t.slice(i + 1), want = freshMac(p);
-  if (got.length !== want.length || !timingSafeEqual(Buffer.from(got), Buffer.from(want))) return null;
+  if (!same(got, want)) return null;
   const cut = p.lastIndexOf('|');
   const em = p.slice(0, cut), exp = Number(p.slice(cut + 1));
   if (cut < 1 || !VALID_EMAIL.test(em) || !(exp > Date.now())) return null;
@@ -791,7 +791,7 @@ function pendingOf(req) {
   const i = t.lastIndexOf('.');
   if (i < 0) return null;
   const p = t.slice(0, i), got = t.slice(i + 1), want = pendMac(p);
-  if (got.length !== want.length || !timingSafeEqual(Buffer.from(got), Buffer.from(want))) return null;
+  if (!same(got, want)) return null;
   const cut = p.lastIndexOf('|');
   const em = p.slice(0, cut), exp = Number(p.slice(cut + 1));
   if (cut < 1 || !VALID_EMAIL.test(em) || !(exp > Date.now())) return null;

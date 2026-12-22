@@ -1475,10 +1475,14 @@ function bodies() {
 }
 
 createServer(async (req, res) => {
-  const u = new URL(req.url, 'http://x');
+  // A request target is INPUT: `GET //` makes new URL() throw, and a throw out
+  // here ends the process that every rail reads its rate from.
+  let u;
+  try { u = new URL(req.url, 'http://x'); }
+  catch { res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end('bad request\n'); }
   const p = u.pathname.replace(/\/+$/, '') || '/';
-  rollDay();
   try {
+    rollDay();
     // The credit rate, on its own, as text. No object, no second number, no
     // field to choose between -- the shape that cannot be integrated wrongly.
     // (The explorer publishes its supply figures the same way and for the same

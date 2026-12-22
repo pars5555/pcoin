@@ -97,6 +97,12 @@ function checkPw(pw) {
   const b = Buffer.from(cfg.hash, 'hex');
   return a.length === b.length && timingSafeEqual(a, b);
 }
+// Constant-time, on BYTES. Comparing string lengths first is not enough: 64
+// accented letters are 128 bytes, and timingSafeEqual throws on a size mismatch.
+function sameText(a, b) {
+  const x = Buffer.from(String(a)), y = Buffer.from(String(b));
+  return x.length === y.length && timingSafeEqual(x, y);
+}
 function sign(payload) {
   const mac = createHmac('sha256', cfg.sessionSecret).update(payload).digest('hex');
   return `${payload}.${mac}`;
@@ -107,9 +113,7 @@ function verify(cookie) {
   if (i < 0) return false;
   const payload = cookie.slice(0, i);
   const want = createHmac('sha256', cfg.sessionSecret).update(payload).digest('hex');
-  const got = cookie.slice(i + 1);
-  if (got.length !== want.length) return false;
-  if (!timingSafeEqual(Buffer.from(got), Buffer.from(want))) return false;
+  if (!sameText(cookie.slice(i + 1), want)) return false;
   const exp = Number(payload.split('|')[1] || 0);
   return Date.now() < exp;
 }
@@ -1231,7 +1235,11 @@ function saveTotpSecret(secret) {
 }
 
 createServer(async (req, res) => {
-  const url = new URL(req.url, 'http://x');
+  // A request target is INPUT: `GET //` makes new URL() throw, and a throw out
+  // here ends the process.
+  let url;
+  try { url = new URL(req.url, 'http://x'); }
+  catch { res.writeHead(400, { 'Content-Type': 'text/plain' }); return res.end('bad request\n'); }
   const path = url.pathname.replace(/^\/admin/, '') || '/';
   const ip = ipLabel(clientIp(req));
   const send = (code, type, payload, extra = {}) => {
@@ -1433,9 +1441,7 @@ async function wrapPage() {
     // its own flag rather than folded into `authed` so it cannot widen by
     // accident when a route is added later.
     const bearerM = (req.headers.authorization || '').match(/^Bearer\s+(.+)$/i);
-    const readOnly = !!(cfg.readToken && bearerM
-      && bearerM[1].length === cfg.readToken.length
-      && timingSafeEqual(Buffer.from(bearerM[1]), Buffer.from(cfg.readToken)));
+    const readOnly = !!(cfg.readToken && bearerM && sameText(bearerM[1], cfg.readToken));
 
     if (path === '/api' && (authed || readOnly)) {
       // fleetBalances().catch(() => []) reported an UNREADABLE fleet as an EMPTY

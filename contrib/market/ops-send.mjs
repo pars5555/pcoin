@@ -38,7 +38,9 @@
 import { timingSafeEqual } from 'node:crypto';
 import { validatePcnAddress, isPqV2Address } from './address.mjs';
 
-const same = (a, b) => {
+/** Constant-time text compare, on BYTES: 64 accented letters are 128 bytes, and
+ *  timingSafeEqual throws when the two sizes differ. */
+export const same = (a, b) => {
   const x = Buffer.from(String(a)), y = Buffer.from(String(b));
   return x.length === y.length && timingSafeEqual(x, y);
 };

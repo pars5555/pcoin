@@ -26,6 +26,7 @@
 import { createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { toSvg } from './qr.mjs';
 import { clientIp, ipLabel } from './clientip.mjs';
+import { same } from './ops-send.mjs';
 
 import { CONFIRM_CSS, CONFIRM_JS } from './confirm-modal.mjs';
 import { creditRateFromPriceBody } from './price-feed.mjs';
@@ -294,7 +295,7 @@ export function makeAdmin({ pool, cfg, settings, ladder, delivery, backing, waiv
     const p = tok.slice(0, i);
     const want = createHmac('sha256', secret()).update(p).digest('hex');
     const got = tok.slice(i + 1);
-    if (got.length !== want.length || !timingSafeEqual(Buffer.from(got), Buffer.from(want))) return null;
+    if (!same(got, want)) return null;
     // payload is `email|epoch|expiry`, parsed from the RIGHT so an email
     // containing the delimiter cannot masquerade as another account.
     const cutExp = p.lastIndexOf('|');
@@ -330,7 +331,7 @@ export function makeAdmin({ pool, cfg, settings, ladder, delivery, backing, waiv
     const p = tok.slice(0, i);
     const want = createHmac('sha256', pendingSecret()).update(p).digest('hex');
     const got = tok.slice(i + 1);
-    if (got.length !== want.length || !timingSafeEqual(Buffer.from(got), Buffer.from(want))) return null;
+    if (!same(got, want)) return null;
     // Parsed from the RIGHT, like the session token: an email containing the
     // delimiter must not be able to masquerade as another.
     const cut = p.lastIndexOf('|');
@@ -378,7 +379,7 @@ export function makeAdmin({ pool, cfg, settings, ladder, delivery, backing, waiv
     if (i < 1) return null;
     const payload = raw.slice(0, i), mac = raw.slice(i + 1);
     const want = createHmac('sha256', secret() + '|flash').update(payload).digest('hex').slice(0, 32);
-    if (mac.length !== want.length || !timingSafeEqual(Buffer.from(mac), Buffer.from(want))) return null;
+    if (!same(mac, want)) return null;
     try { return JSON.parse(Buffer.from(payload, 'base64url').toString()); } catch { return null; }
   }
   const CLEAR_FLASH = 'mktflash=; Path=/admin; Max-Age=0; HttpOnly; Secure; SameSite=Strict';
@@ -751,7 +752,7 @@ ${left !== undefined ? `<p class="s" style="color:var(--dim)">${left} attempt(s)
       const f = new URLSearchParams(body);
       const want = csrfTok;
       const got = String(f.get('csrf') || '');
-      if (got.length !== want.length || !timingSafeEqual(Buffer.from(got), Buffer.from(want))) {
+      if (!same(got, want)) {
         await audit(email, 'csrf.fail', path, ip);
         // rawSendHtml, not sendHtml: the latter is declared further down and is
         // in its temporal dead zone here, so this branch used to throw a

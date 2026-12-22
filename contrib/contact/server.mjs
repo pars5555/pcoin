@@ -396,7 +396,17 @@ export function createContactServer(options = {}) {
     return null;
   }
 
-  return http.createServer(async (req, res) => {
+  // Every request goes through here, so nothing one visitor sends can end the
+  // process: an async handler that throws would otherwise do exactly that.
+  return http.createServer((req, res) => {
+    handle(req, res).catch((err) => {
+      console.error('[pcoin-contact] request failed:', err?.stack || err);
+      if (!res.headersSent) sendJson(res, 500, { ok: false, error: 'Something went wrong. Please email pcoin@pc.am.' });
+      else res.end();
+    });
+  });
+
+  async function handle(req, res) {
     const urlPath = (req.url || '/').split('?')[0];
 
     if (req.method === 'GET' && (urlPath === '/api/contact/health' || urlPath === '/health')) {
@@ -547,7 +557,7 @@ export function createContactServer(options = {}) {
       return sendRedirect(res, `/contact/?sent=1&id=${encodeURIComponent(id)}`);
     }
     return sendJson(res, 200, { ok: true, id });
-  });
+  }
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
