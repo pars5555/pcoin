@@ -34,6 +34,7 @@ import { writeFile, rename, unlink, access } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { PQ_V2_ACTIVATION_HEIGHT, isPqV2Address, isPqV2Active } from './address.mjs';
+import { walletHistory, standingSend } from './wallet-history.mjs';
 
 export const AUTO_MAX_USD   = 25;      // at or below this, the server sends
 export const FLOAT_TARGET   = 30000;   // PCN — top the hot wallet up to here
@@ -148,16 +149,12 @@ export function makeDelivery({ pool, node, notify, settings = null, log = consol
    *  our own bookkeeping, because the question that matters after a crash is
    *  "did a transaction leave", and only the wallet knows that. */
   async function findSentTx(orderId) {
-    // 1000, not 200: this is the ONLY way a crashed send is ever found again,
-    // and a window that silently scrolls past an order turns "already sent"
-    // into "send it again".
-    const txs = await node.wallet('listtransactions', ['*', 1000, 0, true]);
+    // The whole history: this is the ONLY way a crashed send is ever found again.
+    const txs = await walletHistory(node);
     // A transaction that was abandoned or conflicted away did NOT pay anyone,
     // so treating it as a delivery would strand the buyer with nothing while
     // the order reads 'delivered'. Core marks these explicitly.
-    const hit = (txs || []).find(t =>
-      t.comment === orderId && t.category === 'send' &&
-      t.abandoned !== true && Number(t.confirmations) > -1);
+    const hit = txs.find(t => t.comment === orderId && standingSend(t));
     return hit ? hit.txid : null;
   }
 

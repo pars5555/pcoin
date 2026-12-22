@@ -97,18 +97,20 @@ function totpAt(secretB32, counter) {
   return String(code).padStart(6, '0');
 }
 /** Accepts the step before and after, so a phone whose clock is a few seconds
- *  out still works. Wider than that and a stolen code stays useful too long. */
-export function totpValid(secretB32, code, at = Date.now()) {
+ *  out still works. Wider than that and a stolen code stays useful too long.
+ *  Returns the 30-second step the code belongs to, or null. */
+export function totpStep(secretB32, code, at = Date.now()) {
   const c = String(code || '').replace(/\D/g, '');
-  if (c.length !== 6) return false;
+  if (c.length !== 6) return null;
   const step = Math.floor(at / 1000 / 30);
   for (const d of [-1, 0, 1]) {
     const want = Buffer.from(totpAt(secretB32, step + d));
     const got = Buffer.from(c);
-    if (want.length === got.length && timingSafeEqual(want, got)) return true;
+    if (want.length === got.length && timingSafeEqual(want, got)) return step + d;
   }
-  return false;
+  return null;
 }
+export const totpValid = (secretB32, code, at) => totpStep(secretB32, code, at) !== null;
 
 // ── the panel ──────────────────────────────────────────────────────────────
 export function makeAdmin({ pool, cfg, settings, ladder, delivery, backing, waivers, notify, log = console }) {
@@ -385,6 +387,7 @@ export function makeAdmin({ pool, cfg, settings, ladder, delivery, backing, waiv
   const CLEAR_FLASH = 'mktflash=; Path=/admin; Max-Age=0; HttpOnly; Secure; SameSite=Strict';
 
   const tries = new Map();   // key -> {n, until}
+  const usedStep = new Map(); // admin -> the 30-second step of the last code that signed in
   function throttled(key, max = LOGIN_MAX_TRIES) {
     const t = tries.get(key);
     if (!t) return false;
@@ -704,7 +707,9 @@ ${left !== undefined ? `<p class="s" style="color:var(--dim)">${left} attempt(s)
         const [acc2] = await q(
           `SELECT email, totp_secret, totp_enabled FROM admins WHERE email=?`, [who]);
         if (!acc2 || !acc2.totp_enabled) return rawSendHtml(401, loginPage('Sign in again.'));
-        if (!totpValid(acc2.totp_secret, code)) {
+        // A code signs in ONCE: read over a shoulder, it is no use afterwards.
+        const step = totpStep(acc2.totp_secret, code);
+        if (step === null || step <= (usedStep.get(who) ?? -1)) {
           noteFail(`code:${ip}`, CODE_WINDOW_MS);
           await audit(who, 'login.fail', 'bad totp', ip);
           const left = Math.max(0, CODE_MAX_TRIES - (tries.get(`code:${ip}`)?.n ?? 1));
@@ -712,11 +717,13 @@ ${left !== undefined ? `<p class="s" style="color:var(--dim)">${left} attempt(s)
           // password step by the three-minute expiry.
           return rawSendHtml(401, codePage(signPending(who), 'That code is not right.', left));
         }
+        usedStep.set(who, step);
         return signIn(who, '2fa');
       }
 
       // ── STEP 1: email and password ───────────────────────────────────────
-      if (!acc) return bad('no such admin');
+      // Hashed either way, so the time it takes does not say which addresses are admins.
+      if (!acc) { hashPw(pw, 'no such admin'); return bad('no such admin'); }
       const h = Buffer.from(hashPw(pw, acc.salt), 'hex');
       const w = Buffer.from(acc.hash, 'hex');
       if (h.length !== w.length || !timingSafeEqual(h, w)) return bad('bad password');

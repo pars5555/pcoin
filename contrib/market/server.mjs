@@ -287,6 +287,7 @@ import { makeMailer } from './mailer.mjs';
 import { makePasswordReset } from './password-reset.mjs';
 import { makeEmailVerify } from './email-verify.mjs';
 import { VALID_EMAIL, sameAccount } from './email-rule.mjs';
+import { makeLoginGuard } from './login-guard.mjs';
 import { clientIp } from './clientip.mjs';
 import { geoFor, geoLine, ensureSchema as ensureGeoSchema } from './geoip.mjs';
 import { makeIpn, readRawBody, REQUIRED_COLUMNS } from './ipn.mjs';
@@ -461,6 +462,7 @@ setInterval(() => R.scan().catch(e => console.error('[retire]', e.message)),
 // ── admin panel ────────────────────────────────────────────────────────────
 import { makeAdmin } from './admin.mjs';
 import { opsSendPcn, same } from './ops-send.mjs';
+import { opsRefundPcn } from './ops-refund.mjs';
 const ADMIN = makeAdmin({ pool, cfg, settings: S, ladder: L, delivery: D, backing: B,
                           waivers: W, notify });
 await ADMIN.ensureTable();
@@ -718,6 +720,7 @@ function verifyTok(t) {
 // Off until BOTH the migration is applied and config.json has a "mail" block;
 // until then the form says so instead of pretending a link was sent.
 const mailer = makeMailer(cfg.mail);
+const GUARD = makeLoginGuard({ notify: (...a) => notify(...a) });
 const PR = makePasswordReset({
   pool, hashPw, validEmail: VALID_EMAIL, mailer, sessionMs: SESSION_MS,
   publicUrl: cfg.publicUrl || 'https://market.pc.am',
@@ -1204,27 +1207,6 @@ createServer(async (req, res) => {
     // ---- the ladder, in public ----
     // Read-only and unauthenticated on purpose: this is the price, and the
     // price oracle on this same box polls it to drive `serviceRate`.
-    // REFUND PCN, for the wrap desk on another host. THIS ONE SPENDS.
-    //
-    // The wrap desk lives on a different box and holds no PCN it can spend:
-    // deposit addresses and the reserve are deliberately unspendable from any
-    // server, so a refund has to come from a different pot. `market-hot` is
-    // that pot -- it is already the wallet this process sends deliveries from,
-    // so this adds no key, no wallet and no host that was not already
-    // spending. It adds one narrow, capped, separately-credentialled way to
-    // ask it to.
-    //
-    // ITS OWN TOKEN, NOT readToken. A read credential must never authorise a
-    // spend: they are handed out for different reasons and rotated on
-    // different days, and the panel holds both. Unset means refunds are OFF,
-    // not open -- a missing credential fails closed.
-    //
-    // IDEMPOTENT BY COMMENT, which is how delivery.mjs already does it: the
-    // wrap key goes into the transaction's comment, and before sending we look
-    // for a transaction already carrying it. An RPC that TIMES OUT says nothing
-    // about whether the node broadcast -- so a lookup that THROWS resolves
-    // nothing and refuses, rather than collapsing into "nothing was sent" and
-    // paying twice (delivery.mjs:139-150 is the same rule, learned the hard way).
     // SEND PCN from market-hot, for the admin panel's Send page. ops-send.mjs holds
     // the guards: its own token, per-send and 24h caps, idempotent by key.
     if (p === '/api/ops/send-pcn' && req.method === 'POST') {
@@ -1239,85 +1221,18 @@ createServer(async (req, res) => {
       return json(res, r.code, r.obj);
     }
 
+    // GIVE PCN BACK for a wrap, from the same wallet. ops-refund.mjs holds the
+    // guards, and what each answer code means to the caller.
     if (p === '/api/ops/refund-pcn' && req.method === 'POST') {
-      const want = cfg.refundToken;
-      if (!want) {
-        return json(res, 503, { error: 'no refundToken is configured, so refunds are '
-          + 'switched off here. This is not an authentication failure.' });
-      }
-      const m = (req.headers.authorization || '').match(/^Bearer\s+(.+)$/i);
-      if (!m || m[1] !== want) {
-        return json(res, 401, { error: 'refunds need the refund token, which is not '
-          + 'the read token' });
-      }
-      const b = jsonBodyOr400(await body(req), res);
-      if (b === null) return undefined;
-      const key = String(b.key || '').trim();
-      const to = String(b.to || '').trim();
-      const pcn = Number(b.pcn);
-      // A cap that is generous for a refund and useless for a drain. The
-      // largest legitimate single refund this desk can produce is one
-      // over-cap deposit, and those have run to a few hundred PCN.
-      const MAX_REFUND_PCN = Number(cfg.refundMaxPcn || 600);
-      if (!/^[0-9a-zA-Z:._-]{4,160}$/.test(key)) {
-        return json(res, 400, { error: 'a refund needs an idempotency key (the wrap key)' });
-      }
-      const av = validatePcnAddress(to, { chainHeight: await getChainHeight() });
-      if (!av.valid) {
-        return json(res, 400, { error: `${av.error}; nothing was sent` });
-      }
-      const dest = av.normalized;
-      if (!Number.isFinite(pcn) || pcn <= 0 || pcn > MAX_REFUND_PCN) {
-        return json(res, 400, { error: `amount must be above 0 and at most `
-          + `${MAX_REFUND_PCN} PCN; got ${b.pcn}` });
-      }
-      // NO validateaddress PRE-CHECK, DELIBERATELY. This wallet's RPC identity
-      // runs under rpcwhitelistdefault=0 and `validateaddress` is not on its
-      // list -- it answers 403. Widening a live wallet's RPC permissions to buy
-      // a nicety is the wrong trade, and it buys nothing: `sendtoaddress`
-      // validates the address itself and refuses a malformed one without
-      // moving a satoshi. So the authoritative check simply happens one step
-      // later, and an address that cannot be paid is still never paid.
-      //
-      // This is NOT "unknown became yes" -- nothing is resolved optimistically
-      // here. The shape filter below only turns an obvious typo into a fast,
-      // readable error instead of an RPC round trip. A typo that is still
-      // valid bech32 is caught by neither, and nothing can catch that.
-
-      // Already done? Look before spending.
-      let prior;
-      try {
-        const txs = await node.wallet('listtransactions', ['*', 1000, 0, true]);
-        prior = (txs || []).find(t => t.comment === key && t.category === 'send'
-          && t.abandoned !== true && Number(t.confirmations) > -1) || null;
-      } catch (e) {
-        return json(res, 503, { error: `could not check whether ${key} was already `
-          + `refunded (${e.message}). Nothing was sent -- an unanswerable question `
-          + `must not resolve to the answer that spends money.` });
-      }
-      if (prior) {
-        return json(res, 200, { ok: true, already: true, txid: prior.txid,
-          note: 'a refund carrying this key was already sent; nothing new was broadcast' });
-      }
-
-      try {
-        const txid = await node.wallet('sendtoaddress', [
-          dest,
-          Number(pcn.toFixed(8)),
-          key,              // comment -- THE recovery handle, see above
-          '',
-          false,            // the customer gets the full amount; we pay the fee
-        ]);
-        try {
-          notify('wrap desk: PCN refunded',
-            `Sent ${pcn} PCN to ${dest} for ${key}.\ntx ${txid}`);
-        } catch { /* reporting must never break the thing it reports on */ }
-        return json(res, 200, { ok: true, already: false, txid, pcn, to: dest });
-      } catch (e) {
-        // The send may or may not have gone out. Say exactly that.
-        return json(res, 502, { error: `the send failed or its answer was lost: `
-          + `${e.message}. Check for a transaction with comment ${key} BEFORE retrying.` });
-      }
+      const r = await opsRefundPcn({
+        auth: req.headers.authorization || '',
+        raw: await body(req),
+        cfg,
+        node,
+        notify,
+        chainHeight: await getChainHeight(),
+      });
+      return json(res, r.code, r.obj);
     }
 
     // Read-only operator summary for the unified admin panel. Token-gated with
@@ -1326,7 +1241,7 @@ createServer(async (req, res) => {
     if (p === '/api/ops/summary') {
       const want = cfg.readToken;
       const m = (req.headers.authorization || '').match(/^Bearer\s+(.+)$/i);
-      if (!want || !m || m[1] !== want) {
+      if (!want || !m || !same(m[1], want)) {
         return json(res, 401, { error: 'the operator summary requires the read-only token' });
       }
 
@@ -1675,17 +1590,21 @@ createServer(async (req, res) => {
       if (!(await captchaGate(req, res, f))) return;
       const em = String(f.email || '').trim().toLowerCase();
       if (!VALID_EMAIL.test(em)) return json(res, 401, { error: 'wrong email or password' });
+      const wait = GUARD.blocked(em, clientIp(req));
+      if (wait) return json(res, 429, { error: wait });
       const accRows = await q(`SELECT email, salt, hash FROM users WHERE email = ?`, [em]);
       // The session below is signed for `em`, so it must BE the account's address,
       // not one the database merely considers equal to it.
       const acc = sameAccount(accRows, em) ? accRows[0] : null;
       // Same generic message either way, so this cannot be used to enumerate
       // which emails have accounts.
-      const bad = () => json(res, 401, { error: 'wrong email or password' });
-      if (!acc) return bad();
-      const h = Buffer.from(hashPw(f.password || '', acc.salt), 'hex');
-      const w = Buffer.from(acc.hash, 'hex');
-      if (h.length !== w.length || !timingSafeEqual(h, w)) return bad();
+      const bad = () => { GUARD.failed(em, clientIp(req)); return json(res, 401, { error: 'wrong email or password' }); };
+      // The password is hashed even with no account: an answer that comes back
+      // sooner would say which addresses have one.
+      const h = Buffer.from(hashPw(String(f.password || ''), acc ? acc.salt : 'no such account'), 'hex');
+      const w = Buffer.from(acc ? acc.hash : '', 'hex');
+      if (!acc || h.length !== w.length || !timingSafeEqual(h, w)) return bad();
+      GUARD.passed(em, clientIp(req));
       // Only after the password matched, so this tells a stranger nothing.
       if (await EV.mustConfirmToSignIn(em)) {
         res.setHeader('Set-Cookie', pendingCookie(em));
@@ -1708,6 +1627,7 @@ createServer(async (req, res) => {
     if (p === '/api/password/forgot' && req.method === 'POST') {
       const f = jsonBodyOr400(await body(req), res);
       if (f === null) return;
+      await PR.ensure();
       if (!PR.enabled()) return json(res, 503, { error: 'password reset by email is not available yet. Ask in the PCoin group and the team will help.' });
       if (!(await captchaGate(req, res, f))) return;
       const r = await PR.request(f.email, clientIp(req));
@@ -2026,8 +1946,8 @@ createServer(async (req, res) => {
       await notify(
         `🔵 <b>New order</b>\n<code>${orderId}</code>\n` +
         `$${usd.toFixed(2)} → <b>${w.pcn.toFixed(8)} PCN</b> @ ${w.avgPrice.toFixed(8)}\n` +
-        `to <code>${addr}</code>\n` +
-        `${email}\n` +
+        `to <code>${esc(addr)}</code>\n` +
+        `${esc(email)}\n` +
         `Delivery: <b>${willAutoSend ? 'automatic once paid' : 'MANUAL — you will send this one'}</b>\n` +
         `${geoLine(orderIp, orderGeo)}\n` +
         `Not paid yet — this is the order being created.`);

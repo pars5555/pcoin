@@ -38,7 +38,7 @@ for (const [name, ddl] of [
 // The key and base URL, into the settings table the app reads.
 for (const [k, v] of [
   ['geoipKey', KEY],
-  ['geoipBaseUrl', 'http://116.203.221.42:65333'],
+  ['geoipBaseUrl', 'https://geoip.pc.am'],
   ['geoipEnabled', 'true'],
 ]) {
   await q(`INSERT INTO settings (k, v) VALUES (?,?) ON DUPLICATE KEY UPDATE v = VALUES(v)`, [k, v]);
@@ -47,8 +47,8 @@ for (const [k, v] of [
 
 // Prove the whole path end to end against the LIVE service and the LIVE table,
 // rather than declaring it done because the DDL ran.
-const opts = { q, key: KEY, base: 'http://116.203.221.42:65333', enabled: true };
-for (const ip of ['8.8.8.8', '46.182.172.50']) {
+const opts = { q, key: KEY, base: 'https://geoip.pc.am', enabled: true };
+for (const ip of ['8.8.8.8', '1.1.1.1']) {
   const t0 = Date.now();
   const geo = await geoFor(ip, opts);
   console.log(`  ${ip} -> ${geoLine(ip, geo, { html: false })}   (${Date.now() - t0}ms)`);

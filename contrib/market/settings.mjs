@@ -22,11 +22,12 @@ export const DEFS = {
                          help: 'Look up the country/city for the IP behind each order.' },
   geoipBaseUrl:        { type: 'str', def: 'https://geoip.pc.am', max: 200,
                          re: /^https?:\/\/[\w.\-]+(:\d{1,5})?(\/\S*)?$/,
-                         help: 'GeoIP API base. NOTE geoip.pc.am serves only the marketing site; '
-                             + 'the API answers on this host and port, over plain HTTP.' },
+                         help: 'GeoIP API base. Keep it https: the key goes with every lookup.' },
   geoipKey:            { type: 'str', def: '', max: 128,
                          help: 'GeoIP API key. Sent as the X-API-Key header, never in the query string.' },
-  saleOpen:            { type: 'bool', def: true,
+  // OFF unless somebody turned it on: buying moved to exchange.pc.am on 2026-12-18, so
+  // a lost settings row must not quietly open a second shop beside it.
+  saleOpen:            { type: 'bool', def: false,
     label: 'Sales open', help: 'Master switch. Off means no new orders at all.' },
   buybackOpen:         { type: 'bool', def: false,
     label: 'Buyback open', help: 'Selling PCN back to us. Closed while the ladder is proven.' },

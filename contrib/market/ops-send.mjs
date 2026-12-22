@@ -33,10 +33,13 @@
 //     txid instead of paying twice. The panel mints the key when it draws the
 //     form, so a double-click or a retried request is the same key.
 //   * An answer that never came back is reported as exactly that -- the send may
-//     or may not have gone out -- never as "failed".
+//     or may not have gone out -- never as "failed". The codes and `unsent` mean what
+//     they mean in ops-refund.mjs, and for the same reason the earlier payment is
+//     looked for before the address and the amount are judged.
 
 import { timingSafeEqual } from 'node:crypto';
 import { validatePcnAddress, isPqV2Address } from './address.mjs';
+import { walletHistory, standingSend, onePerKey, sendFailure, html } from './wallet-history.mjs';
 
 /** Constant-time text compare, on BYTES: 64 accented letters are 128 bytes, and
  *  timingSafeEqual throws when the two sizes differ. */
@@ -76,6 +79,28 @@ export async function opsSendPcn({ auth = '', raw = '', cfg = {}, node, notify =
   if (!/^send:[0-9A-Za-z._-]{6,80}$/.test(key)) {
     return { code: 400, obj: { error: 'a send needs its idempotency key (send:...); nothing was sent' } };
   }
+  return onePerKey(key, () => sendOnce({ b, key, to, pcn, note, MAX, DAY_MAX, node, notify, now, chainHeight }));
+}
+
+async function sendOnce({ b, key, to, pcn, note, MAX, DAY_MAX, node, notify, now, chainHeight }) {
+  // Look before anything else: already sent under this key? And how much went out in
+  // the last 24 hours? One read answers both, and a read that fails sends nothing.
+  let txs;
+  try {
+    txs = await walletHistory(node);
+  } catch (e) {
+    return { code: 503, obj: { error: `could not read market-hot's history (${e.message}), so neither `
+      + `the duplicate check nor the daily cap can be answered. Nothing was sent.` } };
+  }
+  const live = txs.filter((t) => standingSend(t) && String(t.comment || '').startsWith('send:'));
+  const prior = live.find((t) => t.comment === key);
+  if (prior) {
+    return { code: 200, obj: { ok: true, already: true, txid: prior.txid, to: prior.address || null,
+      pcn: Number.isFinite(Number(prior.amount)) ? Math.abs(Number(prior.amount)) : null,
+      note: 'a send carrying this key already went out; nothing new was broadcast' } };
+  }
+
+  const unsent = (error) => ({ code: 400, obj: { error, unsent: true } });
   let height = chainHeight;
   if (height === null && isPqV2Address(to) && typeof node?.rpc === 'function') {
     try {
@@ -84,34 +109,12 @@ export async function opsSendPcn({ auth = '', raw = '', cfg = {}, node, notify =
     } catch { /* fail closed: leave height null so pc1z is refused */ }
   }
   const av = validatePcnAddress(to, { chainHeight: height });
-  if (!av.valid) {
-    return { code: 400, obj: { error: `${av.error}; nothing was sent` } };
-  }
+  if (!av.valid) return unsent(`${av.error}; nothing was sent`);
   const dest = av.normalized;
-  if (!Number.isFinite(pcn) || pcn <= 0) {
-    return { code: 400, obj: { error: `amount must be a number above 0; got ${b.pcn}. Nothing was sent.` } };
-  }
-  if (pcn > MAX) {
-    return { code: 400, obj: { error: `amount must be at most ${MAX} PCN per send (sendMaxPcn); got ${b.pcn}. Nothing was sent.` } };
-  }
+  if (!Number.isFinite(pcn) || pcn <= 0) return unsent(`amount must be a number above 0; got ${b.pcn}. Nothing was sent.`);
+  if (pcn > MAX) return unsent(`amount must be at most ${MAX} PCN per send (sendMaxPcn); got ${b.pcn}. Nothing was sent.`);
   const amount = Number(pcn.toFixed(8));
 
-  // Look before spending: already sent under this key? And how much went out in
-  // the last 24 hours? One read answers both, and a read that fails sends nothing.
-  let txs;
-  try {
-    txs = await node.wallet('listtransactions', ['*', 1000, 0, true]);
-  } catch (e) {
-    return { code: 503, obj: { error: `could not read market-hot's history (${e.message}), so neither `
-      + `the duplicate check nor the daily cap can be answered. Nothing was sent.` } };
-  }
-  const live = (txs || []).filter((t) => t.category === 'send' && t.abandoned !== true
-    && Number(t.confirmations) > -1 && String(t.comment || '').startsWith('send:'));
-  const prior = live.find((t) => t.comment === key);
-  if (prior) {
-    return { code: 200, obj: { ok: true, already: true, txid: prior.txid,
-      note: 'a send carrying this key already went out; nothing new was broadcast' } };
-  }
   const nowS = Math.floor(now / 1000);
   // Grouped by txid: listtransactions lists a multi-output send once per output.
   const byTx = new Map();
@@ -121,8 +124,8 @@ export async function opsSendPcn({ auth = '', raw = '', cfg = {}, node, notify =
   }
   const sentToday = [...byTx.values()].reduce((s, v) => s + v, 0);
   if (Number.isFinite(DAY_MAX) && sentToday + amount > DAY_MAX + 1e-9) {
-    return { code: 400, obj: { error: `this would take the last 24 hours to ${(sentToday + amount).toFixed(8)} PCN, `
-      + `over the ${DAY_MAX} PCN daily limit (${sentToday.toFixed(8)} already sent). Nothing was sent.` } };
+    return unsent(`this would take the last 24 hours to ${(sentToday + amount).toFixed(8)} PCN, `
+      + `over the ${DAY_MAX} PCN daily limit (${sentToday.toFixed(8)} already sent). Nothing was sent.`);
   }
 
   // Enough in the wallet? Checked here so a short balance is a plain refusal. A
@@ -131,7 +134,7 @@ export async function opsSendPcn({ auth = '', raw = '', cfg = {}, node, notify =
     const bal = await node.wallet('getbalances', []);
     const have = Number(bal && bal.mine && bal.mine.trusted);
     if (Number.isFinite(have) && amount > have) {
-      return { code: 400, obj: { error: `market-hot holds ${have.toFixed(8)} PCN spendable, less than ${amount} PCN. Nothing was sent.` } };
+      return unsent(`market-hot holds ${have.toFixed(8)} PCN spendable, less than ${amount} PCN. Nothing was sent.`);
     }
   } catch { /* unreadable balance: let the node decide */ }
 
@@ -139,12 +142,11 @@ export async function opsSendPcn({ auth = '', raw = '', cfg = {}, node, notify =
   try {
     txid = await node.wallet('sendtoaddress', [dest, amount, key, note, false]);
   } catch (e) {
-    return { code: 502, obj: { error: `the send failed or its answer was lost: ${e.message}. `
-      + `Check market-hot for a transaction with comment ${key} BEFORE trying again.` } };
+    return sendFailure(e, key);
   }
   try {
-    notify('market-hot: PCN sent from the admin panel',
-      `Sent ${amount} PCN to ${dest}${note ? ` (${note})` : ''}.\nkey ${key}\ntx ${txid}`);
+    notify(`\u{1F7E2} <b>${html(amount)} PCN sent from the admin panel</b>\nTo <code>${html(dest)}</code>, from market-hot`
+      + `${note ? ` (${html(note)})` : ''}.\ntx <code>${html(txid)}</code>\nWhat to do: nothing, if this was you.`);
   } catch { /* reporting must never break the thing it reports on */ }
   return { code: 200, obj: { ok: true, already: false, txid, pcn: amount, to: dest, sentToday: Number((sentToday + amount).toFixed(8)) } };
 }

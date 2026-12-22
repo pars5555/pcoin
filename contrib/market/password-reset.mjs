@@ -75,10 +75,12 @@ export function makePasswordReset({
   const ipLimit = makeLimiter(PER_IP_PER_HOUR, HOUR_MS, now);
   const resetLimit = makeLimiter(RESETS_PER_IP_PER_HOUR, HOUR_MS, now);
   let schemaReady = false;
+  let lastProbe = 0;
 
   /** True once the migration is in. Until then the feature is off and session
    *  checks are skipped, so deploying the code before the SQL signs nobody out. */
   async function init() {
+    lastProbe = now();
     try {
       await q('SELECT sessions_valid_after FROM users LIMIT 0');
       await q('SELECT token_hash FROM password_resets LIMIT 0');
@@ -92,10 +94,18 @@ export function makePasswordReset({
 
   const enabled = () => schemaReady && Boolean(mailer);
 
+  // init() runs once at startup. If the database was not up yet at that moment, a
+  // reset would stay switched off AND old sessions would keep working after one,
+  // until somebody restarted the market. Asked again at most every 30 seconds.
+  async function ensure() {
+    if (schemaReady || now() - lastProbe < 30_000) return schemaReady;
+    return init();
+  }
+
   /** Is a session token minted at (expMs - sessionMs) still acceptable?
    *  Returns false on a failed read: "could not check" is not "still valid". */
   async function sessionStillValid(email, expMs) {
-    if (!schemaReady) return true;
+    if (!(await ensure())) return true;
     try {
       const rows = await q('SELECT sessions_valid_after AS v FROM users WHERE email = ?', [email]);
       if (!rows.length) return false;
@@ -114,6 +124,7 @@ export function makePasswordReset({
 
   /** Ask for a link. Same answer whether or not the account exists. */
   async function request(rawEmail, ip) {
+    await ensure();
     if (!enabled()) return { status: 503, body: { error: 'password reset by email is not available yet. Ask in the PCoin group and the team will help.' } };
     const email = String(rawEmail || '').trim().toLowerCase();
     if (!validEmail.test(email)) return { status: 400, body: { error: 'invalid email' } };
@@ -150,7 +161,7 @@ export function makePasswordReset({
 
   /** Spend a link. On success the caller signs the user in with a fresh session. */
   async function reset(token, password, ip) {
-    if (!schemaReady) return { status: 503, body: { error: 'password reset is not available yet' } };
+    if (!(await ensure())) return { status: 503, body: { error: 'password reset is not available yet' } };
     if (!resetLimit(ip || '?')) return { status: 429, body: { error: 'too many attempts from this connection; try again in an hour' } };
     const bad = { status: 400, body: { error: 'This reset link has expired or was already used. Ask for a new one from the sign-in page.' } };
     if (typeof token !== 'string' || !TOKEN_RE.test(token)) return bad;
@@ -203,5 +214,5 @@ export function makePasswordReset({
     return { status: 200, body: { ok: true, email }, email };
   }
 
-  return { init, enabled, request, reset, sessionStillValid };
+  return { init, ensure, enabled, request, reset, sessionStillValid };
 }
