@@ -14,8 +14,10 @@
 # plain height check. getnetworkinfo.warnings stays empty through the whole
 # event. Nothing built on the node's own warning machinery will see this.
 #
-# THREE CHECKS, none of which needs credentials for any other host:
+# FOUR CHECKS, none of which needs credentials for any other host:
 #
+#   refused  getchaintips reports a block near the tip that THIS node rejected.
+#            That is the only trace a split at block 24,000 (pc1z) leaves here.
 #   tips     getchaintips reports a competing branch that keeps growing. A split
 #            is precisely a valid-fork/headers-only tip whose branchlen climbs.
 #            Short forks are routine on this chain -- see BRANCH_WARN.
@@ -103,6 +105,55 @@ NFORK=$(printf '%s' "$FORKS" | head -1)
 if [ "$NFORK" -gt 0 ]; then
     bad "$NFORK competing branch(es) at least $BRANCH_WARN blocks long"
     printf '%s\n' "$FORKS" | tail -n +2 >&2
+fi
+
+# --- a block this node REFUSED -----------------------------------------------
+# The other shape a split takes, and the one block 24,000 (pc1z, SegWit v2) can
+# produce. At 2800 the HEADER was wrong, so nothing entered the index. Here the
+# header is fine and the BLOCK is not: this node stores the header, rejects the
+# block, marks it "invalid", and from then on refuses every header built on it
+# ("bad-prevblk") and drops the peers that send them. So the whole of the other
+# chain, however long it grows, shows here as ONE "invalid" tip one block long
+# -- which the loop above skips by status and BRANCH_WARN would skip by length.
+#
+# One is enough to alert on. Producing it costs a full block of mining work, and
+# none of our nodes held a single invalid tip when this was written (block
+# 22,179, 2026-12-22). It is told once, then again every REFUSED_REPEAT_H hours
+# while the block is within REFUSED_NEAR of the tip, because the alert text
+# varies from run to run and pcoin-notify's own repeat limit needs it identical.
+REFUSED=$(printf '%s' "$TIPS" | HEIGHT="$HEIGHT" python3 -c '
+import json, os, sys, time
+h = int(os.environ["HEIGHT"])
+near = int(os.environ.get("REFUSED_NEAR", "144"))
+gap = float(os.environ.get("REFUSED_REPEAT_H", "6")) * 3600
+now = time.time()
+try:
+    told = json.load(open(sys.argv[1])).get("refused", {})
+    told = told if isinstance(told, dict) else {}
+except Exception:
+    told = {}
+keep, due, held = {}, [], []
+for t in json.load(sys.stdin):
+    if t.get("status") != "invalid" or h - t["height"] > near:
+        continue
+    last = told.get(t["hash"], 0)
+    if now - last >= gap:
+        due.append(t); keep[t["hash"]] = int(now)
+    else:
+        held.append(t); keep[t["hash"]] = last
+print(json.dumps(keep))
+print(len(due), len(held))
+for t in sorted(due, key=lambda x: -x["height"])[:5]:
+    print("  block %d %s, %d block(s) off our chain" % (t["height"], t["hash"], t["branchlen"]))
+' "$STATE" 2>/dev/null)
+REFUSED_JSON=$(printf '%s' "$REFUSED" | sed -n 1p)
+read -r NREFUSED NHELD <<< "$(printf '%s' "$REFUSED" | sed -n 2p)"
+[ -n "$REFUSED_JSON" ] || REFUSED_JSON='{}'
+if [ "${NREFUSED:-0}" -gt 0 ]; then
+    bad "this node REFUSED $NREFUSED recent block(s) that somebody mined. A miner is running old or different rules; if others build on it, the chain has split. Compare the block below on another explorer or pool"
+    printf '%s\n' "$REFUSED" | tail -n +3 >&2
+elif [ "${NHELD:-0}" -gt 0 ]; then
+    say "note: $NHELD recently refused block(s), already reported"
 fi
 
 # --- what the peers think ----------------------------------------------------
@@ -201,6 +252,8 @@ cat > "$STATE" <<EOF
   "peers_behind": ${BEHIND:-0},
   "peers_ahead": ${AHEAD:-0},
   "long_forks": ${NFORK:-0},
+  "refused_recent": $(( ${NREFUSED:-0} + ${NHELD:-0} )),
+  "refused": $REFUSED_JSON,
   "ok": $([ "$fail" -eq 0 ] && echo true || echo false),
   "alerts": $NOTE_JSON
 }
