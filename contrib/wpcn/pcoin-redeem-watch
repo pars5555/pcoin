@@ -74,6 +74,12 @@ from=claimant, amount), recovers the signer itself and requires it to be the
 sender, and requires the block to be finalized. Only then is it an ACTION. A
 claim failing any of those is reported as REJECTED or HELD, never paid.
 
+A BURN IS LISTED ON EVERY RUN UNTIL IT IS PAID. Each one is written to the ledger
+(`burns`) in the same save that moves the scan pointer past it. Until 2026-12-22
+a burn was reported only by the run whose scan found it: the pointer moved on, the
+next run did not see it any more, and the supply invariant stayed satisfied because
+the burn had been "seen". One missed message and the customer was forgotten.
+
 A transfer INTO inventory with no claim is reported too: it is either a customer
 who has not finished claiming (their money, sitting with us) or one of our own
 moves. `--ignore <key>` records the second; nothing else silences it.
@@ -106,6 +112,16 @@ LOGS_RPCS = [u for u in os.environ.get(
     "REDEEM_LOGS_RPC",
     "https://bsc.drpc.org,https://bsc-rpc.publicnode.com").split(",") if u]
 PACE = float(os.environ.get("REDEEM_PACE", 1.2))    # seconds between chunks
+# Stop scanning after this long and report what is known. The unit is killed at 180 s,
+# and a run that is killed tells nobody anything; the next run carries on from here.
+SCAN_SECONDS = float(os.environ.get("REDEEM_SCAN_SECONDS", 100))
+# Post-quantum `pc1z` outputs are only protected from this PCoin height on. Before it
+# anybody can take coins sent to one.
+PQ_V2_HEIGHT = 24000
+
+# Every run that writes takes this lock first, so a lock file that is already there
+# means a ledger has been here: if the ledger is gone, it was lost.
+LEDGER_EXPECTED = os.path.exists(STATE + ".lock")
 
 # Return claims, written by wrapdesk.pc.am (user wrapdesk, mode 0644).
 RETURNS_FILE = os.environ.get("RETURNS_FILE", "/var/lib/wrapdesk/returns.json")
@@ -144,7 +160,8 @@ def load_returns():
     try:
         with open(RETURNS_FILE) as f:
             d = json.load(f)
-        return d.get("claims") or {} if isinstance(d, dict) else {}
+        c = d.get("claims", {}) if isinstance(d, dict) else None
+        return c if isinstance(c, dict) else None
     except FileNotFoundError:
         return {}
     except Exception:
@@ -178,22 +195,72 @@ BECH32 = re.compile(r"^pc1[02-9ac-hj-np-z]{6,87}$")
 BASE58 = re.compile(r"^[PQ][1-9A-HJ-NP-Za-km-z]{25,39}$")
 
 
+def refuse_ledger(why):
+    """Stop, and say so where the operator looks. Never returns.
+
+    This file is the only record of who was already paid. An unreadable one used to
+    be replaced by an empty one: every return ever settled came back as "ACTION: send
+    PCN", and the save at the end wrote the empty ledger over the real one.
+    """
+    msg = ("REFUSING TO RUN: the redemption ledger %s %s.\n"
+           "It is the only record of who was already paid, so nothing is listed until it is back. "
+           "Do not pay any redemption or return from memory.\n"
+           "What to do: restore the file from the newest backup. (On a first install only: "
+           "echo '{}' > %s)" % (STATE, why, STATE))
+    print(msg, file=sys.stderr)
+    notify("\U0001F534 Return desk: its payment ledger cannot be read", msg)
+    sys.exit(3)
+
+
 def load_state():
     try:
         with open(STATE) as f:
             s = json.load(f)
-    except Exception:
+    except FileNotFoundError:
+        if LEDGER_EXPECTED:
+            refuse_ledger("is missing")
         s = {}
+    except Exception as e:
+        refuse_ledger(f"could not be read ({type(e).__name__}: {str(e)[:120]})")
     if not isinstance(s, dict):
-        s = {}
+        refuse_ledger("does not hold a JSON object")
     # NORMALISE. A state file that parses but lacks a key must not crash the
     # first run (CLAUDE.md 7.14) -- and `paid`/`ignored` are what stop us
     # paying or nagging twice, so they must exist before anything reads them.
-    for k, v in (("paid", {}), ("nagged", {}), ("seen", {}), ("ignored", {}),
-                 ("scanned_to", 0)):
+    for k, v in (("paid", {}), ("nagged", {}), ("seen", {}), ("ignored", {}), ("burns", {}),
+                 ("returns_seen", {}), ("unclaimed", {}), ("scanned_to", 0)):
         if not isinstance(s.get(k), type(v)):
             s[k] = v
     return s
+
+
+_LOCK_FH = None
+
+
+def take_state_lock(wait):
+    """One writer at a time: the timer's run, --paid and --ignore each load the
+    ledger, change it and save it. Without this a --paid recorded while a run was
+    scanning was overwritten by that run's save, and the customer who had just been
+    paid came back as unpaid. Held until the process ends."""
+    global _LOCK_FH
+    import fcntl
+    os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    fh = open(STATE + ".lock", "a")
+    end, told = time.time() + wait, False
+    while True:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            _LOCK_FH = fh
+            return
+        except BlockingIOError:
+            if time.time() >= end:
+                print(f"REFUSED: the ledger has been busy for {wait:.0f} seconds. Nothing was changed; "
+                      f"try again.")
+                sys.exit(3)
+            if not told:
+                told = True
+                print("the watcher is running right now; waiting for it to finish ...", flush=True)
+            time.sleep(0.5)
 
 
 def save_state(s):
@@ -201,18 +268,37 @@ def save_state(s):
     tmp = STATE + ".tmp"
     with open(tmp, "w") as f:
         json.dump(s, f, indent=1)
+        f.flush()
+        os.fsync(f.fileno())
     os.replace(tmp, STATE)      # atomic: a torn file would lose who we owe
 
 
 def notify(subject, body):
+    """True when the message was delivered: pcoin-notify exits non-zero when it was not."""
     if not os.path.exists(NOTIFY):
         print(f"[no notifier] {subject}\n{body}")
-        return
-    subprocess.run([NOTIFY, subject, body], timeout=60)
+        return False
+    try:
+        return subprocess.run([NOTIFY, subject, body], timeout=60).returncode == 0
+    except Exception as e:
+        print(f"[warn] the alert was not delivered: {e}", file=sys.stderr)
+        return False
 
 
-def check_address(addr):
-    """('ok'|'bad'|'unknown', detail). 'unknown' must never be treated as ok."""
+def check_address(addr, height=None):
+    """('ok'|'bad'|'wait'|'unknown', detail). Only 'ok' is ok.
+
+    `height` is the PCoin chain height, or None when it could not be read.
+    """
+    if BECH32.match(addr):
+        version = "qpzry9x8gf2tvdw0s3jn54khce6mua7l".index(addr[3])
+        if version > 2:
+            return "bad", (f"witness version {version} is not in use on PCoin; anybody could take "
+                           f"coins sent there")
+        if version == 2 and not (isinstance(height, int) and height >= PQ_V2_HEIGHT):
+            return "wait", (f"a pc1z address is only safe from block {PQ_V2_HEIGHT:,}; the chain is at "
+                            f"{f'{height:,}' if isinstance(height, int) else 'an unreadable height'}. "
+                            f"Before that anybody could take the coins")
     cli = os.environ.get("PCOIN_CLI")
     if cli:
         try:
@@ -248,29 +334,88 @@ EXPLORERS = [e for e in (os.environ.get("PCOIN_EXPLORER", ""),
                          "https://explorer.pc.am") if e]
 
 
-def reserve_balance(reserve):
-    """Confirmed spendable PCN at the reserve, or None for UNKNOWN.
-
-    Tries each base in EXPLORERS in order, loopback first. None still means
-    UNKNOWN and must never be read as "the reserve is empty" -- this decides
-    whether a redemption can be covered.
-    """
+def explorer_get(path):
+    """JSON from the first explorer that answers, or None. None is UNKNOWN."""
     for base in EXPLORERS:
         try:
-            with urllib.request.urlopen(
-                    f"{base}/api/address/{reserve}", timeout=25) as r:
-                d = json.load(r)
-            bal = ((d.get("balance") or {}).get("confirmed") or {})
-            sat = bal.get("onchain_unspent_sat")
-            return None if sat is None else sat / 1e8
+            with urllib.request.urlopen(base + path, timeout=10) as r:
+                return json.load(r)
         except Exception:
             continue
     return None
 
 
+def reserve_balance(reserve):
+    """Confirmed spendable PCN at the reserve, or None for UNKNOWN.
+
+    None must never be read as "the reserve is empty" -- this decides whether a
+    redemption can be covered.
+    """
+    d = explorer_get(f"/api/address/{reserve}")
+    try:
+        sat = ((d.get("balance") or {}).get("confirmed") or {}).get("onchain_unspent_sat")
+        return None if sat is None else sat / 1e8
+    except Exception:
+        return None
+
+
+def chain_height():
+    """PCoin's height, or None when it is not known for certain."""
+    try:
+        ix = explorer_get("/api/status")["index"]
+        h = ix.get("node_height")
+        return h if ix.get("stale") is False and isinstance(h, int) and not isinstance(h, bool) else None
+    except Exception:
+        return None
+
+
+def bare(txhash):
+    """64 hex characters, lower case, no 0x: how burns are keyed."""
+    t = txhash.hex() if hasattr(txhash, "hex") else str(txhash)
+    return t.lower().removeprefix("0x")
+
+
+def burn_details(ev):
+    a = ev["args"]
+    return {"pcn": a["value"] / 1e8, "to": a["pcoinAddress"], "from": a["from"],
+            "block": int(ev["blockNumber"])}
+
+
+def record_chunk(st, burns, inbound):
+    """Write down everything one scanned range contained. Saved together with the
+    scan pointer, so no range can be passed without its contents being kept."""
+    for ev in burns:
+        key = f"{bare(ev['transactionHash'])}:{ev['logIndex']}"
+        # EVERY burn, paid or not: `seen` is what the supply invariant is checked
+        # against, and a paid redemption is still one that happened.
+        st["seen"][key] = ev["args"]["value"] / 1e8
+        st["burns"][key] = burn_details(ev)
+    for ev in inbound:
+        frm = str(ev["args"]["from"]).lower()
+        if frm not in RETURN_IGNORE_FROM:
+            st["unclaimed"][f"0x{bare(ev['transactionHash'])}:{ev['logIndex']}"] = {
+                "from": frm, "wpcn": ev["args"]["value"] / 1e8, "block": int(ev["blockNumber"])}
+
+
+def burn_from_receipt(w3, token, key):
+    """Details of a burn known only by its key (seen before `burns` existed), or None."""
+    try:
+        from web3.logs import DISCARD
+        txhash, log_index = key.split(":")
+        rc = w3.eth.get_transaction_receipt("0x" + bare(txhash))
+        for ev in token.events.Redeem().process_receipt(rc, errors=DISCARD):
+            if int(ev["logIndex"]) == int(log_index):
+                return burn_details(ev)
+    except Exception:
+        pass
+    return None
+
+
 def main() -> int:
+    began = time.monotonic()
     sys.path.insert(0, os.environ.get("WPCN_DIR", "/opt/wpcn"))
     sys.path.insert(1, os.path.dirname(os.path.abspath(__file__)))
+    take_state_lock(120)
     st = load_state()
     now = int(time.time())
     tasks = []
@@ -284,12 +429,7 @@ def main() -> int:
         tok_addr = Web3.to_checksum_address(cfg["TOKEN"])
         token = w3.eth.contract(address=tok_addr, abi=REDEEM_ABI)
 
-        # The invariant, read from state on the deploy RPC. State reads work
-        # there; only log reads do not.
         sup = w3.eth.contract(address=tok_addr, abi=SUPPLY_ABI)
-        issued = sup.functions.issuedSupply().call() / 1e8
-        outstanding = sup.functions.totalSupply().call() / 1e8
-        burned_ever = issued - outstanding
 
         # Separate connections for logs. ALL of them, not just the first that
         # answers: these are free tiers that return 429 under any sustained
@@ -298,13 +438,17 @@ def main() -> int:
         logs_conns = []
         for url in LOGS_RPCS:
             try:
-                c = Web3(Web3.HTTPProvider(url, request_kwargs={"timeout": 40}))
+                c = Web3(Web3.HTTPProvider(url, request_kwargs={"timeout": 15}))
                 c.middleware_onion.inject(ExtraDataToPOAMiddleware, layer=0)
                 if c.eth.chain_id == 56:
                     logs_conns.append((url, c))
             except Exception:
                 continue
-    except Exception as e:
+    except (Exception, SystemExit) as e:
+        # deploy.py's load() and connect() end the process when BSC does not answer.
+        # SystemExit is not an Exception: it used to pass straight through here, the
+        # run died with exit code 1, and the unit counts 1 as success -- silence.
+        #
         # Cannot reach BSC. That is NOT "no redemptions pending".
         notify("redeem watch: CANNOT READ BSC",
                f"Could not connect to BSC or load the token contract: {e}\n\n"
@@ -317,8 +461,7 @@ def main() -> int:
     # Finality, not a confirmation count. If the endpoint will not serve the
     # finalized tag we HOLD rather than inventing a depth.
     try:
-        final = w3.eth.get_block("finalized")["number"]
-        final_head = final
+        final = final_head = int(w3.eth.get_block("finalized")["number"])
     except Exception as e:
         notify("redeem watch: no finality from BSC endpoint",
                f"eth_getBlockByNumber(finalized) failed: {e}\n"
@@ -326,36 +469,57 @@ def main() -> int:
         print(f"UNVERIFIED: finalized tag unavailable: {e}")
         return 2
 
-    start = max(FROM_BLOCK, st.get("scanned_to", 0))
-    events = []
-    inbound = []
+    # The invariant, read from state on the deploy RPC (state reads work there; only
+    # log reads do not) AT THE FINALIZED BLOCK, which is as far as the logs below are
+    # read. Reading it at the newest block compared two different moments: a burn a
+    # few seconds old was in the total and not yet in the scan, and was announced as a
+    # MISSED REDEMPTION.
+    issued = outstanding = None
+    for attempt in range(3):
+        try:
+            issued = sup.functions.issuedSupply().call(block_identifier=final_head) / 1e8
+            outstanding = sup.functions.totalSupply().call(block_identifier=final_head) / 1e8
+            break
+        except Exception as e:
+            issued, err = None, e
+            time.sleep(1.5)
+    st["supply_unread"] = 0 if issued is not None else int(st.get("supply_unread") or 0) + 1
+    if st["supply_unread"] >= 3:            # one bad answer is a hiccup; a quarter of an hour is not
+        tasks.append(("supply_unreadable", "warn",
+                      f"The wPCN supply could not be read for {st['supply_unread']} runs in a row "
+                      f"({type(err).__name__}: {str(err)[:160]}), so nothing is checking that every "
+                      f"burn is accounted for."))
+
+    start = lo = max(FROM_BLOCK, st["scanned_to"])
     if not logs_conns:
         tasks.append(("no_logs_rpc", "warn",
                       "No BSC endpoint would serve eth_getLogs, so WHO redeemed "
                       "cannot be read right now. The supply invariant below still "
                       "says whether anyone is owed."))
-        final = start - 1
     else:
         scanners = [(u, c.eth.contract(address=tok_addr, abi=REDEEM_ABI + TRANSFER_ABI))
                     for u, c in logs_conns]
-        lo, turn = start, 0
-        while lo <= final:
+        turn = 0
+        while lo <= final and time.monotonic() - began < SCAN_SECONDS:
             hi = min(lo + CHUNK - 1, final)
             got, err = None, None
             # Try every endpoint, then back off and try again. A 429 is a
             # "come back later", not an answer, so it must not become a gap
             # while an untried endpoint would have served it.
             for attempt in range(6):
+                if attempt and time.monotonic() - began >= SCAN_SECONDS:
+                    break
                 url, sc = scanners[turn % len(scanners)]
                 turn += 1
                 try:
-                    got = sc.events.Redeem().get_logs(from_block=lo, to_block=hi)
+                    burns = sc.events.Redeem().get_logs(from_block=lo, to_block=hi)
                     # Same chunk, same endpoint: wPCN arriving at inventory.
                     # Filtered server-side on the indexed `to`, so it is one
                     # small call, not a scan of every transfer.
-                    inbound += sc.events.Transfer().get_logs(
+                    inbound = sc.events.Transfer().get_logs(
                         from_block=lo, to_block=hi,
                         argument_filters={"to": Web3.to_checksum_address(INVENTORY)})
+                    got = (burns, inbound)      # both, or the range was not read
                     break
                 except Exception as e:
                     err = f"{url}: {e}"
@@ -368,37 +532,48 @@ def main() -> int:
                 # inside it become permanently invisible.
                 tasks.append(("scan_gap", "warn",
                               f"Log scan FAILED at blocks {lo}-{hi} after "
-                              f"6 attempts across {len(scanners)} endpoint(s).\n"
+                              f"trying {len(scanners)} endpoint(s).\n"
                               f"Last error -- {err}\n"
                               f"Redemptions in that range have NOT been seen. "
                               f"Not advancing the scan pointer past {lo - 1}."))
-                final = lo - 1
                 break
-            events += got
-            lo = hi + 1
+            record_chunk(st, *got)
+            lo = st["scanned_to"] = hi + 1
+            save_state(st)
             if lo <= final:
                 time.sleep(PACE)    # free tiers rate-limit hard; pace the scan
+    caught_up = st["scanned_to"] > final_head
+    if caught_up or "caught_up_at" not in st:
+        st["caught_up_at"] = now
+    elif now - st["caught_up_at"] > 3600 and not any(t[0] in ("scan_gap", "no_logs_rpc") for t in tasks):
+        tasks.append(("scan_behind", "warn",
+                      f"The burn scan has been behind for {(now - st['caught_up_at']) // 60} minutes: read up "
+                      f"to BSC block {st['scanned_to'] - 1:,}, finalized is {final_head:,}. Redemptions in "
+                      f"between are not visible yet."))
 
+    height = chain_height()
     reserve = cfg.get("RESERVE", "")
     rbal = reserve_balance(reserve) if reserve else None
     owed = 0.0
 
-    st.setdefault("seen", {})
-    for ev in events:
-        key = f"{ev['transactionHash'].hex()}:{ev['logIndex']}"
-        # Record EVERY observed redemption, paid or not. This is what the
-        # supply invariant is checked against, so it must not be filtered by
-        # payment status -- a paid redemption is still a redemption that
-        # happened, and dropping it here would make the audit read short.
-        st["seen"][key] = ev["args"]["value"] / 1e8
+    # ---- BURNS NOT PAID YET, every one of them, on every run ---------------
+    for key in [k for k in st["seen"] if k not in st["burns"] and not st["paid"].get(k)]:
+        d = burn_from_receipt(w3, token, key)
+        if d is not None:
+            st["burns"][key] = d
+            continue
+        owed += float(st["seen"][key] or 0)
+        tasks.append((key, "action",
+                      f"REDEEM {float(st['seen'][key] or 0):.8f} PCN -- DETAILS UNREADABLE\n"
+                      f"  burn tx : {key}\n"
+                      f"This burn is not marked paid and its receipt cannot be read right now. Look "
+                      f"it up on BscScan for the PCoin address."))
+    for key, b_ in sorted(st["burns"].items(), key=lambda kv: kv[1].get("block", 0)):
         if st["paid"].get(key):
             continue
-        amt = ev["args"]["value"] / 1e8
-        dest = ev["args"]["pcoinAddress"]
-        who = ev["args"]["from"]
+        amt, dest, who = float(b_["pcn"]), str(b_["to"]), b_["from"]
         owed += amt
-
-        verdict, detail = check_address(dest)
+        verdict, detail = check_address(dest, height)
         if verdict == "bad":
             tasks.append((key, "action",
                           f"REDEEM {amt:.8f} PCN -- BAD DESTINATION\n"
@@ -408,6 +583,15 @@ def main() -> int:
                           f"  {detail}\n"
                           f"Their wPCN is ALREADY BURNED. Do not send to that "
                           f"string. Contact them for a correct PCoin address."))
+            continue
+        if verdict == "wait":
+            tasks.append((key, "action",
+                          f"REDEEM {amt:.8f} PCN -- DO NOT SEND YET\n"
+                          f"  burn tx : {key}\n"
+                          f"  from    : {who}\n"
+                          f"  to      : {dest}\n"
+                          f"  {detail}.\n"
+                          f"They are owed it: pay after that block, or ask them for a pc1q address."))
             continue
 
         warn = "" if verdict == "ok" else (
@@ -428,10 +612,6 @@ def main() -> int:
                       f"Their wPCN is already burned -- they are owed this now.\n"
                       f"When sent: pcoin-redeem-watch --paid {key} <pcoin_txid>"))
 
-    # Only advance the pointer across ranges genuinely read.
-    if final >= start:
-        st["scanned_to"] = final + 1
-
     # ---- RETURN CLAIMS ---------------------------------------------------
     claims = load_returns()
     if claims is None:
@@ -440,7 +620,6 @@ def main() -> int:
                       f"claims are UNKNOWN right now -- somebody may be owed "
                       f"PCN for wPCN already sitting in inventory."))
         claims = {}
-    st.setdefault("returns_seen", {})
     returns_owed, n_returns = 0.0, 0
     for key, c in sorted(claims.items(), key=lambda kv: (kv[1] or {}).get("at", 0)):
         if not isinstance(c, dict):
@@ -450,7 +629,13 @@ def main() -> int:
         txhash = str(c.get("txhash", "")).lower()
         pcoin = str(c.get("pcoin", ""))
         who = str(c.get("from", "")).lower()
-        amt = float(c.get("wpcn") or 0)
+        try:
+            amt = float(c.get("wpcn") or 0)
+        except (TypeError, ValueError):
+            # One damaged claim must not stop the run that reports all the others.
+            tasks.append((key, "warn", f"RETURN {key}: its amount is not a number "
+                                       f"({str(c.get('wpcn'))[:40]!r}) -- HOLD, look at the claim."))
+            continue
         try:
             log_index = int(c.get("logIndex"))
         except Exception:
@@ -519,7 +704,12 @@ def main() -> int:
         st["returns_seen"][key] = amt
         returns_owed += amt
         n_returns += 1
-        verdict, detail = check_address(pcoin)
+        verdict, detail = check_address(pcoin, height)
+        if verdict == "wait":
+            tasks.append((key, "action", head +
+                          f"  DO NOT SEND YET: {detail}. The wPCN is in inventory and they are owed "
+                          f"{amt:.8f} PCN: pay after that block, or ask them for a pc1q address."))
+            continue
         if verdict == "bad":
             tasks.append((key, "action", head +
                           f"  BAD DESTINATION: {detail}. The wPCN is in inventory and they are "
@@ -540,16 +730,6 @@ def main() -> int:
     # wPCN arrived at inventory and nobody has claimed it. Either a customer who
     # stopped before the signature step -- their money, with us -- or our own
     # move. Neither may be silent.
-    for ev in inbound:
-        key = f"0x{ev['transactionHash'].hex()}:{ev['logIndex']}"
-        key = key.replace("0x0x", "0x")
-        frm = str(ev["args"]["from"]).lower()
-        if frm in RETURN_IGNORE_FROM or key in st["ignored"] or key in claims:
-            continue
-        if st["paid"].get(key):
-            continue
-        st.setdefault("unclaimed", {})[key] = {"from": frm, "wpcn": ev["args"]["value"] / 1e8,
-                                               "block": ev["blockNumber"]}
     for key, u in list(st.get("unclaimed", {}).items()):
         if key in claims or key in st["ignored"] or st["paid"].get(key):
             st["unclaimed"].pop(key, None)
@@ -570,8 +750,17 @@ def main() -> int:
     #
     # Tolerance is one satoshi, for float representation only. Anything larger
     # is a real discrepancy and must not be rounded away.
-    accounted = sum(st["seen"].values())
-    if burned_ever - accounted > 1e-8:
+    #
+    # Both sides are taken at the same block: the supply at `final_head`, and the
+    # burns recorded up to it. Comparing before the scan has reached that block would
+    # call every burn in the unread range "missed"; scan_gap and scan_behind say that
+    # the range is unread.
+    accounted = sum(float(v or 0) for k, v in st["seen"].items()
+                    if (st["burns"].get(k) or {}).get("block", 0) <= final_head)
+    burned_ever = None if issued is None else issued - outstanding
+    if burned_ever is None or not caught_up:
+        pass
+    elif burned_ever - accounted > 1.5e-8:
         tasks.append(("INVARIANT", "action",
                       f"*** MISSED REDEMPTION(S) ***\n"
                       f"  contract says redeemed ever : {burned_ever:.8f} wPCN\n"
@@ -581,7 +770,7 @@ def main() -> int:
                       f"not on any list here. The logs for it were never read -- "
                       f"widen REDEEM_FROM_BLOCK or scan the missing range with a "
                       f"log-capable endpoint. Do NOT assume it is nothing."))
-    elif accounted - burned_ever > 1e-8:
+    elif accounted - burned_ever > 1.5e-8:
         tasks.append(("INVARIANT_HIGH", "warn",
                       f"Watcher has recorded MORE redemptions ({accounted:.8f}) "
                       f"than the contract says were ever burned "
@@ -600,9 +789,11 @@ def main() -> int:
         body += (f"\n\n---\nTotal outstanding: {owed:.8f} PCN across "
                  f"{len(actions)} redemption(s).\n"
                  f"Repeats every {NAG_SECONDS // 60} min until marked paid.")
-        notify(f"redeem desk: {len(due)} customer(s) owed PCN", body)
-        for k, _ in due:
-            st["nagged"][k] = now
+        subject = (f"redeem desk: {len(actions)} customer(s) owed PCN" if actions
+                   else f"redeem desk: {len(warns)} thing(s) could not be checked")
+        if notify(subject, body):           # only a message that arrived starts the hour
+            for k, _ in due:
+                st["nagged"][k] = now
 
     save_state(st)
     if actions:
@@ -610,36 +801,117 @@ def main() -> int:
         return 1
     if warns:
         return 2
-    print(f"redeem desk: nothing outstanding (returns: {n_returns}) | issued {issued:.8f} "
-          f"outstanding {outstanding:.8f} redeemed-ever {burned_ever:.8f} "
-          f"| scanned to BSC block {st['scanned_to'] - 1}")
+    print(f"redeem desk: nothing outstanding (returns: {n_returns}) | "
+          + ("supply unreadable this run" if issued is None else
+             f"issued {issued:.8f} outstanding {outstanding:.8f} redeemed-ever {burned_ever:.8f}")
+          + f" | scanned to BSC block {st['scanned_to'] - 1}"
+          + ("" if caught_up else f", {final_head - st['scanned_to'] + 1:,} still to read"))
+    return 0
+
+
+def resolve_key(typed, known):
+    """The ledger key the operator meant, or None. Burns are keyed without 0x and
+    returns with it, so both spellings are accepted; anything else must match."""
+    t = typed.strip().lower()
+    for k in (t, t.removeprefix("0x"), "0x" + t.removeprefix("0x")):
+        if k in known:
+            return k
+    return None
+
+
+def payment_shows(txid, dest, need):
+    """Did PCoin transaction `txid` pay `dest` at least `need` PCN?
+    (True, detail) | (False, why) | (None, why) -- None is UNKNOWN, not no."""
+    d = explorer_get(f"/api/tx/{txid}")
+    outs = ((d or {}).get("tx") or {}).get("outputs")
+    if not isinstance(outs, list):
+        return None, "the explorer could not be read, or does not know that transaction yet"
+    got = sum(int(o.get("value_sat") or 0) for o in outs if o.get("address") == dest)
+    if got + 1 < round(need * 1e8):
+        return False, (f"that transaction pays {got / 1e8:.8f} PCN to {dest}, and {need:.8f} is needed")
+    return True, f"{got / 1e8:.8f} PCN to {dest} in {txid}"
+
+
+def mark_paid(typed, txid, force):
+    """--paid KEY TXID. Returns the exit code; writes nothing unless it returns 0."""
+    take_state_lock(200)
+    st = load_state()
+    claims = load_returns() or {}
+    known = set(st["burns"]) | set(st["seen"]) | set(claims) | set(st["returns_seen"]) | set(st["paid"])
+    key = resolve_key(typed, known)
+    if key is None and not force:
+        # A mistyped key used to be written down and reported as success, while the
+        # real one stayed open.
+        print(f"REFUSED: {typed!r} is not a redemption or return this watcher knows. Copy the whole key "
+              f"from the alert. Nothing was changed.")
+        return 2
+    key = key or typed
+    txid = (txid or "").strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", txid) and not force:
+        print("REFUSED: give the PCoin transaction id of the payment (64 hex characters):\n"
+              f"  pcoin-redeem-watch --paid {key} <pcoin_txid>\nNothing was changed.")
+        return 2
+    before = st["paid"].get(key)
+    if before and not force:
+        if (before.get("pcoin_txid") or "").lower() == txid:
+            print(f"already marked paid: {key}")
+            return 0
+        print(f"REFUSED: {key} is already marked paid with {before.get('pcoin_txid')}. If it was paid a "
+              f"second time, that is a mistake to look into, not to record here. Nothing was changed.")
+        return 2
+    b_, c = st["burns"].get(key) or {}, claims.get(key) or {}
+    dest, checked = b_.get("to") or c.get("pcoin"), "not checked (--force)"
+    amt = float(b_.get("pcn") or c.get("wpcn") or 0)
+    if not force:
+        if not dest or amt <= 0:
+            print(f"REFUSED: there is no address and amount on file for {key}, so the payment cannot be "
+                  f"checked. Re-run with --force to record it anyway. Nothing was changed.")
+            return 2
+        # One PCoin transaction may settle several, if it pays enough for all of them.
+        others = sum(float(p.get("pcn") or 0) for p in st["paid"].values()
+                     if isinstance(p, dict) and (p.get("pcoin_txid") or "").lower() == txid and p.get("to") == dest)
+        ok, why = payment_shows(txid, dest, amt + others)
+        if ok is not True:
+            print(f"{'COULD NOT CHECK' if ok is None else 'REFUSED'}: {why}. Nothing was changed.\n"
+                  f"(--force records it without this check, for example when it was paid to a corrected address.)")
+            return 3 if ok is None else 2
+        checked = why
+    st["paid"][key] = {"at": int(time.time()), "pcoin_txid": txid or None, "to": dest, "pcn": amt,
+                       "checked": checked}
+    save_state(st)
+    print(f"marked paid: {key}\n  {checked}")
+    return 0
+
+
+def mark_ignored(typed, note, force):
+    """--ignore KEY NOTE: an inbound transfer that was OUR move, not a customer's.
+    A burn cannot be ignored: its owner is owed PCN."""
+    take_state_lock(200)
+    st = load_state()
+    key = resolve_key(typed, st["unclaimed"])
+    if key is None and not force:
+        print(f"REFUSED: {typed!r} is not an unclaimed transfer on the list. Nothing was changed.")
+        return 2
+    key = key or typed
+    st["ignored"][key] = {"at": int(time.time()), "note": note or None}
+    save_state(st)
+    print(f"ignored: {key}")
     return 0
 
 
 if __name__ == "__main__":
-    # --paid is the ONE manual override, and it is deliberately explicit. The
-    # payment goes out on PCoin, which this script cannot attribute back to a
-    # BSC burn: unlike the wrap side there is no chain read that proves "this
-    # particular redemption was settled". So a human records it -- with the
-    # txid, so the claim is at least checkable afterwards.
-    if len(sys.argv) >= 3 and sys.argv[1] == "--ignore":
-        # An inbound transfer that was OUR move, not a customer return. Recorded
-        # with a timestamp so the decision is auditable later.
-        s = load_state()
-        s["ignored"][sys.argv[2]] = {"at": int(time.time()),
-                                     "note": " ".join(sys.argv[3:]) or None}
-        save_state(s)
-        print(f"ignored: {sys.argv[2]}")
-        sys.exit(0)
-    if len(sys.argv) >= 3 and sys.argv[1] == "--paid":
-        s = load_state()
-        s["paid"][sys.argv[2]] = {
-            "at": int(time.time()),
-            "pcoin_txid": sys.argv[3] if len(sys.argv) > 3 else None}
-        save_state(s)
-        print(f"marked paid: {sys.argv[2]}")
-        if len(sys.argv) <= 3:
-            print("NOTE: no PCoin txid recorded. Re-run with the txid so the "
-                  "payment can be verified later.")
-        sys.exit(0)
+    # --paid is the ONE manual override, and it is deliberately explicit: a person
+    # sends the PCN, and records it here with the transaction id. The id is checked
+    # against the explorer -- it has to pay that customer's address that amount.
+    # --force records without the checks (an address corrected by the customer, an
+    # explorer that is down), and is written into the ledger as such.
+    _args = [a for a in sys.argv[1:] if a != "--force"]
+    _force = "--force" in sys.argv
+    if len(_args) >= 2 and _args[0] == "--ignore":
+        sys.exit(mark_ignored(_args[1], " ".join(_args[2:]), _force))
+    if len(_args) >= 2 and _args[0] == "--paid":
+        sys.exit(mark_paid(_args[1], _args[2] if len(_args) > 2 else None, _force))
+    if _args:
+        # An unknown option used to run the watcher for real.
+        sys.exit("usage: pcoin-redeem-watch [--paid KEY PCOIN_TXID | --ignore KEY NOTE] [--force]")
     sys.exit(main())

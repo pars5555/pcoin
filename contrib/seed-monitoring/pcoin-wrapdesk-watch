@@ -148,6 +148,11 @@ DRY_RUN = "--dry-run" in sys.argv
 if DRY_RUN:
     NOTIFY = "/bin/true"
 
+# Every run that writes takes STATE.lock first, so a lock file that is already
+# there means a ledger has been here. If the ledger is then missing it was LOST,
+# and must not be mistaken for a first install.
+LEDGER_EXPECTED = os.path.exists(STATE + ".lock")
+
 
 def get(url, timeout=25):
     """JSON GET, or None. None is UNKNOWN and must never be treated as a value."""
@@ -195,20 +200,44 @@ def explorer_get(path, timeout=25):
     return None
 
 
+def refuse_ledger(why):
+    """Stop, and say so where the operator looks. Never returns.
+
+    THIS FILE IS THE ONLY RECORD OF WHICH WRAPS WERE ALREADY PAID. Until
+    2026-12-22 a ledger that could not be read was replaced by an empty one, so
+    a torn or missing file turned every wrap ever paid back into "ACTION: send
+    237.50 wPCN" with a working Send button -- and then saved the empty one over
+    whatever was left of the real one.
+    """
+    msg = ("REFUSING TO RUN: the wrap desk ledger %s %s.\n"
+           "It is the only record of which wraps were already paid, so nothing is reported and "
+           "nothing can be sent until it is back. Do not pay any wrap from memory.\n"
+           "What to do: restore the file from the newest backup. (On a first install only: "
+           "echo '{}' > %s)" % (STATE, why, STATE))
+    sys.stderr.write(msg + "\n")
+    if not DRY_RUN:
+        try:
+            notify("\U0001F534 Wrap desk: its payment ledger cannot be read", msg)
+        except Exception:
+            pass
+    sys.exit(3)
+
+
 def load_state():
-    # NORMALISE, do not just parse. The skeleton used to be returned only when
-    # the file was unreadable, so a file that parsed but lacked a key -- a fresh
-    # "{}", or one written by an older version -- crashed with KeyError: 'seen'
-    # on the first wrap it looked at. A first install is the worst possible
-    # moment for a traceback, and the failure looked like a broken watcher
-    # rather than a missing key.
+    # NORMALISE, do not just parse: a file that parses but lacks a key -- a fresh
+    # "{}", or one written by an older version -- used to crash with
+    # KeyError: 'seen' on the first wrap it looked at.
     try:
         with open(STATE) as f:
             st = json.load(f)
-        if not isinstance(st, dict):
-            st = {}
-    except Exception:
+    except FileNotFoundError:
+        if LEDGER_EXPECTED:
+            refuse_ledger("is missing")
         st = {}
+    except Exception as e:
+        refuse_ledger(f"could not be read ({type(e).__name__}: {str(e)[:120]})")
+    if not isinstance(st, dict):
+        refuse_ledger("does not hold a JSON object")
     for k in ("seen", "nagged", "outstanding"):
         if not isinstance(st.get(k), dict):
             st[k] = {}
@@ -296,14 +325,22 @@ def save_state(s):
     tmp = STATE + ".tmp"
     with open(tmp, "w") as f:
         json.dump(s, f, indent=1)
+        f.flush()
+        os.fsync(f.fileno())        # on the disk before it replaces the old one
     os.replace(tmp, STATE)          # atomic; a torn state file loses the queue
 
 
 def notify(subject, body):
+    """True when the message was delivered. pcoin-notify exits non-zero when
+    Telegram refused it, and a reminder nobody received has not been given."""
     if not os.path.exists(NOTIFY):
         print(f"[no notifier] {subject}\n{body}")
-        return
-    subprocess.run([NOTIFY, subject, body], timeout=60)
+        return False
+    try:
+        return subprocess.run([NOTIFY, subject, body], timeout=60).returncode == 0
+    except Exception as e:
+        print(f"[warn] the alert was not delivered: {e}", file=sys.stderr)
+        return False
 
 
 def pool_price():
@@ -333,7 +370,12 @@ def pool_price():
         tok = Web3.to_checksum_address(cfg["TOKEN"])
         wp, us = (r0 / 1e8, r1 / 1e18) if t0 == tok else (r1 / 1e8, r0 / 1e18)
         return {"price": us / wp, "wpcn": wp, "usdt": us}
-    except Exception:
+    except (Exception, SystemExit):
+        # deploy.py's load() and connect() end the PROCESS (sys.exit) when BSC does
+        # not answer. SystemExit is not an Exception, so it went straight through
+        # this handler: the whole run died here, before the report, with exit code
+        # 1 -- which the unit counts as success. While BSC was unreachable, nobody
+        # was told about any wrap at all.
         return None
 
 
@@ -373,7 +415,7 @@ def verify_wpcn_sent(txhash, to_addr, expect_wpcn):
         cfg = load()
         w3, _ = connect(cfg)
         token = str(cfg["TOKEN"]).lower()
-    except Exception as e:
+    except (Exception, SystemExit) as e:        # deploy.py exits; see pool_price()
         return None, f"the BSC connection could not be set up: {e}"
 
     try:
@@ -387,8 +429,13 @@ def verify_wpcn_sent(txhash, to_addr, expect_wpcn):
                        "mined, or it is not a hash on this chain")
     except Exception as e:
         return None, f"the BSC RPC could not be read: {e}"
+    return check_receipt(rcpt, token, txhash, to_addr, expect_wpcn)
 
-    if getattr(rcpt, "status", 1) != 1:
+
+def check_receipt(rcpt, token, txhash, to_addr, expect_wpcn):
+    """The part of verify_wpcn_sent() that needs no network: does THIS receipt
+    show expect_wpcn of `token` (its address, lower case) reaching to_addr?"""
+    if rcpt.get("status", 1) != 1:
         return False, "that transaction REVERTED on chain, so nothing was sent"
 
     want = str(to_addr).lower()
@@ -521,49 +568,161 @@ def sent_today(s):
     return tot
 
 
-def broadcast_wpcn(w3, acct, token, to_addr, amount_wpcn, label, on_broadcast=None):
-    """Sign, send, wait. Returns (txhash, receipt). Raises on refusal.
+def load_bsctx():
+    """contrib/wpcn/bsctx.py: the one-payment rules every keeper-key signer shares.
+    Imported only by the paying commands, so the hourly report cannot be broken by it."""
+    sys.path.insert(0, os.environ.get("WPCN_DIR", "/opt/wpcn"))
+    import bsctx
+    return bsctx
 
-    `on_broadcast` is called with the hash THE MOMENT it is known and before
-    the receipt is waited for. That callback is what writes the hash to disk,
-    and it is the difference between a lost connection costing a retry and a
-    lost connection costing a double payment.
+
+class NotSent(Exception):
+    """Refused, and it is certain that no wPCN left the keeper."""
+
+
+class MaybeSent(Exception):
+    """It may have left. The payment stays on record and pressing again finishes it."""
+
+
+def pay_wpcn(w3, acct, token, to_addr, amount_wpcn, label, rec, save):
+    """Pay amount_wpcn to to_addr ONCE, however often this is called with the same
+    `rec`. Returns (txhash, receipt); raises NotSent or MaybeSent.
+
+    `rec` is the payment's record in the ledger and `save` writes that ledger. The
+    signed transaction is on disk BEFORE it is broadcast. Until 2026-12-22 its hash
+    was written only after the broadcast had answered, so a lost answer left no
+    trace of a payment that was on its way -- and pressing Send again signed a
+    second one.
+
+    The caller holds bsctx.key_lock() and the ledger's own lock.
     """
     from web3 import Web3
+    bsctx = load_bsctx()
     to_addr = Web3.to_checksum_address(to_addr)
     units = int(round(amount_wpcn * (10 ** WPCN_DECIMALS)))
     if units <= 0:
-        raise RuntimeError(f"refusing to send {amount_wpcn} wPCN")
-    have = token.functions.balanceOf(acct.address).call()
-    if have < units:
-        raise RuntimeError(
-            f"the keeper holds {have / 10 ** WPCN_DECIMALS:,.8f} wPCN and this needs "
-            f"{amount_wpcn:,.8f}. Top it up; nothing was sent.")
-    bnb = w3.eth.get_balance(acct.address)
-    if bnb <= 0:
-        raise RuntimeError("the keeper has no BNB for gas; nothing was sent.")
-    tx = token.functions.transfer(to_addr, units).build_transaction(
-        {"from": acct.address})
-    tx["nonce"] = w3.eth.get_transaction_count(acct.address)
-    tx["chainId"] = 56
-    # Pick ONE fee model: BSC rejects a transaction carrying both gasPrice and
-    # the EIP-1559 pair, and legacy gasPrice is what its validators price on.
-    tx.pop("maxFeePerGas", None)
-    tx.pop("maxPriorityFeePerGas", None)
-    tx.setdefault("gasPrice", w3.eth.gas_price)
-    tx["gas"] = int(w3.eth.estimate_gas(tx) * 1.25)
-    signed = acct.sign_transaction(tx)
-    h = w3.eth.send_raw_transaction(signed.raw_transaction).hex()
-    if not h.startswith("0x"):
-        h = "0x" + h
-    print(f"  {label}: broadcast {h}")
-    if on_broadcast:
-        on_broadcast(h)
-    r = w3.eth.wait_for_transaction_receipt(h, timeout=300)
-    if r.status != 1:
-        raise RuntimeError(f"the transaction REVERTED in block {r.blockNumber} ({h})")
-    print(f"  {label}: mined in block {r.blockNumber}, {r.gasUsed:,} gas")
-    return h, r
+        raise NotSent(f"refusing to send {amount_wpcn} wPCN")
+    tx_rec = rec.setdefault("tx", {})
+
+    def build(nonce, price=None):
+        tx = token.functions.transfer(to_addr, units).build_transaction({"from": acct.address})
+        tx["nonce"] = nonce
+        tx["chainId"] = 56
+        # Pick ONE fee model: BSC rejects a transaction carrying both gasPrice and
+        # the EIP-1559 pair, and legacy gasPrice is what its validators price on.
+        tx.pop("maxFeePerGas", None)
+        tx.pop("maxPriorityFeePerGas", None)
+        if price is None:
+            tx.setdefault("gasPrice", w3.eth.gas_price)
+        else:
+            tx["gasPrice"] = price
+        tx["gas"] = int(w3.eth.estimate_gas(tx) * 1.25)
+        return tx
+
+    def sign(tx):
+        rec["broadcast"] = bsctx.sign(acct, tx, tx_rec)
+        rec["day"] = time.strftime("%Y-%m-%d", time.gmtime())
+        rec["confirmed"] = False
+        save()
+
+    receipt = None
+    if tx_rec.get("hash"):                      # an earlier attempt: finish that one
+        fate, got = bsctx.fate(w3, acct.address, tx_rec)
+        if fate == "unknown":
+            raise MaybeSent(f"cannot tell yet whether {tx_rec['hash']} went through: {got}")
+        if fate == "mined":
+            receipt = got
+        elif fate == "dead":
+            gone = tx_rec["hash"]
+            bsctx.retire(tx_rec)
+            rec["broadcast"] = None
+            save()
+            # Not signed again here: a fresh payment has to pass every limit again.
+            raise NotSent(f"the earlier transaction {gone} can never go through (its nonce was used by "
+                          f"another one), so nothing was sent. Press Send again to pay it afresh.")
+        elif bsctx.needs_new_signature(tx_rec):
+            try:
+                tx = build(int(tx_rec["nonce"]), bsctx.dearer(tx_rec, w3.eth.gas_price))
+            except Exception as e:
+                raise MaybeSent(f"could not prepare the retry: {str(e)[:200]}")
+            sign(tx)
+            print(f"  {label}: signed again at the same nonce, {tx_rec['hash']}")
+    if not tx_rec.get("hash"):                  # a fresh payment
+        try:
+            have = token.functions.balanceOf(acct.address).call()
+            if have < units:
+                raise NotSent(f"the keeper holds {have / 10 ** WPCN_DECIMALS:,.8f} wPCN and this needs "
+                              f"{amount_wpcn:,.8f}. Top it up; nothing was sent.")
+            if w3.eth.get_balance(acct.address) <= 0:
+                raise NotSent("the keeper has no BNB for gas; nothing was sent.")
+            tx = build(w3.eth.get_transaction_count(acct.address, "pending"))
+        except NotSent:
+            raise
+        except Exception as e:
+            raise NotSent(f"could not prepare the payment: {str(e)[:200]}; nothing was sent.")
+        sign(tx)
+    if receipt is None:
+        try:
+            bsctx.push(w3, tx_rec, save)
+            print(f"  {label}: broadcast {tx_rec['hash']}")
+        except bsctx.Refused as e:
+            if e.nothing_out:
+                rec["broadcast"] = None         # counts for nothing in today's total
+                save()
+                raise NotSent(f"the node refused the transaction ({e}); nothing was sent.")
+            raise MaybeSent(f"the node refused this attempt ({e}), but an earlier one may still go through")
+        except bsctx.Unknown as e:
+            print(f"  {label}: {e}")
+        receipt = bsctx.wait_mined(w3, tx_rec, 240)
+    h = rec["broadcast"] = tx_rec["hash"]       # an earlier signature may be the one that mined
+    save()
+    if receipt is None:
+        raise MaybeSent(f"{h} is not in a block yet")
+    if receipt["status"] != 1:
+        bsctx.retire(tx_rec)
+        rec["broadcast"] = None
+        save()
+        raise NotSent(f"the transaction REVERTED in block {receipt['blockNumber']} ({h}); no wPCN moved, only gas.")
+    print(f"  {label}: mined in block {receipt['blockNumber']}, {receipt['gasUsed']:,} gas")
+    return h, receipt
+
+
+def address_used(s, addr):
+    """wPCN of its one allowance this deposit address has ALREADY used, from the
+    ledger: wraps that were paid, and deposits that were given back.
+
+    A REFUND USES THE ADDRESS UP TOO (owner, 2026-09-23: one allowance per person,
+    and no wrapping past a limit). Counting only releases let a fully refunded
+    address read as empty: the farmers whose extra wraps were returned that day
+    could have sent 250 PCN to the same addresses again and been paid for it. An
+    address takes PER_PERSON PCN in its whole life, paid or returned. A refund with
+    no recorded amount is charged the whole allowance -- unknown is the maximum.
+    `not_a_deposit` is our own money and counts for nothing.
+    """
+    used = 0.0
+    for k, rec in (s.get("seen") or {}).items():
+        if not k.endswith(":" + str(addr)) or not isinstance(rec, dict):
+            continue
+        if rec.get("released"):
+            try:
+                used += float(rec.get("send_wpcn") or 0)
+            except (TypeError, ValueError):
+                pass
+        elif rec.get("refunded") and not rec.get("not_a_deposit"):
+            try:
+                back = float(rec.get("refund_pcn"))
+                used += min(back, PER_PERSON) * (1 - FEE_PCT / 100.0)
+            except (TypeError, ValueError):
+                used += PER_ADDRESS_CEILING
+    # ...and a payment that was signed and is not settled yet: it may still mine.
+    for k, rec in (s.get("sends") or {}).items():
+        if (k.endswith(":" + str(addr)) and isinstance(rec, dict) and rec.get("broadcast")
+                and not rec.get("confirmed") and not ((s.get("seen") or {}).get(k) or {}).get("released")):
+            try:
+                used += float(rec.get("wpcn") or 0)
+            except (TypeError, ValueError):
+                used += PER_ADDRESS_CEILING
+    return used
 
 
 def reconcile():
@@ -911,11 +1070,18 @@ def main() -> int:
                 # less than they expect without saying so is its own incident. It withholds the
                 # instruction and names the limit, because deciding to exceed one belongs to a
                 # person who can see the whole picture.
-                prior_addr = per_addr_wpcn.get(watch_addr, 0.0)
+                # Starts from what earlier runs already paid or gave back, not from
+                # zero. Rebuilt empty each run, this ceiling was real within one
+                # pass and absent across time: that is how one address was paid
+                # 475.00 in two releases six days apart, and why the alert could
+                # say "send 237.50" for a wrap the Send button then refuses.
+                prior_addr = (per_addr_wpcn[watch_addr] if watch_addr in per_addr_wpcn
+                              else address_used(st, watch_addr))
                 hard_cap = PER_PERSON * (1 - FEE_PCT / 100.0)
                 breach = None
                 if prior_addr + net > hard_cap + 1e-9:
-                    breach = ("this depositor would reach %.2f wPCN across their deposits, over "
+                    breach = ("this depositor would reach %.2f wPCN across all their deposits "
+                              "(paid or given back earlier ones included), over "
                               "the %.2f a single person may receive (%.0f PCN less the %.0f%% fee)"
                               % (prior_addr + net, hard_cap, PER_PERSON, FEE_PCT))
                 elif released_wpcn + pledged_wpcn + net > TOTAL_ALLOC + 1e-9:
@@ -1318,9 +1484,11 @@ def main() -> int:
                 brief = "\n".join(lines[:20]) + f"\n... and {len(lines)-20} more"
             body = (f"{len(due)} items -- too many to show in full here.\n{brief}\n"
                     + who + "\n" + what + footer)
-        notify(subject, body)
-        for key, _ in due:
-            st["nagged"][key] = now
+        if notify(subject, body):
+            # Only a reminder that ARRIVED starts the hour. A message Telegram
+            # refused is tried again on the next run instead of an hour later.
+            for key, _ in due:
+                st["nagged"][key] = now
 
     save_state(st)
 
@@ -1339,6 +1507,149 @@ def main() -> int:
         print(f"wrap desk: no action due, {len(inflight)} wrap(s) still confirming")
     else:
         print("wrap desk: nothing outstanding")
+    return 0
+
+
+def send_command(txid, dry):
+    """--send KEY [--dry-run]: pay one outstanding wrap, once. Returns the exit code:
+    0 paid and closed, 2 refused and nothing was sent, 3 unknown -- press it again.
+    """
+    take_state_lock()
+    s = load_state()
+    if txid.startswith("wrap:"):
+        txid = txid[5:]
+    outstanding = list((s.get("outstanding") or {}).keys())
+    hits = [t for t in outstanding if t.startswith(txid)]
+    if len(hits) == 1:
+        txid = hits[0]
+    elif len(hits) > 1:
+        print(f"AMBIGUOUS: {txid!r} matches {len(hits)} outstanding wraps.")
+        for t in hits:
+            print(f"  {t}")
+        return 2
+    elif txid not in outstanding:
+        print(f"NO MATCH: {txid!r} is not an outstanding wrap. Nothing sent.")
+        for t in outstanding:
+            print(f"  {t}")
+        return 2
+
+    out = (s.get("outstanding") or {}).get(txid) or {}
+    to_addr, addr = out.get("to"), out.get("address")
+    try:
+        amount = float(out.get("send_wpcn") or 0)
+    except (TypeError, ValueError):
+        amount = 0.0
+    key = f"wrap:{txid}"
+
+    # ---- every refusal below is a refusal, not a smaller send -----------
+    if not to_addr or amount <= 0:
+        print(f"REFUSED: {txid} has no recipient and amount on file.")
+        return 2
+    closed = (s.get("seen") or {}).get(key) or {}
+    if closed.get("released"):
+        print(f"REFUSED: {key} is already marked released. Nothing sent.")
+        return 2
+    if closed.get("refunded"):
+        print(f"REFUSED: {key} was given back in PCN. Nothing sent.")
+        return 2
+
+    # AN ATTEMPT THAT WAS NEVER CONFIRMED IS FINISHED, NOT REPEATED. If an earlier
+    # press signed a transaction, this one carries on with that transaction: see
+    # pay_wpcn(). The limits below were applied when it was signed.
+    rec = (s.get("sends") or {}).get(key) or {}
+    unfinished = bool((rec.get("tx") or {}).get("hash")) and not rec.get("confirmed")
+    if rec.get("broadcast") and not rec.get("confirmed") and not unfinished:
+        # Written before 2026-12-22, when only the hash was kept.
+        print(f"REFUSED: a previous --send for {key} broadcast "
+              f"{rec['broadcast']} and never recorded a receipt.\n"
+              f"Check that hash on BscScan FIRST. If it succeeded, close the wrap "
+              f"with --released; if it never made it, clear the 'sends' entry by "
+              f"hand. This will not send again on its own.")
+        return 3
+    if unfinished and (str(rec.get("to")).lower() != str(to_addr).lower()
+                       or abs(float(rec.get("wpcn") or 0) - amount) > 1e-9):
+        print(f"REFUSED: an unfinished payment for {key} was signed for {rec.get('wpcn')} wPCN to "
+              f"{rec.get('to')}, and the wrap now says {amount} to {to_addr}. Look at "
+              f"{rec.get('broadcast')} on BscScan first.")
+        return 3
+
+    already = sent_today(s)
+    if not unfinished:
+        if amount > PER_ADDRESS_CEILING + 1e-9:
+            print(f"REFUSED: {amount:,.8f} wPCN is above the {PER_ADDRESS_CEILING:,.2f} "
+                  f"per-address ceiling. Nothing sent.")
+            return 2
+        prior = address_used(s, addr)
+        if prior + amount > PER_ADDRESS_CEILING + 1e-9:
+            print(f"REFUSED: {addr} has already used {prior:,.8f} wPCN of its allowance "
+                  f"(paid, or refunded); another {amount:,.8f} would total "
+                  f"{prior + amount:,.8f}, over the {PER_ADDRESS_CEILING:,.2f} ceiling. "
+                  f"Nothing sent -- refund this deposit instead.")
+            return 2
+        if already + amount > SEND_DAILY_CAP + 1e-9:
+            print(f"REFUSED: {already:,.2f} wPCN already went out today and this would "
+                  f"take it to {already + amount:,.2f}, over the {SEND_DAILY_CAP:,.2f} "
+                  f"daily cap. Nothing sent.")
+            return 2
+
+    print(f"wrap    {txid}")
+    print(f"  pay   {amount:,.8f} wPCN -> {to_addr}")
+    print(f"  from  deposit address {addr}")
+    print(f"  today {already:,.2f} of {SEND_DAILY_CAP:,.2f} wPCN cap used")
+    if unfinished:
+        print(f"  an earlier attempt is unfinished ({rec['broadcast'] or rec['tx']['hash']}): finishing that one")
+    nothing = ("The earlier attempt is still open; press Send again in a minute."
+               if unfinished else "Nothing was sent.")
+    try:
+        # Taken before the nonce is read. The keeper's swaps and the USDT payouts
+        # are signed with the same key.
+        _held = None if dry else load_bsctx().key_lock(60)     # noqa: F841 -- held until return
+        w3, acct, token = keeper_connect()
+        bal = token.functions.balanceOf(acct.address).call() / 10 ** WPCN_DECIMALS
+    except Exception as e:
+        print(f"COULD NOT START: {e}\n{nothing}")
+        return 3
+    print(f"  keeper {acct.address} holds {bal:,.8f} wPCN")
+    if dry:
+        print("DRY RUN: nothing was sent.")
+        return 0
+
+    rec.update(wpcn=amount, to=to_addr, confirmed=False, at=int(time.time()))
+    s.setdefault("sends", {})[key] = rec
+    try:
+        h, receipt = pay_wpcn(w3, acct, token, to_addr, amount, f"wrap {txid[:12]}", rec,
+                              lambda: save_state(s))
+    except NotSent as e:
+        print(f"FAILED: {e}")
+        return 2
+    except MaybeSent as e:
+        print(f"NOT CONFIRMED YET: {e}.\nPress Send again in a minute: it carries on with the same "
+              f"payment and cannot pay twice.")
+        return 3
+
+    # The same check --released performs, on the receipt this payment just got.
+    ok, why = check_receipt(receipt, str(token.address).lower(), h, to_addr, amount)
+    if ok is not True:
+        print(f"SENT BUT NOT VERIFIED: {why}\n"
+              f"The hash is {h} and it is recorded under 'sends'. Check it and "
+              f"close with --released {txid} {h} if it is good.")
+        return 3
+    rec["confirmed"] = True
+    s.setdefault("seen", {}).setdefault(key, {})
+    s["seen"][key].update({"released": True, "at": int(time.time()),
+                           "bsc_txhash": h, "verified": why,
+                           "send_wpcn": amount})
+    # Carry the rehearsal flag into the ledger. Without it a PAID test wrap
+    # is indistinguishable from a customer once it leaves `outstanding`,
+    # and --clear-test-wraps has nothing left to match on.
+    if out.get("test"):
+        s["seen"][key]["test"] = True
+    save_state(s)
+    print(f"verified on BSC: {why}")
+    print(f"PAID and closed: {key}")
+    notify("wrap desk: paid automatically",
+           f"Sent {amount:,.8f} wPCN to {to_addr} for wrap {txid}.\n"
+           f"tx {h}\nVerified: {why}")
     return 0
 
 
@@ -1574,174 +1885,29 @@ if __name__ == "__main__":
             sys.exit(0)
         take_state_lock()
         s_ = load_state()
+        rec = {"day": "", "wpcn": amount, "to": to_addr, "broadcast": None,
+               "confirmed": False, "test": True, "at": int(time.time())}
+        s_.setdefault("sends", {})[f"test:{int(time.time())}"] = rec
         try:
-            h, _r = broadcast_wpcn(w3, acct, token, to_addr, amount, "send-test")
+            _held = load_bsctx().key_lock(60)
+            h, r = pay_wpcn(w3, acct, token, to_addr, amount, "send-test", rec,
+                            lambda: save_state(s_))
+        except MaybeSent as e:
+            print(f"UNKNOWN: {e}. Look at that hash on BscScan before trying again.")
+            sys.exit(3)
         except Exception as e:
             print(f"FAILED: {e}")
             sys.exit(2)
-        s_.setdefault("sends", {})[f"test:{h}"] = {
-            "day": time.strftime("%Y-%m-%d", time.gmtime()),
-            "wpcn": amount, "to": to_addr, "broadcast": h, "test": True,
-            "at": int(time.time())}
+        ok, why = check_receipt(r, str(token.address).lower(), h, to_addr, amount)
+        rec["confirmed"] = bool(ok)
         save_state(s_)
-        ok, why = verify_wpcn_sent(h, to_addr, amount)
         print(f"verification: {why}" if ok else f"VERIFY SAID: {why}")
         print(f"tx {h}")
         sys.exit(0 if ok else 2)
 
     # PAY AN OUTSTANDING WRAP, FOR REAL.
     if len(sys.argv) >= 3 and sys.argv[1] == "--send":
-        dry = "--dry-run" in sys.argv
-        take_state_lock()
-        s = load_state()
-        txid = sys.argv[2]
-        if txid.startswith("wrap:"):
-            txid = txid[5:]
-        outstanding = list((s.get("outstanding") or {}).keys())
-        hits = [t for t in outstanding if t.startswith(txid)]
-        if len(hits) == 1:
-            txid = hits[0]
-        elif len(hits) > 1:
-            print(f"AMBIGUOUS: {txid!r} matches {len(hits)} outstanding wraps.")
-            for t in hits:
-                print(f"  {t}")
-            sys.exit(2)
-        elif txid not in outstanding:
-            print(f"NO MATCH: {txid!r} is not an outstanding wrap. Nothing sent.")
-            for t in outstanding:
-                print(f"  {t}")
-            sys.exit(2)
-
-        out = (s.get("outstanding") or {}).get(txid) or {}
-        to_addr, addr = out.get("to"), out.get("address")
-        try:
-            amount = float(out.get("send_wpcn") or 0)
-        except (TypeError, ValueError):
-            amount = 0.0
-        key = f"wrap:{txid}"
-
-        # ---- every refusal below is a refusal, not a smaller send -----------
-        if not to_addr or amount <= 0:
-            print(f"REFUSED: {txid} has no recipient and amount on file.")
-            sys.exit(2)
-        if (s.get("seen") or {}).get(key, {}).get("released"):
-            print(f"REFUSED: {key} is already marked released. Nothing sent.")
-            sys.exit(2)
-        if amount > PER_ADDRESS_CEILING + 1e-9:
-            print(f"REFUSED: {amount:,.8f} wPCN is above the {PER_ADDRESS_CEILING:,.2f} "
-                  f"per-address ceiling. Nothing sent.")
-            sys.exit(2)
-
-        # THE CROSS-RUN CEILING, WHICH THE ALERTING PATH DOES NOT APPLY.
-        # `per_addr_wpcn` is rebuilt empty each run and already-released
-        # deposits are skipped before the gate, so the ceiling is real within
-        # one pass and absent across time -- that is how one deposit address
-        # was paid 475.00, twice its ceiling, in two releases six days apart.
-        # A button that can repeat that on a click is worse than the bug.
-        #
-        # AND A REFUND USES THE ADDRESS UP TOO (owner, 2026-09-23: one allowance
-        # per person, and no wrapping past a limit). Counting only releases let a
-        # fully refunded address read as empty: the farmers whose extra wraps were
-        # returned that day could have sent 250 PCN to the same addresses again
-        # and been paid for it. An address takes PER_PERSON PCN in its whole life,
-        # paid or returned. A refund with no recorded amount is charged the whole
-        # allowance -- unknown is the maximum, the same rule as a release with no
-        # send_wpcn above. `not_a_deposit` is our own money and counts for nothing.
-        prior = 0.0
-        for k, rec in (s.get("seen") or {}).items():
-            if not k.endswith(":" + str(addr)) or not isinstance(rec, dict):
-                continue
-            if rec.get("released"):
-                try:
-                    prior += float(rec.get("send_wpcn") or 0)
-                except (TypeError, ValueError):
-                    pass
-            elif rec.get("refunded") and not rec.get("not_a_deposit"):
-                try:
-                    back = float(rec.get("refund_pcn"))
-                    prior += min(back, PER_PERSON) * (1 - FEE_PCT / 100.0)
-                except (TypeError, ValueError):
-                    prior += PER_ADDRESS_CEILING
-        if prior + amount > PER_ADDRESS_CEILING + 1e-9:
-            print(f"REFUSED: {addr} has already used {prior:,.8f} wPCN of its allowance "
-                  f"(paid, or refunded); another {amount:,.8f} would total "
-                  f"{prior + amount:,.8f}, over the {PER_ADDRESS_CEILING:,.2f} ceiling. "
-                  f"Nothing sent -- refund this deposit instead.")
-            sys.exit(2)
-
-        already = sent_today(s)
-        if already + amount > SEND_DAILY_CAP + 1e-9:
-            print(f"REFUSED: {already:,.2f} wPCN already went out today and this would "
-                  f"take it to {already + amount:,.2f}, over the {SEND_DAILY_CAP:,.2f} "
-                  f"daily cap. Nothing sent.")
-            sys.exit(2)
-
-        # A BROADCAST THAT WAS NEVER CONFIRMED IS NOT A BROADCAST TO REPEAT.
-        # If the previous attempt wrote a hash and then died before the
-        # receipt, the coins may well be gone. Sending again is how one payout
-        # becomes two, so this stops and makes a person look at the chain.
-        pending = (s.get("sends") or {}).get(key)
-        if pending and pending.get("broadcast") and not pending.get("confirmed"):
-            print(f"REFUSED: a previous --send for {key} broadcast "
-                  f"{pending['broadcast']} and never recorded a receipt.\n"
-                  f"Check that hash on BscScan FIRST. If it succeeded, close the wrap "
-                  f"with --released; if it never made it, clear the 'sends' entry by "
-                  f"hand. This will not send again on its own.")
-            sys.exit(3)
-
-        print(f"wrap    {txid}")
-        print(f"  pay   {amount:,.8f} wPCN -> {to_addr}")
-        print(f"  from  deposit address {addr}")
-        print(f"  today {already:,.2f} of {SEND_DAILY_CAP:,.2f} wPCN cap used")
-        try:
-            w3, acct, token = keeper_connect()
-        except Exception as e:
-            print(f"COULD NOT CONNECT: {e}\nNothing was sent.")
-            sys.exit(3)
-        bal = token.functions.balanceOf(acct.address).call() / 10 ** WPCN_DECIMALS
-        print(f"  keeper {acct.address} holds {bal:,.8f} wPCN")
-        if dry:
-            print("DRY RUN: nothing was sent.")
-            sys.exit(0)
-
-        def _remember(h):
-            s.setdefault("sends", {})[key] = {
-                "day": time.strftime("%Y-%m-%d", time.gmtime()),
-                "wpcn": amount, "to": to_addr, "broadcast": h,
-                "confirmed": False, "at": int(time.time())}
-            save_state(s)
-
-        try:
-            h, _r = broadcast_wpcn(w3, acct, token, to_addr, amount,
-                                   f"wrap {txid[:12]}", on_broadcast=_remember)
-        except Exception as e:
-            print(f"FAILED: {e}")
-            sys.exit(2)
-
-        # Same check --released performs, against the chain, before recording.
-        ok, why = verify_wpcn_sent(h, to_addr, amount)
-        if ok is not True:
-            print(f"SENT BUT NOT VERIFIED: {why}\n"
-                  f"The hash is {h} and it is recorded under 'sends'. Check it and "
-                  f"close with --released {txid} {h} if it is good.")
-            sys.exit(3)
-        s["sends"][key]["confirmed"] = True
-        s.setdefault("seen", {}).setdefault(key, {})
-        s["seen"][key].update({"released": True, "at": int(time.time()),
-                               "bsc_txhash": h, "verified": why,
-                               "send_wpcn": amount})
-        # Carry the rehearsal flag into the ledger. Without it a PAID test wrap
-        # is indistinguishable from a customer once it leaves `outstanding`,
-        # and --clear-test-wraps has nothing left to match on.
-        if out.get("test"):
-            s["seen"][key]["test"] = True
-        save_state(s)
-        print(f"verified on BSC: {why}")
-        print(f"PAID and closed: {key}")
-        notify("wrap desk: paid automatically",
-               f"Sent {amount:,.8f} wPCN to {to_addr} for wrap {txid}.\n"
-               f"tx {h}\nVerified: {why}")
-        sys.exit(0)
+        sys.exit(send_command(sys.argv[2], "--dry-run" in sys.argv))
 
     if len(sys.argv) >= 3 and sys.argv[1] == "--released":
         take_state_lock()
@@ -1822,6 +1988,17 @@ if __name__ == "__main__":
                       f"so the payment cannot be checked. This wrap went straight to the "
                       f"reserve with no request behind it -- find out who is owed it, then "
                       f"re-run with --force to record it anyway.")
+                sys.exit(2)
+            # ONE PAYMENT CLOSES ONE WRAP. The receipt check below proves the hash
+            # paid this customer enough; it cannot see that the same hash already
+            # closed another of their wraps, which would then never be paid.
+            _used = [k for k, v in (s.get("seen") or {}).items()
+                     if k != f"wrap:{txid}" and isinstance(v, dict)
+                     and str(v.get("bsc_txhash") or "").lower() == _txhash.lower()]
+            if _used:
+                print(f"REFUSED: {_txhash} already closed {_used[0]}. This wrap needs its own "
+                      f"payment. If one transaction really paid both, re-run with --force.\n"
+                      f"Nothing was changed.")
                 sys.exit(2)
             _ok, _why = verify_wpcn_sent(_txhash, _to, _expect)
             if _ok is None:

@@ -1,6 +1,9 @@
 [Unit]
 Description=wPCN keeper — defend the wPCN price floor, and sell into a premium
 Documentation=https://github.com/pars5555/pcoin/blob/main/contrib/wpcn/WRAP-DESK.md
+# Exit 1 and 2 are normal answers and do not trigger it (SuccessExitStatus below).
+# Exit 3, a crash or a timeout does.
+OnFailure=pcoin-alert@%n.service
 
 [Service]
 Type=oneshot
@@ -10,9 +13,10 @@ Type=oneshot
 ExecStart=/opt/wpcn/.venv/bin/python /usr/local/bin/pcoin-wpcn-keeper --live
 
 # Exit 1 = a gap exists that could not be closed (budget, floor, or an
-# implausible reading). That is a real condition worth surfacing, and the
-# script notifies on its own, so do NOT also wire OnFailure=pcoin-alert@.
-# Exit 2 = a price could not be read at all, and nothing was traded.
+# implausible reading). A real condition, and the script notifies on its own.
+# Exit 2 = a price or BNB Smart Chain could not be read, and nothing was traded.
+# The script says so itself once it has lasted ten runs.
+# Exit 3 = its own record is damaged; it will not trade until that is fixed.
 Nice=10
 MemoryMax=192M
 TimeoutStartSec=600

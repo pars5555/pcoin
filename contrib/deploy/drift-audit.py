@@ -99,6 +99,9 @@ DEPLOYMENTS = {
     # built out of this directory, so a drift here ships on the next rebuild.
     "pcnaibot": ("contrib/pcnaibot", "/opt/pcnaibot", "~/.ssh/id_ed25519",
                  ["*.mjs", "lib/*.mjs", "migrations/*.sql", "Dockerfile"]),
+    # What signs with the keeper's key. deploy.py is imported by the keeper and by
+    # the watchers; bsctx.py is the rule that one payment is only ever paid once.
+    "wpcn": ("contrib/wpcn", "/opt/wpcn", "~/.ssh/id_ed25519", ["deploy.py", "bsctx.py"]),
     # The unified admin panel, including the pinned Move PCN crypto bundle: a
     # drifted bundle is refused by the panel itself, but a drifted server.mjs
     # is not, and it is the file that decides which routes can spend.
@@ -294,6 +297,7 @@ INSTALLED_AS = {
     "pcoin-pool-distribution": "contrib/pool/pool-distribution.py",
     "pcoin-deploy": "contrib/deploy/deploy.sh",
     "pcoin-electrumx-check": "contrib/electrumx/check-electrumx.py",
+    "keeper-tune": "contrib/wpcn/keeper-tune",          # writes the keeper's settings
 }
 
 
@@ -338,7 +342,7 @@ def audit_bin(hosts):
     unknown_all = {}
     for label, spec in hosts.items():
         target, key = spec["ssh"], spec["key"]
-        cmd = ("ls %s 2>/dev/null | grep -E '^(pcoin-|ipv4-)' | "
+        cmd = ("ls %s 2>/dev/null | grep -E '^(pcoin-|ipv4-|keeper-tune$)' | "
                "while read -r f; do sha256sum %s/$f; done" % (BIN_DIR, BIN_DIR))
         rc, out, err = sh("ssh -o ConnectTimeout=20 -o BatchMode=yes -i %s %s \"%s\""
                           % (key, target, cmd))

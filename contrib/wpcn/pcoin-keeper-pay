@@ -23,16 +23,19 @@ IT CANNOT PAY A KEY TWICE, and the order of operations is what makes that true:
   1. the transaction is SIGNED, and its hash and raw bytes are written to the
      ledger BEFORE anything is broadcast;
   2. only then is it broadcast;
-  3. a retry of the same key never signs again while that transaction could
-     still mine. It re-broadcasts the IDENTICAL bytes (same nonce, same hash --
-     idempotent by construction) and waits for that hash's receipt.
+  3. a retry of the same key never takes a NEW NONCE while the old one is free.
+     It re-broadcasts the identical bytes, or -- when those were refused or have
+     sat unmined for ten minutes -- signs again at the SAME nonce. Two
+     transactions with one nonce can never both mine.
 
-A new transaction is signed for a key only when the old one provably cannot
-mine: it reverted, the node refused it and does not know it, or its nonce was
-consumed by a different transaction that did mine. Two transactions with the
-same nonce can never both mine, so even a mistake in that judgement cannot pay
-twice unless the nonces differ -- and a new nonce is only ever taken after the
-old hash is proven dead.
+A new nonce is taken only when the old one is finished: the transaction
+reverted, or its nonce was used by a different transaction and a second,
+independent endpoint agrees (bsctx.fate). A refusal is not proof: until
+2026-12-22 "the node refused it and does not know it" was enough to sign at a
+new nonce, and behind a load-balanced endpoint that could have paid twice.
+
+ONE SIGNER AT A TIME. The keeper's own swaps and the wrap desk's payouts use the
+same key, so all three take bsctx.key_lock() before they read a nonce.
 
 Exit codes: 0 paid (or already paid), 2 refused and NOTHING was sent,
 3 unknown -- it may have been sent; press again (it will not sign a second
@@ -54,6 +57,9 @@ LEDGER = os.environ.get("KEEPER_PAY_LEDGER", "/var/lib/pcoin-wrapdesk/keeper-usd
 NOTIFY = os.environ.get("PCOIN_NOTIFY", "/usr/local/bin/pcoin-notify")
 KEEPER_UNIT = os.environ.get("KEEPER_UNIT", "pcoin-wpcn-keeper.service")
 
+sys.path.insert(0, WPCN_DIR)
+import bsctx  # noqa: E402
+
 USDT = "0x55d398326f99059fF775485246999027B3197955"   # Binance-Peg BSC-USD
 USDT_DECIMALS = 18                                      # 18 on BSC, NOT 6
 TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
@@ -63,6 +69,11 @@ TRANSFER_TOPIC = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523
 PER_SEND_MAX_USD = float(os.environ.get("KEEPER_PAY_MAX_USD", "500"))
 DAILY_MAX_USD = float(os.environ.get("KEEPER_PAY_DAILY_USD", "500"))
 RECEIPT_WAIT = int(os.environ.get("KEEPER_PAY_RECEIPT_WAIT", "180"))
+# How long to wait for the keeper to finish a swap (its run takes seconds).
+KEY_WAIT = float(os.environ.get("KEEPER_PAY_KEY_WAIT", "60"))
+# The admin panel gives this tool 300 seconds. Answer before it stops listening.
+GIVE_UP_AFTER = 270
+STARTED = time.time()
 
 
 def say(*a):
@@ -111,9 +122,8 @@ def min_usdt_floor():
 
 
 def keeper_busy():
-    """True while the keeper's own run is signing from the same key.
-    Unknown is treated as busy: two signers guessing at one nonce is the
-    thing this check exists to prevent."""
+    """What the status page shows about the keeper's own run. It decides nothing:
+    a payment waits for bsctx.key_lock(), which the keeper holds while it signs."""
     try:
         st = subprocess.run(["systemctl", "is-active", KEEPER_UNIT], capture_output=True,
                             text=True, timeout=15).stdout.strip()
@@ -125,7 +135,6 @@ def keeper_busy():
 
 
 def connect():
-    sys.path.insert(0, WPCN_DIR)
     from web3 import Web3
     from web3.middleware import ExtraDataToPOAMiddleware
     key = read_conf(KEEPER_CONF).get("KEEPER_PRIVATE_KEY")
@@ -158,6 +167,11 @@ def load_ledger():
         if not isinstance(d, dict):
             raise ValueError("not an object")
     except FileNotFoundError:
+        # Every payment takes LEDGER.lock first, and the first one ever creates the
+        # ledger beside it. A lock without a ledger is a ledger that was LOST.
+        if os.path.exists(LEDGER + ".lock"):
+            raise RuntimeError(f"{LEDGER} is missing, and this tool has paid people before. Restore it "
+                               "from the newest backup: without it, it cannot tell who was already paid")
         d = {}
     # A ledger that exists and does not parse is NOT an empty ledger: treating
     # it as one would forget every payout and allow all of them again.
@@ -178,10 +192,13 @@ def save_ledger(d):
 
 
 def take_lock():
-    fh = open(LEDGER + ".lock", "w")
+    first_use = not os.path.exists(LEDGER + ".lock")
+    fh = open(LEDGER + ".lock", "a")
     for _ in range(60):
         try:
             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if first_use and not os.path.exists(LEDGER):
+                save_ledger({"payouts": {}})
             return fh
         except BlockingIOError:
             time.sleep(0.5)
@@ -190,8 +207,17 @@ def take_lock():
 
 def sent_today_micro(d):
     day = time.strftime("%Y-%m-%d", time.gmtime())
+    # A payment the node refused before any copy got out has `out: False`: no money
+    # moved, so it uses up nothing. Everything else that was signed counts.
     return sum(int(r.get("micro") or 0) for r in d["payouts"].values()
-               if r.get("day") == day and r.get("state") in ("signed", "confirmed"))
+               if r.get("day") == day and r.get("state") in ("signed", "confirmed")
+               and r.get("out") is not False)
+
+
+def unfinished(rec):
+    """A signature exists for this key and has not been settled. `rejected` was
+    written by versions before 2026-12-22 and proves nothing (see the header)."""
+    return bool(rec) and rec.get("state") in ("signed", "rejected") and bool(rec.get("hash"))
 
 
 # ---- the chain ----------------------------------------------------------------
@@ -216,34 +242,14 @@ def verify_receipt(w3, acct, rec, receipt):
     return False
 
 
-def receipt_of(w3, h):
-    from web3.exceptions import TransactionNotFound
-    try:
-        return w3.eth.get_transaction_receipt(h)
-    except TransactionNotFound:
-        return None
-
-
-def known_to_node(w3, h):
-    from web3.exceptions import TransactionNotFound
-    try:
-        w3.eth.get_transaction(h)
-        return True
-    except TransactionNotFound:
-        return False
-
-
 def settle(w3, acct, d, key, rec, wait):
-    """Wait for rec's hash; record the outcome. Exits."""
-    deadline = time.time() + wait
-    r = receipt_of(w3, rec["hash"])
-    while r is None and time.time() < deadline:
-        time.sleep(3)
-        r = receipt_of(w3, rec["hash"])
+    """Wait for the payment to mine; record the outcome. Exits unless it is paid."""
+    r = bsctx.wait_mined(w3, rec, max(0, min(wait, GIVE_UP_AFTER - (time.time() - STARTED))))
     if r is None:
+        save_ledger(d)
         result("unknown", 3, txid=rec["hash"],
-               message=f"Broadcast {rec['hash']} but no receipt yet. Press again: it will not sign a "
-                       f"second transaction, it will wait for this one.")
+               message=f"Broadcast {rec['hash']} but no receipt yet. Press again: it cannot pay twice, "
+                       f"it carries on with this one.")
     if r["status"] != 1:
         rec["state"] = "reverted"
         rec["block"] = r["blockNumber"]
@@ -324,36 +330,80 @@ def send(key, to, micro_s, note, dry):
     if rec and rec.get("state") == "mined_unverified":
         result("unknown", 3, txid=rec["hash"], message="A previous attempt mined but did not verify. Look at it on BscScan first.")
 
+    def stop(message):
+        """Refuse. While an earlier signature could still mine, "nothing was sent"
+        would be a lie, so then the answer is UNKNOWN."""
+        if unfinished(rec):
+            result("unknown", 3, txid=rec["hash"],
+                   message=f"{message} An earlier transaction for this payment ({rec['hash']}) may still go "
+                           f"through. Press again in a minute.")
+        result("refused", 2, message=f"{message} Nothing was sent.")
+
+    def build(nonce, price=None):
+        tx = usdt.functions.transfer(to, micro * 10 ** (USDT_DECIMALS - 6)).build_transaction({"from": acct.address})
+        tx["nonce"] = nonce
+        tx["chainId"] = 56
+        tx.pop("maxFeePerGas", None)
+        tx.pop("maxPriorityFeePerGas", None)
+        if price is None:
+            tx.setdefault("gasPrice", w3.eth.gas_price)
+        else:
+            tx["gasPrice"] = price
+        tx["gas"] = int(w3.eth.estimate_gas(tx) * 1.25)
+        return tx
+
+    def broadcast():
+        """Send rec's bytes; the ledger is written before they leave."""
+        try:
+            bsctx.push(w3, rec, lambda: save_ledger(d))
+        except bsctx.Refused as e:
+            if e.nothing_out:
+                result("refused", 2, message=f"The node refused the transaction ({e}). Nothing was sent.")
+            result("unknown", 3, txid=rec["hash"],
+                   message=f"The node refused this attempt ({e}), but an earlier one may still go through. "
+                           f"Press again in a minute.")
+        except bsctx.Unknown as e:
+            say(f"broadcast: {e}")                           # settle() finds out
+
+    if not dry:
+        try:
+            key_held = bsctx.key_lock(KEY_WAIT)              # noqa: F841 -- held until exit
+        except Exception as e:                               # noqa: BLE001
+            stop(f"{str(e)[:200]}; try again in a minute.")
     try:
         w3, acct, usdt = connect()
     except Exception as e:                                   # noqa: BLE001
-        result("refused", 2, message=f"could not connect: {e}. Nothing was sent.")
+        stop(f"Could not connect: {e}.")
 
-    # ---- a transaction for this key already exists: never sign a second one while it can mine
-    if rec and rec.get("state") == "signed":
+    # ---- a signature for this key already exists: finish it, never start a second one
+    if unfinished(rec):
         say(f"resuming {key}: {rec['hash']} (nonce {rec['nonce']})")
-        r = receipt_of(w3, rec["hash"])
-        if r is None:
-            latest = w3.eth.get_transaction_count(acct.address, "latest")
-            if latest > int(rec["nonce"]):
-                # The nonce is used and our hash has no receipt: a different
-                # transaction took that slot, so ours can never mine.
-                time.sleep(3)
-                if receipt_of(w3, rec["hash"]) is None:
-                    rec["state"] = "dead"
-                    save_ledger(d)
-                    say(f"{rec['hash']} can never mine (nonce {rec['nonce']} was used by another transaction)")
-                    rec = None
-            else:
-                if not dry:
-                    try:
-                        w3.eth.send_raw_transaction(bytes.fromhex(rec["raw"][2:]))
-                        say("re-broadcast the identical signed transaction")
-                    except Exception as e:                   # noqa: BLE001
-                        say(f"re-broadcast answered: {e} (normal if it is already known)")
-        if rec is not None:
+        fate, why = bsctx.fate(w3, acct.address, rec)
+        if fate == "unknown":
+            result("unknown", 3, txid=rec["hash"],
+                   message=f"Cannot tell yet whether {rec['hash']} went through: {why}. Press again in a minute; "
+                           f"nothing new was signed.")
+        if fate == "dead":
+            say(f"{rec['hash']} can never mine: nonce {rec['nonce']} was used by another transaction")
+            bsctx.retire(rec)
+            rec["state"] = "dead"
+            save_ledger(d)
+        else:
             if dry:
-                result("unknown", 3, txid=rec["hash"], message="DRY RUN: a signed transaction exists for this key; would wait for it.")
+                result("unknown", 3, txid=rec["hash"],
+                       message="DRY RUN: a signed transaction exists for this key; would finish that one.")
+            if fate == "pending":
+                rec["state"] = "signed"
+                if bsctx.needs_new_signature(rec):
+                    try:
+                        tx = build(int(rec["nonce"]), bsctx.dearer(rec, w3.eth.gas_price))
+                    except Exception as e:                   # noqa: BLE001
+                        stop(f"Could not prepare the retry: {str(e)[:200]}.")
+                    bsctx.sign(acct, tx, rec)
+                    rec["day"] = time.strftime("%Y-%m-%d", time.gmtime())
+                    save_ledger(d)
+                    say(f"signed again at the same nonce {rec['nonce']}: {rec['hash']}")
+                broadcast()
             settle(w3, acct, d, key, rec, RECEIPT_WAIT)
             result("sent", 0, txid=rec["hash"], message=f"Paid {exact(micro)} USDT to {to}.")
 
@@ -364,56 +414,38 @@ def send(key, to, micro_s, note, dry):
     if today + usd > DAILY_MAX_USD + 1e-9:
         result("refused", 2, message=f"{today:,.2f} USDT already left the keeper today; this would make "
                                      f"{today + usd:,.2f}, over the {DAILY_MAX_USD:,.2f} daily ceiling. Nothing was sent.")
-    busy = keeper_busy()
-    if busy:
-        result("refused", 2, message=f"{busy}. Nothing was sent; press again in a minute.")
     try:
         floor = min_usdt_floor()
     except Exception as e:                                   # noqa: BLE001
         result("refused", 2, message=f"{e}. Nothing was sent.")
     units = micro * 10 ** (USDT_DECIMALS - 6)
-    have = usdt.functions.balanceOf(acct.address).call()
-    if have - units < int(floor * 10 ** USDT_DECIMALS):
-        result("refused", 2, message=f"the keeper holds {have / 10 ** USDT_DECIMALS:,.2f} USDT; paying {exact(micro)} would "
-                                     f"leave it under its own {floor:,.2f} USDT floor. Nothing was sent.")
-
-    tx = usdt.functions.transfer(to, units).build_transaction({"from": acct.address})
-    tx["nonce"] = w3.eth.get_transaction_count(acct.address, "pending")
-    tx["chainId"] = 56
-    tx.pop("maxFeePerGas", None)
-    tx.pop("maxPriorityFeePerGas", None)
-    tx.setdefault("gasPrice", w3.eth.gas_price)
-    tx["gas"] = int(w3.eth.estimate_gas(tx) * 1.25)
-    if w3.eth.get_balance(acct.address) < tx["gas"] * tx["gasPrice"]:
+    try:
+        have = usdt.functions.balanceOf(acct.address).call()
+        if have - units < int(floor * 10 ** USDT_DECIMALS):
+            result("refused", 2, message=f"the keeper holds {have / 10 ** USDT_DECIMALS:,.2f} USDT; paying {exact(micro)} would "
+                                         f"leave it under its own {floor:,.2f} USDT floor. Nothing was sent.")
+        tx = build(w3.eth.get_transaction_count(acct.address, "pending"))
+        bnb = w3.eth.get_balance(acct.address)
+    except Exception as e:                                   # noqa: BLE001
+        result("refused", 2, message=f"Could not prepare the payment: {str(e)[:200]}. Nothing was sent.")
+    if bnb < tx["gas"] * tx["gasPrice"]:
         result("refused", 2, message="the keeper does not have enough BNB for gas. Nothing was sent.")
     if dry:
         result("dry-run", 0, message=f"DRY RUN: would pay {exact(micro)} USDT to {to} from {acct.address} "
                                      f"(holds {have / 10 ** USDT_DECIMALS:,.2f}, floor {floor:,.2f}, nonce {tx['nonce']}).")
 
-    signed = acct.sign_transaction(tx)
-    h = signed.hash.hex()
-    h = h if h.startswith("0x") else "0x" + h
-    rec = {"to": to, "micro": micro, "note": note, "day": time.strftime("%Y-%m-%d", time.gmtime()),
-           "created": int(time.time()), "nonce": tx["nonce"], "hash": h,
-           "raw": "0x" + bytes(signed.raw_transaction).hex(), "state": "signed"}
+    if rec and rec.get("hash"):
+        bsctx.retire(rec)                                    # it reverted: keep the evidence
+    rec = dict(rec or {}, to=to, micro=micro, note=note, day=time.strftime("%Y-%m-%d", time.gmtime()),
+               created=int(time.time()), state="signed")
+    rec.pop("block", None)
+    bsctx.sign(acct, tx, rec)
     d["payouts"][key] = rec
     save_ledger(d)                                           # BEFORE the broadcast
-    say(f"signed {h} (nonce {tx['nonce']}); broadcasting")
-    try:
-        w3.eth.send_raw_transaction(signed.raw_transaction)
-    except Exception as e:                                   # noqa: BLE001
-        try:
-            known = known_to_node(w3, h)
-        except Exception:                                    # noqa: BLE001
-            result("unknown", 3, txid=h, message=f"The broadcast failed ({e}) and the node could not be asked "
-                                                 f"whether it has the transaction. Press again: it will not sign twice.")
-        if not known:
-            rec["state"] = "rejected"
-            rec["error"] = str(e)[:300]
-            save_ledger(d)
-            result("refused", 2, message=f"The node refused the transaction ({e}). Nothing was sent.")
+    say(f"signed {rec['hash']} (nonce {rec['nonce']}); broadcasting")
+    broadcast()
     settle(w3, acct, d, key, rec, RECEIPT_WAIT)
-    result("sent", 0, txid=h, message=f"Paid {exact(micro)} USDT to {to}.")
+    result("sent", 0, txid=rec["hash"], message=f"Paid {exact(micro)} USDT to {to}.")
 
 
 def main():

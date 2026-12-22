@@ -45,9 +45,10 @@ contrib/seed-monitoring/*             text eol=lf
 # reporting "LF will be replaced by CRLF the next time Git touches it" on the
 # keeper, so a fresh clone would have produced a file the kernel refuses to
 # exec. Same gap as the four above, found the same way.
-contrib/wpcn/pcoin-wpcn-keeper   text eol=lf
-contrib/wpcn/pcoin-redeem-watch  text eol=lf
-contrib/wpcn/pcoin-price-watch   text eol=lf
+# Named one at a time until 2026-12-22, when pcoin-keeper-pay -- which pays
+# withdrawals -- turned out to have no rule either. The directory now has one.
+contrib/wpcn/pcoin-*  text eol=lf
+contrib/wpcn/*.py     text eol=lf
 # contrib/pool's six extensionless scripts are the same gap a THIRD time, found
 # the same way -- git said "LF will be replaced by CRLF the next time Git
 # touches it" while committing the prune fix on 2026-10-24. Four are shell and

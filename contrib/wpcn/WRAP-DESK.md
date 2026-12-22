@@ -474,17 +474,19 @@ instead of quietly missing people.
 
 ### 10.5 Per request
 
-1. `pcoin-redeem-watch` reports the burn once finalized, with amount and address.
+1. `pcoin-redeem-watch` reports the burn once finalized, with amount and address,
+   and keeps listing it on every run until it is recorded as paid.
 2. **Run `validateaddress` on the destination.** The watcher's regex is
    structural sanity only and is deliberately not called validation.
 3. Send the PCN from the reserve.
 4. Record it: `pcoin-redeem-watch --paid <txhash:logIndex> <pcoin_txid>`.
 
-Step 4 is the one manual override in the system, and it exists because the
-payment goes out on PCoin, which the script cannot attribute back to a BSC burn.
-Unlike the wrap side there is no chain read that proves *this particular*
-redemption was settled — so a human records it, **with the txid**, so the claim
-is at least checkable afterwards.
+Step 4 exists because the payment goes out on PCoin, which the script cannot
+attribute back to a BSC burn by itself: a human says which payment settles which
+redemption. The claim is checked before it is written down: the key must be a
+redemption that is still open, and the transaction must be on the PCoin chain and
+pay that redemption's address at least the amount owed. `--force` records it
+anyway, for a payment the explorer cannot show.
 
 ### 10.6 Running the watchers BY HAND — read this first
 

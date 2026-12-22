@@ -78,6 +78,7 @@ locked" already is. A price we moved ourselves carries less information than one
 strangers set, which is precisely why the anchor points the way it does.
 """
 import json
+import math
 import os
 import subprocess
 import sys
@@ -289,13 +290,19 @@ def md_plain(text):
 
 
 def notify(subject, body):
+    """True when the message was delivered. pcoin-notify exits non-zero when
+    Telegram refused it, and a warning nobody received has not been given."""
     if not os.path.exists(NOTIFY):
         print(f"[no notifier] {subject}\n{body}")
-        return
-    subprocess.run([NOTIFY, subject, body], timeout=60)
+        return False
+    try:
+        return subprocess.run([NOTIFY, subject, body], timeout=60).returncode == 0
+    except Exception as e:                                      # noqa: BLE001
+        print(f"[warn] the alert was not delivered: {e}", file=sys.stderr)
+        return False
 
 
-def notify_throttled(key, subject, body, seconds=NAG_SECONDS):
+def notify_throttled(key, subject, body, seconds=NAG_SECONDS, st=None):
     """Alert at most once per `seconds` for this condition.
 
     The timer runs every 10 minutes (every minute with the index drop-in), so an
@@ -304,24 +311,55 @@ def notify_throttled(key, subject, body, seconds=NAG_SECONDS):
     what happened to pcoin-concentration-watch when
     it sent the same figure twenty-four times in eight hours. A condition that
     persists is not new information; only its onset and its clearing are.
+
+    Pass `st` when the caller holds the state and will save it again. This used
+    to mark a copy of its own, main() then saved ITS older copy over that, and
+    the mark was gone: the floor alert went out again on the next trade.
     """
-    st = load_state()
-    last = (st.get("nagged") or {}).get(key, 0)
+    if st is None:
+        try:
+            st = load_state()
+        except StateUnreadable:
+            notify(subject, body)           # say it, and leave the file alone
+            return
+    last = st["nagged"].get(key, 0)
     if time.time() - last < seconds:
         print(f"[throttled, already alerted] {subject}")
         return
-    notify(subject, body)
-    st.setdefault("nagged", {})[key] = int(time.time())
-    save_state(st)
+    if notify(subject, body):               # undelivered: try again next run
+        st["nagged"][key] = int(time.time())
+        save_state(st)
+
+
+class StateUnreadable(Exception):
+    """The keeper's record exists and cannot be used. Not the same as a first run."""
 
 
 def load_state():
+    """What was already spent today, and the trades.
+
+    Only a file that is not there is a first run. Every other failure used to be
+    answered with a blank record -- "nothing spent today" -- so an unreadable file
+    handed the keeper a full daily limit again, on every run.
+    """
     try:
         with open(STATE) as f:
-            return json.load(f)
-    except Exception:
-        return {"day": "", "usdt_spent": 0.0, "wpcn_spent": 0.0,
-                "trades": [], "nagged": {}}
+            s = json.load(f)
+    except FileNotFoundError:
+        s = {}
+    except Exception as e:                                      # noqa: BLE001
+        raise StateUnreadable(f"{type(e).__name__}: {str(e)[:160]}")
+    if not isinstance(s, dict):
+        raise StateUnreadable("it does not hold a JSON object")
+    for k, v in (("day", ""), ("usdt_spent", 0.0), ("wpcn_spent", 0.0), ("trades", []), ("nagged", {})):
+        s.setdefault(k, v)
+    for k in ("usdt_spent", "wpcn_spent"):
+        v = s[k]
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v < 0:
+            raise StateUnreadable(f"{k} is not an amount")
+    if not isinstance(s["trades"], list) or not isinstance(s["nagged"], dict):
+        raise StateUnreadable("trades or nagged is not what it should be")
+    return s
 
 
 def save_state(s):
@@ -329,6 +367,8 @@ def save_state(s):
     tmp = STATE + ".tmp"
     with open(tmp, "w") as f:
         json.dump(s, f, indent=1)
+        f.flush()
+        os.fsync(f.fileno())
     os.replace(tmp, STATE)
 
 
@@ -676,8 +716,66 @@ def run_budget(buying, want, spent_today, have):
     return budget, "gap"
 
 
+FAILING_AFTER = int(os.environ.get("KEEPER_FAILING_AFTER", "10"))   # runs in a row
+
+
 def main() -> int:
+    """One run, with every way of dying made visible.
+
+    The unit counts exit 1 and 2 as success, because both are normal answers
+    here. But an uncaught exception also exits 1, and so does deploy.connect()
+    when BNB Smart Chain does not answer -- so a keeper that could not run at
+    all looked exactly like one with nothing to do. One failed run is a node
+    hiccup and is only printed; FAILING_AFTER in a row is said out loud.
+    """
+    try:
+        rc = run()
+    except StateUnreadable as e:
+        notify("\U0001F534 wPCN keeper stopped: its own record cannot be read",
+               "The file that says how much the keeper already spent today is damaged. Without it "
+               "the daily limit cannot be checked, so it is not trading.\n"
+               "Customers affected: no -- only the pool price drifts.\n"
+               "What to do: restore the file from the newest backup, or delete it to start a new "
+               "record (that also restarts today's limit from zero).\n"
+               f"\u2014\ntech: {md_plain(STATE)}: {md_plain(e)}")
+        print(f"REFUSING: {STATE}: {e}", file=sys.stderr)
+        return 3
+    except SystemExit as e:
+        if e.code is None or isinstance(e.code, int):
+            raise
+        why = str(e.code)
+    except Exception as e:                                      # noqa: BLE001
+        why = f"{type(e).__name__}: {e}"
+    else:
+        try:
+            st = load_state()
+            if st.pop("failing", None):
+                save_state(st)
+        except (StateUnreadable, OSError):
+            pass                            # the next run reports it
+        return rc
+    print(f"FAILED, nothing traded: {why}", file=sys.stderr)
+    try:
+        st = load_state()
+    except StateUnreadable:
+        return 3
+    bad = st.setdefault("failing", {"since": int(time.time()), "runs": 0})
+    bad["runs"] = int(bad.get("runs") or 0) + 1
+    save_state(st)
+    if bad["runs"] >= FAILING_AFTER:
+        mins = max(1, int((time.time() - int(bad.get("since") or time.time())) / 60))
+        notify_throttled("failing", "\U0001F7E1 wPCN keeper has not been able to run for %d minutes" % mins,
+               f"Its last {bad['runs']} runs in a row all failed, so nothing is holding the pool price.\n"
+               "Customers affected: no -- only the pool price drifts.\n"
+               "What to do: nothing if BNB Smart Chain itself is having trouble. If it lasts more than "
+               "a few hours, read: journalctl -u pcoin-wpcn-keeper\n"
+               f"\u2014\ntech: {md_plain(why[:300])}", st=st)
+    return 2
+
+
+def run() -> int:
     live = "--live" in sys.argv
+    st = load_state()
 
     # A broken tuning file stops everything, BEFORE a key is loaded or a price
     # is read. Falling back to defaults here would mean trading on settings
@@ -690,7 +788,7 @@ def main() -> int:
                          "settings nobody chose.\n"
                          "What to do: fix it in the admin panel (Keeper settings), or delete the "
                          "file to go back to the defaults.\n"
-                         f"\u2014\ntech: {md_plain(TUNING_ERROR)} ({md_plain(TUNING_FILE)})")
+                         f"\u2014\ntech: {md_plain(TUNING_ERROR)} ({md_plain(TUNING_FILE)})", st=st)
         print(f"REFUSING: {TUNING_ERROR}", file=sys.stderr)
         return 2
 
@@ -707,16 +805,16 @@ def main() -> int:
 
     from web3 import Web3
     from deploy import load, connect, send, ROUTER, USDT, USDT_DECIMALS
+    import bsctx
 
     cfg = load()
     conf = load_conf()
     w3, _ = connect(cfg)
 
-    key = conf.get("KEEPER_PRIVATE_KEY")
-    if not key:
+    if not conf.get("KEEPER_PRIVATE_KEY"):
         print(f"No KEEPER_PRIVATE_KEY in {CONF}. Run: pcoin-wpcn-keeper --init")
         return 2
-    acct = w3.eth.account.from_key(key)
+    acct = w3.eth.account.from_key(conf["KEEPER_PRIVATE_KEY"])
 
     # ---- read both prices; either unreadable means DO NOTHING --------------
     posted, pinfo = posted_rate()
@@ -734,7 +832,7 @@ def main() -> int:
                    "itself as soon as the price is back.\n"
                    "What to do: nothing, unless the PCN price stays unknown -- then look at "
                    "admin.pc.am, Exchange, PCN index.\n"
-                   f"\u2014\ntech: PCN index unusable: {md_plain(why)}")
+                   f"\u2014\ntech: PCN index unusable: {md_plain(why)}", st=st)
             print(f"UNVERIFIED: {why} -- holding, nothing traded")
         else:
             notify_throttled("posted_unreadable",
@@ -742,7 +840,7 @@ def main() -> int:
                    "It could not read the PCN price from price.pc.am, so it does not know what "
                    "to aim at and is not trading. This is a pause, not a sign the pool is fine.\n"
                    "What to do: nothing if it clears; if it lasts, check that price.pc.am loads.\n"
-                   f"\u2014\ntech: posted rate unreadable: {md_plain(why)}")
+                   f"\u2014\ntech: posted rate unreadable: {md_plain(why)}", st=st)
             print(f"UNVERIFIED: posted rate unreadable ({why}) -- holding")
         return 2
 
@@ -769,7 +867,7 @@ def main() -> int:
                "It could not read the PancakeSwap wPCN/USDT pool, so it does not know the "
                "pool price and is not trading.\n"
                "What to do: nothing if it clears; it usually is a BSC node hiccup.\n"
-               f"\u2014\ntech: getReserves() failed: {md_plain(e)}")
+               f"\u2014\ntech: getReserves() failed: {md_plain(e)}", st=st)
         print(f"UNVERIFIED: pool unreadable: {e}")
         return 2
 
@@ -814,7 +912,7 @@ def main() -> int:
                f"The pool says ${pool:.6f} and the PCN price is ${posted:.6f}. A gap that big is "
                f"more likely a broken price feed than a real market, so it traded nothing.\n"
                f"What to do: compare price.pc.am with the pool on PancakeSwap by hand.\n"
-               f"\u2014\ntech: pool ${pool:.8f} vs posted ${posted:.8f} (sanity ratio {SANITY_RATIO})")
+               f"\u2014\ntech: pool ${pool:.8f} vs posted ${posted:.8f} (sanity ratio {SANITY_RATIO})", st=st)
         print(f"HOLD: gap {ratio:.1f}x exceeds sanity ratio {SANITY_RATIO}")
         return 1
 
@@ -839,15 +937,28 @@ def main() -> int:
                   f"+/-{DEAD_BAND*100:.1f}% dead band -- nothing to do.")
         return 0
 
+    # ---- one signer at a time ----------------------------------------------
+    # From here to the end of the trade this run holds the keeper's key. A wrap
+    # or a withdrawal paid from this wallet in the same second would take the
+    # same nonce, and one of the two would silently replace the other. Taken
+    # before the balances and the budget are read, so both are still true when
+    # the swap is signed.
+    key = None
+    if live:
+        try:
+            key = bsctx.key_lock(0)
+        except bsctx.KeyBusy:
+            print("HOLD: a payment from this wallet is being signed right now. The next run "
+                  "reads the pool again.")
+            return 0
+        st = load_state()
+
     # ---- daily budget ------------------------------------------------------
-    st = load_state()
     today = time.strftime("%Y-%m-%d")
-    if st.get("day") != today:
-        st = {"day": today, "usdt_spent": 0.0, "wpcn_spent": 0.0,
-              "trades": st.get("trades", [])[-50:],
-              # carried across the day boundary on purpose: a condition that
-              # has persisted since yesterday is still not news at midnight.
-              "nagged": st.get("nagged", {})}
+    if st["day"] != today:
+        # `nagged` is carried across the day boundary on purpose: a condition that
+        # has persisted since yesterday is still not news at midnight.
+        st.update(day=today, usdt_spent=0.0, wpcn_spent=0.0, trades=st["trades"][-50:])
 
     erc20 = [{"constant": True, "inputs": [{"name": "o", "type": "address"}],
               "name": "balanceOf", "outputs": [{"name": "", "type": "uint256"}],
@@ -893,7 +1004,7 @@ def main() -> int:
                f"This spends the keeper's USDT. When that runs out, nothing holds the floor "
                f"in the pool (PCN itself is still never credited or sold below it).\n"
                f"What to do: watch the keeper's USDT; top it up if you want the floor held.\n"
-               f"\u2014\ntech: pool ${pool:.8f}, floor ${buy_target:.8f}, {anchor} ${posted:.8f}")
+               f"\u2014\ntech: pool ${pool:.8f}, floor ${buy_target:.8f}, {anchor} ${posted:.8f}", st=st)
     # The budget, per-run cap included, is `run_budget()` -- pure, and tested
     # in test_keeper_anchor.py.
     if buying:
@@ -951,7 +1062,7 @@ def main() -> int:
                f"Closing that needs {want:,.2f} {unit}, and the keeper cannot spend it: {plain_why}.\n"
                f"Customers affected: no -- only the pool price drifts.\n"
                f"What to do: {md_plain(fix)}\n"
-               f"\u2014\ntech: {md_plain(why)}; cap {md_plain(cap_txt)}; {md_plain(floor_txt)}")
+               f"\u2014\ntech: {md_plain(why)}; cap {md_plain(cap_txt)}; {md_plain(floor_txt)}", st=st)
         print(f"BLOCKED: {why}  (cap: {cap_txt}; {floor_txt})")
         return 1
 
@@ -995,41 +1106,95 @@ def main() -> int:
             Web3.to_checksum_address(ROUTER), amt_in).build_transaction(
                 {"from": acct.address}), "approve")
 
-    r = send(w3, acct, router.functions.swapExactTokensForTokens(
+    # Built first, so everything that can fail before anything is sent has failed
+    # by now: this call also asks the node whether the swap would go through.
+    tx = router.functions.swapExactTokensForTokens(
         amt_in, min_out, path, acct.address, int(time.time()) + 600
-    ).build_transaction({"from": acct.address}),
-        f"swap {budget:,.6f} {unit}")
+    ).build_transaction({"from": acct.address, "chainId": 56, "gasPrice": w3.eth.gas_price,
+                         "nonce": w3.eth.get_transaction_count(acct.address)})
+    tx["gas"] = int(tx["gas"] * 1.25)
 
-    if buying:
-        st["usdt_spent"] += budget
-    else:
-        st["wpcn_spent"] += budget
-    st["trades"].append({"at": int(time.time()), "dir": "buy" if buying else "sell",
-                         "amount": budget, "unit": unit,
-                         "pool_before": pool, "posted": posted, "target": target,
-                         "floor_mode": floor_mode, "anchor": anchor,
-                         "bound_by": bound_by,
-                         "block": r.blockNumber})
+    # COUNTED BEFORE IT IS SENT. It used to be counted when the receipt came
+    # back, so a swap whose receipt never came -- a lost reply, a node that fell
+    # behind -- was missing from the daily limit, and the next run spent it again.
+    spent = "usdt_spent" if buying else "wpcn_spent"
+    trade = {"at": int(time.time()), "dir": "buy" if buying else "sell",
+             "amount": budget, "unit": unit,
+             "pool_before": pool, "posted": posted, "target": target,
+             "floor_mode": floor_mode, "anchor": anchor,
+             "bound_by": bound_by, "block": None}
+    rec = {}
+    trade["hash"] = bsctx.sign(acct, tx, rec)
+    st[spent] += budget
+    st["trades"].append(trade)
+
+    def not_spent(why):
+        st[spent] = max(0.0, st[spent] - budget)
+        st["trades"].remove(trade)
+        save_state(st)
+        print(f"NOT TRADED: {why}", file=sys.stderr)
+        notify_throttled("swap_failed", "\U0001F7E1 wPCN keeper: a trade did not go through",
+               f"It tried to {'buy wPCN for' if buying else 'sell'} {budget:,.2f} {unit} on PancakeSwap "
+               "and the trade failed. Nothing was spent except a little BNB for gas at most.\n"
+               "What to do: nothing; the next run tries again. If this message repeats, check that the "
+               "keeper wallet has BNB.\n"
+               f"\u2014\ntech: {md_plain(why)}; {trade['hash']}", st=st)
+        return 1
+
+    def not_confirmed(why):
+        trade["unconfirmed"] = True
+        save_state(st)
+        print(f"UNKNOWN: {why}", file=sys.stderr)
+        notify_throttled("swap_unconfirmed", "\U0001F7E1 wPCN keeper: one trade is not confirmed yet",
+               f"It sent a trade of {budget:,.2f} {unit} and has not seen it in a block. It is counted as "
+               "spent, so today's limit still holds.\n"
+               "What to do: nothing; if it matters, look the hash up on bscscan.com.\n"
+               f"\u2014\ntech: {md_plain(why)}; {trade['hash']}", st=st)
+        return 1
+
+    label = f"swap {budget:,.6f} {unit}"
+    try:
+        bsctx.push(w3, rec, lambda: save_state(st))
+    except bsctx.Refused as e:
+        return not_spent(f"{label} refused: {e}")
+    except bsctx.Unknown as e:
+        return not_confirmed(f"{label}: {e}")
+    print(f"  {label}: sent {trade['hash']}")
+    r = bsctx.wait_mined(w3, rec, 240)
+    if r is None:
+        return not_confirmed(f"{label}: no receipt after 240 s")
+    if r["status"] != 1:
+        return not_spent(f"{label} reverted in block {r['blockNumber']}")
+    print(f"  {label}: ok, block {r['blockNumber']}, {r['gasUsed']:,} gas")
+    trade["block"] = r["blockNumber"]
     save_state(st)
+    key.close()
 
-    r0, r1, _ = pair.functions.getReserves().call()
-    if t0 == token:
-        w2, u2 = r0 / 1e8, r1 / 10 ** USDT_DECIMALS
-    else:
-        w2, u2 = r1 / 1e8, r0 / 10 ** USDT_DECIMALS
-    after = u2 / w2
-    print(f"\npool ${pool:.8f} -> ${after:.8f}  (target ${target:.8f})")
+    # The trade is done and written down; a pool that cannot be read now must not
+    # turn it into a failed run.
+    after = None
+    try:
+        r0, r1, _ = pair.functions.getReserves().call()
+        if t0 == token:
+            w2, u2 = r0 / 1e8, r1 / 10 ** USDT_DECIMALS
+        else:
+            w2, u2 = r1 / 1e8, r0 / 10 ** USDT_DECIMALS
+        after = u2 / w2
+    except Exception as e:                                      # noqa: BLE001
+        print(f"[warn] pool not re-read after the trade: {e}", file=sys.stderr)
+    now_at = f"${after:.6f}" if after else "not read back"
+    print(f"\npool ${pool:.8f} -> {now_at}  (target ${target:.8f})")
     notify(("\U0001F7E2 wPCN keeper bought wPCN for %s USDT" % f"{budget:,.2f}") if buying
            else ("\U0001F7E2 wPCN keeper sold %s wPCN" % f"{budget:,.2f}"),
            ("It bought wPCN on PancakeSwap" if buying else "It sold wPCN on PancakeSwap")
-           + f" to keep the pool next to the PCN price: pool ${pool:.6f} -> ${after:.6f} "
+           + f" to keep the pool next to the PCN price: pool ${pool:.6f} -> {now_at} "
            f"(aiming at ${target:.6f}).\n"
            + (f"That was its per-run limit; the next run re-reads the pool and carries on "
               f"only if the gap is still there.\n" if bound_by == "per-run cap" else "")
            + f"Its money before this trade: {have_usdt:,.2f} USDT and {have_wpcn:,.2f} wPCN.\n"
            "What to do: nothing.\n"
            f"\u2014\ntech: {'spent' if buying else 'sold'} {budget:,.6f} {unit}; pool ${pool:.8f} -> "
-           f"${after:.8f}, target ${target:.8f}, {anchor} ${posted:.8f}")
+           f"{now_at}, target ${target:.8f}, {anchor} ${posted:.8f}; {trade['hash']}")
     return 0
 
 
