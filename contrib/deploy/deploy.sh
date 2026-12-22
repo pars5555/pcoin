@@ -35,8 +35,8 @@
 #                   deliberately stages copy that only becomes true after an
 #                   event (see CLAUDE.md 8b).
 #
-# No Apache reload. These are static files, and this box serves ~215 unrelated
-# vhosts -- a restart here is other people's outage.
+# No Apache reload. These are static files, and other sites live on this box --
+# a restart here is other people's outage.
 
 set -uo pipefail
 
@@ -158,6 +158,29 @@ if [ -n "$SOFT" ]; then
   say "Not blocking — use the Deploy-Hold: trailer for a real hold. Continuing."
 fi
 
+# ------------------------------------------------------- 2b. damaged letters
+# On 2026-11-18 a page tool saved its files in the wrong encoding and every dash
+# in 81 titles and link previews became a question mark: "PCoin (PCN) ? CPU-...".
+# It was live for five weeks, in search results and in every shared link, because
+# the page itself looked right. So read the lines nobody looks at, and refuse
+# before a single file has been written.
+damaged_pages() {
+  find "$SRC" -type f -name '*.html' -print0 | while IFS= read -r -d '' f; do
+    rel="${f#"$SRC"/}"
+    iconv -f UTF-8 -t UTF-8 "$f" >/dev/null 2>&1 || say "  $rel: not valid UTF-8"
+    LC_ALL=C grep -noE '<title>[^<]*|<meta [^>]*>' "$f" \
+      | LC_ALL=C grep -E ' \? |�|â€' | sed "s#^#  $rel:#"
+  done
+}
+DAMAGED=$(damaged_pages)
+if [ -n "$DAMAGED" ]; then
+  say ""
+  say "REFUSING: a title or meta line has lost its letters (wrong encoding):"
+  printf '%s\n' "$DAMAGED"
+  say "Nothing was deployed. Repair the page in the repository, then run this again."
+  exit 5
+fi
+
 # ------------------------------------------------------------------ 3. deploy
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 # The copy of each replaced file goes OUTSIDE the docroot. It used to sit
@@ -198,7 +221,13 @@ for target in $TARGETS; do
       mkdir -p "$(dirname "$bak")" && cp -a "$dst" "$bak"
     fi
     tmp="$dst.stage.$$"
-    cp "$f" "$tmp"                     # byte copy; no text transform
+    # byte copy; no text transform. A copy that broke off (a full disk) must
+    # never take the place of a page that works.
+    if ! cp "$f" "$tmp" || ! cmp -s "$f" "$tmp"; then
+      rm -f "$tmp"; failed=$((failed+1)); changed=$((changed-1))
+      say "   FAILED   $rel - the copy is not complete; the old page stays"
+      continue
+    fi
     chown "$OWNER" "$tmp" 2>/dev/null
     chmod 644 "$tmp"
     mv -f "$tmp" "$dst"                # atomic within the same filesystem
