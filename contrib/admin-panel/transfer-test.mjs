@@ -187,11 +187,12 @@ const M = {
   utxos: new Map(), onchainExtra: new Map(), pending: new Map(),
   tx: { status: 503, body: { error: { code: 'test_mock', message: 'test mock: nothing is broadcast' } } },
   broadcasts: [], unknownMempool: false, hasMore: false, badScript: null, stale: false,
+  nodeHeight: 24500,         // past the pc1z activation block, except where a test says otherwise
 };
 // The block the real API puts on every answer (pcoin_indexer/queries.py health()).
 const INDEX = () => (M.stale
   ? { stale: true, stale_reasons: ['index is 2 block(s) behind the last observed node tip'], indexed_height: 98, blocks_behind: 2 }
-  : { stale: false, stale_reasons: [], indexed_height: 100, blocks_behind: 0 });
+  : { stale: false, stale_reasons: [], indexed_height: M.nodeHeight, node_height: M.nodeHeight, blocks_behind: 0 });
 function addUtxo(address, valueSat) {
   if (!M.utxos.has(address)) M.utxos.set(address, []);
   const script = '0014' + Buffer.from(bech32.fromWords(bech32.decode(address).words.slice(1))).toString('hex');
@@ -568,6 +569,48 @@ try {
       used: [{}], utxos: [{ txid: 'aa'.repeat(32), vout: 0, value: 6000, branch: 0, index: 0, address: A.addr(0, 0) }] });
     const ePqDust = await refusalOf(() => K.pageGuards(pqDustPlan, {}));
     ok('a <6252-sat pc1z output is refused as dust', ePqDust && /6252-sat dust/.test(ePqDust.message), ePqDust && ePqDust.message);
+
+    // pc1z before its activation block is ANYONE-CAN-SPEND. Both tools must
+    // refuse it, as the destination and as the change, and an unknown height is
+    // not permission. First the guard alone, at every height that matters...
+    const onePcn = [{ txid: 'cc'.repeat(32), vout: 0, value: 5e8, branch: 0, index: 0, address: A.addr(0, 0) }];
+    const pqPlans = [
+      ['destination', K.planTransaction({ system: 'zzalpha', xpub: A.xpub, to: PQ_EXT, sendAll: true, feeRate: 2, used: [{}], utxos: onePcn })],
+      ['change', K.planTransaction({ system: 'zzalpha', xpub: A.xpub, to: EXT, changeTo: PQ_EXT, amountSat: 2e8, amountText: '2', feeRate: 2, used: [{}], utxos: onePcn })],
+    ];
+    for (const [role, plan] of pqPlans) {
+      for (const [height, kind] of [[0, 'refused'], [22178, 'refused'], [23999, 'refused'], [null, 'unknown'], [undefined, 'unknown'], [NaN, 'unknown'], ['24000', 'unknown']]) {
+        const e = await refusalOf(() => K.pageGuards(plan, { tipHeight: height }));
+        ok(`pc1z ${role} at height ${JSON.stringify(height) ?? height}: ${kind}`, e && e.kind === kind && /pc1z address/.test(e.message), e && e.message);
+      }
+      ok(`pc1z ${role} is allowed from block 24000 exactly`, K.pageGuards(plan, { tipHeight: 24000 }) === true);
+    }
+    ok('a pc1q payment is not affected by the height', K.pageGuards(K.planTransaction({ system: 'zzalpha', xpub: A.xpub, to: EXT, sendAll: true, feeRate: 2, used: [{}], utxos: onePcn }), { tipHeight: 1 }) === true);
+    // ...then through the REAL flow, so a height that stopped reaching the guard
+    // shows here. vault-sweep refuses before it writes anything, so its runs can
+    // share the directory and go side by side.
+    const PQ_ORDERS = [
+      ['destination, block 22178', 22178, { to: PQ_EXT, amount: '2' }, ['--to', PQ_EXT, '--amount', '2']],
+      ['change, block 22178', 22178, { to: EXT, amount: '2', changeTo: PQ_EXT }, ['--to', EXT, '--amount', '2', '--change-to', PQ_EXT]],
+      ['destination, no height in the answer', undefined, { to: PQ_EXT, amount: '2' }, ['--to', PQ_EXT, '--amount', '2']],
+    ];
+    for (const height of [22178, undefined]) {
+      M.nodeHeight = height;
+      const before = M.broadcasts.length;
+      const now = PQ_ORDERS.filter((x) => x[1] === height);
+      const [pages, sweeps] = await Promise.all([
+        (async () => { const out = []; for (const x of now) out.push(await page(A, x[2])); return out; })(),
+        Promise.all(now.map((x) => sweep(['--system', A.name, ...x[3]]))),
+      ]);
+      now.forEach(([what], i) => {
+        const e = pages[i].refusal, vs = sweeps[i];
+        ok(`pc1z ${what}: the page refuses after showing the plan`, e && pages[i].plan && !pages[i].signed && /pc1z address/.test(e.message), e && e.message);
+        ok('   ...and vault-sweep refuses before asking for the passphrase',
+          vs.code !== 0 && !vs.receipt && /pc1z address/.test(vs.out + vs.err) && !/assphrase/.test(vs.out + vs.err), (vs.out + vs.err).slice(-400));
+      });
+      ok('   ...and nothing was broadcast', M.broadcasts.length === before);
+    }
+    M.nodeHeight = 24500;
 
     // Rails: paying a service's deposit address needs an explicit tick.
     const rail = K.makeRailOf([{ name: 'checker', addr0: EXT, rail: null }, { name: 'wpcn-reserve', addr0: R.addr(0, 0), rail: null }]);

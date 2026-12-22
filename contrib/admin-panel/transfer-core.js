@@ -64,6 +64,12 @@
   // See contrib/explorer/pcoin_api/service.py.
   const DUST_SAT = 294;
   const DUST_PQ_V2_SAT = 6252;
+  // SegWit v2 (pc1z…) is only signature-protected from this block on
+  // (src/kernel/chainparams.cpp pqWitnessV2Height). Before it a pc1z output is
+  // ANYONE-CAN-SPEND: every node accepts a transaction that takes it with no
+  // signature at all. Same number and same rule as contrib/market/address.mjs
+  // and the exchange: refuse unless the height is KNOWN and at least this.
+  const PQ_V2_ACTIVATION_HEIGHT = 24000;
   // wPCN issuedSupply, fixed at creation (contrib/wpcn/wrapdesk-server.mjs ISSUED).
   const WPCN_ISSUED_SAT = 50000 * 1e8;
   const MAX_SAT = 21000000 * 1e8;
@@ -402,6 +408,7 @@
       const why = (ix && Array.isArray(ix.stale_reasons) && ix.stale_reasons.join('; ')) || 'its answer carries no index state';
       throw unknown(what + ': the explorer says its index is not current (' + why + '), so nothing it said can be relied on yet. Try again in a minute.');
     }
+    return Number.isSafeInteger(ix.node_height) && ix.node_height >= 0 ? ix.node_height : null;
   }
 
   /** Every address on both branches that has ever been used, with its balance.
@@ -450,12 +457,13 @@
 
   /** Every spendable output of the used addresses, largest first.
    *  vault-sweep.mjs: utxosFor() per used address, then filter and sort. */
-  async function collectUtxos(net, used) {
+  async function collectUtxos(net, used, onHeight) {
     let utxos = [];
     const seen = new Set();
     for (const a of used) {
       const d = await net.utxos(a.address);
-      checkFresh(d, 'reading unspent outputs');
+      const height = checkFresh(d, 'reading unspent outputs');
+      if (onHeight) onHeight(height);
       // STRICTER: a paged answer would silently leave outputs behind.
       if (d.has_more) throw refuse(a.address + ' has more unspent outputs than the explorer returns in one page');
       const want = '0014' + toHex(decodeAddress(a.address));
@@ -615,14 +623,26 @@
    *  check. None of them changes the transaction; they only decline it.
    *
    *  ctx = { reserveMain, exchangeAddresses:Set, railOf(address) -> {wallet,
-   *          branch, index} | null, railAck }                              */
+   *          branch, index} | null, railAck, tipHeight }                   */
+  const isPqV2Script = (s) => s.length === 34 && s[0] === 0x52 && s[1] === 0x20;
   function pageGuards(plan, ctx) {
     const c = ctx || {};
     for (const x of plan.outs) {
-      const dustLimit = (x.script.length === 34 && x.script[0] === 0x52 && x.script[1] === 0x20) ? DUST_PQ_V2_SAT : DUST_SAT;
+      const dustLimit = isPqV2Script(x.script) ? DUST_PQ_V2_SAT : DUST_SAT;
       if (x.value < dustLimit) {
         throw refuse('the ' + x.role + ' output would be ' + x.value + ' sat, below the ' + dustLimit
           + '-sat dust limit; no node would relay it');
+      }
+    }
+    for (const x of plan.outs) {
+      if (!isPqV2Script(x.script)) continue;
+      if (!Number.isSafeInteger(c.tipHeight)) {
+        throw unknown('the ' + x.role + ' is a pc1z address and the current block height is not known, so whether those '
+          + 'coins would be protected cannot be checked. Try again in a minute, or use a pc1q address.');
+      }
+      if (c.tipHeight < PQ_V2_ACTIVATION_HEIGHT) {
+        throw refuse('the ' + x.role + ' is a pc1z address, and those are not protected until block ' + PQ_V2_ACTIVATION_HEIGHT
+          + ' (now ' + c.tipHeight + '). Until then ANYONE can take coins sent to one. Use a pc1q address.');
       }
     }
     if (plan.system === 'wpcn-reserve' && plan.changeOut) {
@@ -795,18 +815,19 @@
     const ex = o.exclusive || ((fn) => fn());
     const say = o.onProgress || function () {};
     precheck(order);
+    let tipHeight = null;      // from the LAST read of the coins; null = the explorer did not say
     const got = await ex(async () => {
       const used = await findUsed(net, order.xpub, {
         onDerive: (d, t) => say('derive', d, t),
         onProgress: (d, t) => say('scan', d, t),
       });
       say('utxos', 0, used.length);
-      return { used: used, utxos: await collectUtxos(net, used) };
+      return { used: used, utxos: await collectUtxos(net, used, (h) => { tipHeight = h; }) };
     });
     const plan = planTransaction(Object.assign({}, order, { used: got.used, utxos: got.utxos }));
     let reserve = null, refusal = null;
     try {
-      const ctx = { railOf: o.railOf, railAck: Boolean(order.railAck) };
+      const ctx = { railOf: o.railOf, railAck: Boolean(order.railAck), tipHeight: tipHeight };
       if (plan.system === 'wpcn-reserve') {
         say('reserve', 0, 0);
         reserve = await reserveCheck(net, plan, ex);
