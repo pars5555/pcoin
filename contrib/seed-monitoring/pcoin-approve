@@ -77,6 +77,8 @@ import html
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import time
 import urllib.error
@@ -237,11 +239,14 @@ DESTS = {
 # every other character is a literal in this file. There is no field an upstream
 # can put a sentence in.
 # "exchange-purchase" (owner, 2026-09-25: "it should autoapprove no need manual
-# approve") qualifies the same way: pcoin-payout-announce's purchase_text() is a
-# literal template filled only with an integer count and a transaction id it has
-# proven is 64 hex characters, and it is posted only when a buyer's PCN
-# withdrawal is PAID -- never per trade. USD payout posts keep the owner's review.
-AUTO_SOURCES = {"market-purchase", "wrapdesk", "exchange-purchase"}
+# approve") and "pcoin-payout-announce" (owner, 2026-12-14: "every pcoin
+# purchase should announce automatically, no need confirmation anymore, once i
+# pay in admin it should automatically announce, same for withdrawals no need
+# approval, if i pay that means it need to announce immediately") qualify the
+# same way: both are fixed templates filled only with verified on-chain payout
+# figures and txids after the owner has already paid and the chain has
+# confirmed the transfer.
+AUTO_SOURCES = {"market-purchase", "wrapdesk", "exchange-purchase", "pcoin-payout-announce"}
 
 AGENT_FLAGS = os.environ.get("AGENT_FLAG_DIR", "/etc/pcoin/agents")
 
@@ -259,7 +264,7 @@ EXPIRE_HOURS = float(os.environ.get("APPROVE_EXPIRE_HOURS", "48"))
 # queued, the content hash means an auto-delivered item is published exactly as
 # submitted, and MAX_PENDING stops a process in a loop delivering a flood. What
 # no longer stands is that a person sees every public message first.
-AUTO_DELIVER_SECONDS = int(os.environ.get("APPROVE_AUTO_SECONDS", "900"))
+AUTO_DELIVER_SECONDS = int(os.environ.get("APPROVE_AUTO_SECONDS", "600"))
 # A HELD item (submit --hold REASONS) is never auto-delivered: it waits for an
 # explicit decision, and the owner is reminded at the auto-deliver moment and
 # then every this-many seconds until it is decided or expires (owner,
@@ -924,10 +929,12 @@ def _submit_locked(a, text, photo_sha, photo_b64):
                 print("already queued as %s (state %s); nothing new submitted" % (i["id"], i["state"]))
                 return 0
 
+    src = a.source or os.environ.get("APPROVE_SOURCE") or "unknown"
+    auto_src = src in AUTO_SOURCES
     item = {
         "id": hashlib.sha256(("%s%s%s" % (now(), text, a.dest)).encode()).hexdigest()[:12],
         "created": now(),
-        "source": a.source or os.environ.get("APPROVE_SOURCE") or "unknown",
+        "source": src,
         "dest": a.dest,
         "text": text,
         "caption": a.caption or "",
@@ -940,9 +947,10 @@ def _submit_locked(a, text, photo_sha, photo_b64):
         "parse_mode": ("Markdown" if getattr(a, "markdown", False) else ""),
         # Non-empty = never publish on the timeout; wait for a decision. Not in
         # the digest: it changes WHEN something may publish, never WHAT.
-        # Channel announcements (@PCoinPCN) ALWAYS wait for explicit approval
-        # (CLAUDE.md: "Nothing reaches @PCoinPCN until he has said so").
-        "hold": (getattr(a, "hold", "") or ("channel announcement requires explicit owner confirmation" if a.dest == "channel" else "")).strip()[:300],
+        # Non-auto channel announcements (@PCoinPCN) ALWAYS wait for explicit
+        # owner approval; fixed-template payment/purchase AUTO_SOURCES publish
+        # immediately without a confirmation gate.
+        "hold": (getattr(a, "hold", "") or ("" if auto_src else ("channel announcement requires explicit owner confirmation" if a.dest == "channel" else ""))).strip()[:300],
         "photo_b64": photo_b64,
         "photo_sha": photo_sha,
         "state": "pending",
@@ -1605,6 +1613,282 @@ def _wrapdesk_announce(ctl):
     return done
 
 
+GROUP_ANSWER_CONF = os.environ.get("GROUP_ANSWER_CONF", "/etc/pcoin/group-answer.conf")
+GROUP_ANSWER_PROMPT = os.environ.get("GROUP_ANSWER_PROMPT", "/opt/pcoin-answer/prompt.md")
+GROUP_ANSWER_SYNC = os.environ.get("GROUP_ANSWER_SYNC", "/var/lib/pcoin-group-answer/admin-sync.json")
+AI_REPORT_BIN = os.environ.get("AI_REPORT_BIN", "/usr/local/bin/pcoin-ai-report")
+_GA_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$")
+_GA_ALLOWED_KEYS = (
+    "OONA_MODEL",
+    "OONA_MODEL_FALLBACK",
+    "ANSWER_MODE",
+    "ANSWER_MAX_PER_RUN",
+    "ANSWER_USER_COOLDOWN",
+    "ANSWER_PER_USER_HOUR",
+    "ANSWER_PER_HOUR",
+    "ANSWER_MAX_AGE",
+    "ANSWER_MAX_TOKENS",
+)
+
+
+def _ga_load_sync():
+    try:
+        with open(GROUP_ANSWER_SYNC, encoding="utf-8") as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _ga_save_sync(d):
+    os.makedirs(os.path.dirname(GROUP_ANSWER_SYNC), exist_ok=True)
+    tmp = GROUP_ANSWER_SYNC + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(d, fh, indent=2)
+    os.replace(tmp, GROUP_ANSWER_SYNC)
+
+
+def _ga_read_kv(path):
+    out = {}
+    try:
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                s = line.strip()
+                if not s or s.startswith("#") or "=" not in s:
+                    continue
+                k, v = s.split("=", 1)
+                out[k.strip()] = v.strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return out
+
+
+def _ga_update_conf(path, updates):
+    """Update only allow-listed non-secret keys in group-answer.conf, preserving
+    comments, secrets (OONA_API_KEY, REPORTS_TOKEN), and file permissions."""
+    clean = {k: str(v) for k, v in updates.items() if k in _GA_ALLOWED_KEYS}
+    if not clean:
+        return
+    mode = 0o600
+    lines = []
+    if os.path.exists(path):
+        mode = os.stat(path).st_mode & 0o777
+        with open(path, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+        shutil.copy2(path, path + ".bak-admin")
+
+    seen = set()
+    out = []
+    for line in lines:
+        m = re.match(r"^(\s*)([A-Z_]+)\s*=\s*.*$", line)
+        if m and m.group(2) in clean:
+            key = m.group(2)
+            if key not in seen:
+                out.append("%s%s=%s" % (m.group(1), key, clean[key]))
+                seen.add(key)
+            # drop duplicate definitions of the same updated key
+            continue
+        out.append(line)
+    for key in _GA_ALLOWED_KEYS:
+        if key in clean and key not in seen:
+            out.append("%s=%s" % (key, clean[key]))
+
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(NL.join(out) + NL)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def _ga_bound_int(val, lo, hi, name):
+    try:
+        n = int(val)
+    except (TypeError, ValueError):
+        raise ValueError("%s must be an integer" % name)
+    if n < lo or n > hi:
+        raise ValueError("%s out of range (%d..%d)" % (name, lo, hi))
+    return n
+
+
+def _ga_test_model(model):
+    """Run one minimal /v1/messages probe using group-answer.conf's own API key."""
+    cfg = _ga_read_kv(GROUP_ANSWER_CONF)
+    url = cfg.get("OONA_API_URL", "https://api.oonacode.oonak.ai/v1/messages")
+    key = cfg.get("OONA_API_KEY", "")
+    at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    if not key:
+        return {"model": model, "ok": False, "status": 0, "latency_ms": 0,
+                "reply": "", "error": "OONA_API_KEY is not set on host", "at": at}
+    body = json.dumps({
+        "model": model,
+        "max_tokens": 16,
+        "messages": [{"role": "user", "content": "Reply with just OK."}],
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        url, data=body,
+        headers={
+            "content-type": "application/json",
+            "x-api-key": key,
+            "anthropic-version": "2023-06-01",
+            "user-agent": "pcoin-approve-model-test/1.0",
+        },
+        method="POST",
+    )
+    t0 = time.time()
+    try:
+        with urllib.request.urlopen(req, timeout=25) as r:
+            ms = int((time.time() - t0) * 1000)
+            data = json.loads(r.read().decode("utf-8", errors="replace"))
+            parts = [b.get("text", "") for b in (data.get("content") or [])
+                     if isinstance(b, dict) and b.get("type") == "text"]
+            reply = " ".join(parts).strip()[:120]
+            return {"model": model, "ok": True, "status": r.status,
+                    "latency_ms": ms, "reply": reply or "(empty text)",
+                    "error": "", "at": at}
+    except urllib.error.HTTPError as e:
+        ms = int((time.time() - t0) * 1000)
+        msg = ""
+        try:
+            raw = e.read().decode("utf-8", errors="replace")
+            j = json.loads(raw)
+            msg = (j.get("error") or {}).get("message") if isinstance(j.get("error"), dict) else str(j.get("error") or raw)
+        except Exception:
+            msg = str(e.reason)
+        return {"model": model, "ok": False, "status": int(e.code),
+                "latency_ms": ms, "reply": "",
+                "error": ("HTTP %d: %s" % (e.code, str(msg).strip()))[:220], "at": at}
+    except Exception as e:
+        ms = int((time.time() - t0) * 1000)
+        return {"model": model, "ok": False, "status": 0, "latency_ms": ms,
+                "reply": "", "error": ("%s: %s" % (type(e).__name__, str(e)))[:220], "at": at}
+
+
+def _apply_group_answer_controls(ctl):
+    """Apply panel-requested config, prompt, model test, and catalog refresh for group-answer."""
+    sync = _ga_load_sync()
+    acks = {}
+    changed = False
+    want_refresh = False
+
+    # 1. Model priority & auto-reply behaviour settings
+    gcfg = ctl.get("group_answer_config")
+    if isinstance(gcfg, dict) and gcfg.get("rev") and gcfg.get("rev") != sync.get("config_rev"):
+        rev = str(gcfg["rev"])
+        at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        try:
+            raw_models = gcfg.get("models")
+            if not isinstance(raw_models, list) or not raw_models:
+                raise ValueError("models must be a non-empty list")
+            models = []
+            for m in raw_models[:9]:
+                ms = str(m or "").strip()
+                if not ms or not _GA_MODEL_RE.match(ms):
+                    raise ValueError("invalid model id: %r" % (ms[:40],))
+                if ms not in models:
+                    models.append(ms)
+            if not models:
+                raise ValueError("no valid model ids")
+            mode = str(gcfg.get("mode") or "shadow").strip().lower()
+            if mode not in ("live", "shadow"):
+                raise ValueError("mode must be live or shadow")
+            updates = {
+                "OONA_MODEL": models[0],
+                "OONA_MODEL_FALLBACK": ", ".join(models[1:]),
+                "ANSWER_MODE": mode,
+                "ANSWER_MAX_PER_RUN": _ga_bound_int(gcfg.get("max_per_run", 3), 1, 20, "max_per_run"),
+                "ANSWER_USER_COOLDOWN": _ga_bound_int(gcfg.get("user_cooldown", 300), 0, 86400, "user_cooldown"),
+                "ANSWER_PER_USER_HOUR": _ga_bound_int(gcfg.get("per_user_hour", 2), 1, 30, "per_user_hour"),
+                "ANSWER_PER_HOUR": _ga_bound_int(gcfg.get("per_hour", 10), 1, 100, "per_hour"),
+                "ANSWER_MAX_AGE": _ga_bound_int(gcfg.get("max_age_seconds", 21600), 600, 72 * 3600, "max_age_seconds"),
+                "ANSWER_MAX_TOKENS": _ga_bound_int(gcfg.get("max_tokens", 3000), 200, 16000, "max_tokens"),
+            }
+            _ga_update_conf(GROUP_ANSWER_CONF, updates)
+            sync["config_rev"] = rev
+            sync["config_applied_at"] = at
+            sync["config_error"] = ""
+            print("  group-answer config updated (rev %s): %s" % (rev, " -> ".join(models)))
+        except Exception as e:
+            sync["config_rev"] = rev
+            sync["config_applied_at"] = at
+            sync["config_error"] = str(e)[:220]
+            print("  group-answer config REFUSED (rev %s): %s" % (rev, e))
+        acks["config_rev"] = rev
+        changed = True
+
+    # 2. System prompt update
+    gprompt = ctl.get("group_answer_prompt")
+    if isinstance(gprompt, dict) and gprompt.get("rev") and gprompt.get("rev") != sync.get("prompt_rev"):
+        rev = str(gprompt["rev"])
+        at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        try:
+            text = gprompt.get("prompt")
+            if not isinstance(text, str):
+                raise ValueError("prompt must be text")
+            text = text.replace("\r\n", NL).replace("\r", NL)
+            if len(text.strip()) < 200:
+                raise ValueError("refusing prompt shorter than 200 chars")
+            if len(text) > 450000:
+                raise ValueError("refusing prompt larger than 450,000 chars")
+            if "[TRUNCATED at " in text[-100:]:
+                raise ValueError("refusing truncated prompt")
+            if not text.endswith(NL):
+                text += NL
+            if os.path.exists(GROUP_ANSWER_PROMPT):
+                stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+                shutil.copy2(GROUP_ANSWER_PROMPT, GROUP_ANSWER_PROMPT + ".bak-admin-" + stamp)
+            os.makedirs(os.path.dirname(GROUP_ANSWER_PROMPT) or ".", exist_ok=True)
+            tmp = GROUP_ANSWER_PROMPT + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, GROUP_ANSWER_PROMPT)
+            sync["prompt_rev"] = rev
+            sync["prompt_applied_at"] = at
+            sync["prompt_error"] = ""
+            print("  group-answer prompt updated (rev %s, %d chars)" % (rev, len(text)))
+        except Exception as e:
+            sync["prompt_rev"] = rev
+            sync["prompt_applied_at"] = at
+            sync["prompt_error"] = str(e)[:220]
+            print("  group-answer prompt REFUSED (rev %s): %s" % (rev, e))
+        acks["prompt_rev"] = rev
+        changed = True
+
+    # 3. Live model test request
+    gtest = ctl.get("group_answer_test")
+    if isinstance(gtest, dict) and gtest.get("id") and gtest.get("id") != (sync.get("last_test") or {}).get("id"):
+        tid = str(gtest["id"])
+        model = str(gtest.get("model") or "").strip()
+        if not model or not _GA_MODEL_RE.match(model):
+            res = {"id": tid, "model": model[:80], "ok": False, "status": 0, "latency_ms": 0,
+                   "reply": "", "error": "invalid model id",
+                   "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        else:
+            res = _ga_test_model(model)
+            res["id"] = tid
+        sync["last_test"] = res
+        acks["test_id"] = tid
+        changed = True
+        print("  group-answer model test %s -> ok=%s (%s)" % (model, res["ok"], res["error"] or "%dms" % res["latency_ms"]))
+
+    # 4. Live model catalog refresh request
+    gref = ctl.get("group_answer_refresh_models")
+    if isinstance(gref, dict) and gref.get("id") and gref.get("id") != sync.get("refresh_id"):
+        rid = str(gref["id"])
+        sync["refresh_id"] = rid
+        sync["refresh_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        acks["refresh_id"] = rid
+        changed = True
+        want_refresh = True
+        print("  group-answer refreshing live model catalog (id %s)" % rid)
+
+    if changed:
+        _ga_save_sync(sync)
+    return acks, changed, want_refresh
+
+
 def cmd_controls(a):
     """Pull what the owner decided in the panel, apply it, acknowledge it.
 
@@ -1623,6 +1907,7 @@ def cmd_controls(a):
 
     # ---- agent on/off ---------------------------------------------------
     os.makedirs(AGENT_FLAGS, exist_ok=True)
+    agent_changed = False
     for key, want in (ctl.get("agents") or {}).items():
         if not isinstance(want, dict) or "enabled" not in want:
             continue
@@ -1633,12 +1918,29 @@ def cmd_controls(a):
         on = bool(want.get("enabled"))
         if on and os.path.exists(flag):
             os.unlink(flag)
+            agent_changed = True
             print("  agent %s ENABLED (by %s)" % (safe, want.get("by")))
         elif not on and not os.path.exists(flag):
             with open(flag, "w", encoding="utf-8") as fh:
                 fh.write("disabled from the admin panel at %s by %s\n"
                          % (want.get("at"), want.get("by")))
+            agent_changed = True
             print("  agent %s DISABLED (by %s)" % (safe, want.get("by")))
+        if safe == "group-answer" and on:
+            try:
+                st = subprocess.run(
+                    ["systemctl", "is-active", "pcoin-group-answer.timer"],
+                    capture_output=True, text=True, timeout=5,
+                )
+                if st.stdout.strip() != "active":
+                    subprocess.run(["systemctl", "start", "pcoin-group-answer.timer"], timeout=10, check=False)
+                    agent_changed = True
+                    print("  agent group-answer timer STARTED (by %s)" % want.get("by"))
+            except Exception as e:
+                print("  could not verify/start pcoin-group-answer.timer (%s)" % type(e).__name__)
+
+    # ---- group-answer config, prompt, test, catalog refresh -------------
+    ai_acks, ga_changed, want_refresh = _apply_group_answer_controls(ctl)
 
     # ---- approvals decided in the panel ---------------------------------
     applied = []
@@ -1719,13 +2021,28 @@ def cmd_controls(a):
         print("  wrap desk announcer failed (%s: %s)" % (type(e).__name__, e))
         announced = []
 
-    if applied or announced:
+    # Push fresh ai-report BEFORE acknowledging ai_acks so /opt/pcoin-admin/data/ai.json
+    # already reflects the applied config/prompt/catalog/test by the moment the panel's
+    # auto-poll sees pending=false and reloads the page.
+    if (agent_changed or ga_changed) and os.path.exists(AI_REPORT_BIN):
         try:
-            _ingest("/ingest/controls", {"ack": applied, "announced": announced})
+            cmd = [AI_REPORT_BIN] + (["--refresh-models"] if want_refresh else [])
+            subprocess.run(cmd, timeout=45, check=False)
+        except Exception as e:
+            print("  could not push immediate ai-report (%s)" % type(e).__name__)
+
+    if applied or announced or ai_acks:
+        try:
+            ack_body = {"ack": applied, "announced": announced}
+            if ai_acks:
+                ack_body["ai_acks"] = ai_acks
+            _ingest("/ingest/controls", ack_body)
             if applied:
                 print("  applied %d panel decision(s)" % len(applied))
             if announced:
                 print("  announced %d wrap(s)" % len(announced))
+            if ai_acks:
+                print("  acknowledged AI control(s): %s" % ", ".join(sorted(ai_acks)))
         except Exception as e:
             # NOT acknowledged means it will be retried, and both paths are
             # idempotent -- cmd_decide leaves an already-decided item alone, and

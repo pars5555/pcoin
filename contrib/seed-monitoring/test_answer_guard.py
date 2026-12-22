@@ -307,6 +307,35 @@ check(ans.image_source_row(dc_stale, img_spool) is None,
 check(ans.image_source_row(dc_reply_other, img_spool) is dc_img_row,
       "explicit reply_to an image message inherits that image")
 
+# ---- 10. non-English replies MUST include an English: translation below ----
+check(ans.guard("对，就是这个文件：pools 段里 user 那一行就是收款地址，请改成你的 pc1q 地址并重启。")
+      == "non-English reply missing required English: translation below",
+      "Chinese reply without English: section is held")
+check(ans.guard("Вы можете торговать PCN на https://exchange.pc.am и проверить баланс в кошельке.")
+      == "non-English reply missing required English: translation below",
+      "Russian reply without English: section is held")
+check(ans.guard("می‌توانید در https://exchange.pc.am معامله کنید و موجودی را بررسی کنید.")
+      == "non-English reply missing required English: translation below",
+      "Persian reply without English: section is held")
+check(ans.guard(
+    "对，就是这个文件：把 user 改成你的 pc1q 地址并重启。\n\n"
+    "English:\nYes, that is the right file: set user to your pc1q address and restart."
+) is None, "Chinese reply with English: section below passes guard")
+check(ans.guard(
+    "Your Gate screenshot shows \"正在取消\" (Cancelling), so nothing was sent on-chain."
+) is None, "English reply quoting a short Chinese status phrase still passes guard")
+check(ans.guard(
+    "The confirm page is being translated (英语 to 中文 at the top), and translators often change letter case, so tap 显示原文 and do not tap 发送 unless the lowercase pc1q address matches."
+) is None, "English reply quoting several short Chinese browser UI labels passes guard")
+check(ans.guard(
+    "请从 https://github.com/pars5555/pcoin/releases 下载最新版钱包。"
+) == "non-English reply missing required English: translation below",
+      "short Chinese reply with a long ASCII URL is still held without English: section")
+check(ans.guard(
+    "Please note: 如果页面开启了浏览器自动翻译功能，请先点击显示原文再核对收款地址，否则可能看到大小写异常。"
+) == "non-English reply missing required English: translation below",
+      "reply with 20+ Chinese chars and no English: section is still held")
+
 print()
 print("%d FAILED" % len(FAILS) if FAILS else "ALL PASSED")
 sys.exit(1 if FAILS else 0)

@@ -477,7 +477,7 @@ def block(c):
             out.append(
                 "  %s ACCESS: CLOSED TO NEW MINERS (allowlist active; existing miners continue "
                 "mining and getting paid normally). New miners should mine solo (installer default) "
-                "or use an independent pool listed at https://pc.am/mining/."
+                "or use an active independent pool listed at https://pc.am/#pool."
                 % label)
         elif pcoin_meta.get("open") is True:
             out.append("  %s ACCESS: open to new miners." % label)
@@ -527,24 +527,21 @@ def block(c):
             "should list both, pool.pc.am first. Adding it changes nothing about payouts: "
             "each pool pays its own blocks from its own coinbase, to the same address.")
 
-    # UNCONDITIONAL. This paragraph is static text about somebody else's pool
-    # -- it needs no reading of ours to be true. It used to sit behind
-    # `if "pool" not in bad or "pool2" not in bad`, which withheld it exactly
-    # when BOTH our pools were unreadable: the one moment a miner most needs
-    # somewhere else to point their hashrate.
-    # Corrected 2026-09-25: this said the pool's "web stats page does not
-    # answer" long after https://pcoin.aioncore.pro/ went live (it is linked from
-    # the pc.am home page), and it gave only the raw IP -- so on 2026-09-21 the
-    # bot told a miner "I don't know aioncore" about the one pool pc.am lists.
+    # UNCONDITIONAL. Static guidance on active independent pools (kept current
+    # with https://pc.am/#pool and answer-prompt.md). Updated 2026-12-13:
+    # AionCore went offline/unreachable as of 2026-12-08, so point miners to
+    # active independent pools (ChatLab + full list at https://pc.am/#pool).
     out.append(
-        "AN INDEPENDENT POOL, AIONCORE, is run by somebody outside the project: "
-        "stratum pcoin.aioncore.pro:3333, "
-        "stats at https://pcoin.aioncore.pro/, RandomX, no registration. It is listed on "
-        "the pc.am home page and was paid the 500 PCN independent-pool bounty on "
-        "24 September 2026. We do not run it and cannot vouch for its payouts. If a "
-        "miner asks for an alternative, give them that address: a chain where most "
-        "blocks come from one pool is less secure, and pointing people elsewhere is "
-        "genuinely good for PCoin.")
+        "INDEPENDENT POOLS (run by operators outside the project; we do not run them "
+        "and cannot vouch for their payouts): active pool ChatLab -- stratum "
+        "pcoin.chatlab.rocks:3333, 1% PPLNS, RandomX, no registration, stats at "
+        "https://pcoin.chatlab.rocks/ (paid the 500 PCN independent-pool bounty on "
+        "30 September 2026). Full list of independent pools is at https://pc.am/#pool "
+        "(including Rabid Mining; point miners to https://pc.am/#pool for the full list). "
+        "Note: AionCore (pcoin.aioncore.pro:3333, paid bounty 24 September 2026) is "
+        "currently offline/unreachable -- do NOT recommend AionCore to miners looking "
+        "for an active pool. Pointing miners to active independent pools or solo mining "
+        "keeps PCoin decentralized.")
 
     if "price" in bad:
         out.append("PRICE: UNREADABLE (%s) -- say you cannot read the rate right now." % bad["price"])
@@ -595,14 +592,8 @@ def block(c):
             out.append("PRICE: the PCN index cannot be read (state %s). Services credit $%s per PCN."
                        % (ist, n(pv["credit"], 6)))
         if ix_ok or not in_use:
-            out.append("MARKET SELL PRICE (what market.pc.am charges; it never credits anything): $%s. "
-                       "wPCN pool spot $%s -- the pool is NOT an input to the PCN price."
-                       % (n(pv["sell"], 6), n(pv["pool_spot"], 6)))
-        else:
-            # market.pc.am closes when the index is unknown; a remembered sale
-            # price here would contradict the MARKET.PC.AM line below.
-            out.append("MARKET SELL PRICE: not quoted while the PCN index is unknown -- market.pc.am "
-                       "does not sell without it.")
+            out.append("wPCN pool spot $%s -- the pool is NOT an input to the PCN price."
+                       % n(pv["pool_spot"], 6))
         if pv["buyback_open"] is None:
             # The minimal body does not carry the flag and /detail could not be
             # read. Unknown -- which must not come out as "open".
@@ -622,10 +613,17 @@ def block(c):
         hb = x.get("houseBid", {})
         st = x.get("stats", {})
         ref = x.get("referral", {})
-        out.append("EXCHANGE exchange.pc.am is %s. This is where PCN can actually be sold for "
-                   "dollars. Trading fee %s%% per side. Order size $%s to $%s, at most %s PCN."
+        maker_pct = f.get("makerPercent")
+        taker_pct = f.get("takerPercent")
+        if maker_pct is not None and taker_pct is not None and str(maker_pct) != str(taker_pct):
+            fee_text = "Trading fee %s%% maker / %s%% taker." % (maker_pct, taker_pct)
+        else:
+            fee_val = taker_pct if taker_pct is not None else f.get("tradePercentEachSide")
+            fee_text = "Trading fee %s%% per side." % fee_val
+        out.append("EXCHANGE exchange.pc.am is %s. This is where PCN is bought and sold for "
+                   "USD/USDT (direct buying on market.pc.am has merged into exchange.pc.am). %s Order size $%s to $%s, at most %s PCN."
                    % ("OPEN" if x.get("exchangeOpen") else "CLOSED",
-                      f.get("tradePercentEachSide"), n(lim.get("minOrderUsd"), 2),
+                      fee_text, n(lim.get("minOrderUsd"), 2),
                       n(lim.get("maxOrderUsd"), 2), n(lim.get("maxOrderPcn"), 0)))
         # Two floors since 2026-09-23 -- BNB Smart Chain's is lower. An exchange
         # that does not send the second one has only the first.
@@ -668,28 +666,9 @@ def block(c):
                        % (n(ref.get("rewardPcn"), 0), n(ref.get("minDepositUsd"), 2),
                           ref.get("holdDays")))
 
-    if "ladder" in bad:
-        out.append("MARKET.PC.AM: UNREADABLE (%s)" % bad["ladder"])
-    else:
-        la = d["ladder"]
-        if la.get("pricingMode") == "index":
-            # Since 2026-09-25: one flat price, the PCN index plus a premium. No
-            # price (index unknown or stale) means the market is closed, and that
-            # must never be rendered as a number.
-            if la.get("priceUnavailable") or la.get("marginalPrice") is None:
-                out.append("MARKET.PC.AM: no sale price right now (%s) -- do not quote one."
-                           % (la.get("priceUnavailable") or "nothing left to sell"))
-            else:
-                out.append("MARKET.PC.AM sells at $%s per PCN, one flat price for any order size "
-                           "(the PCN index plus %s%%), %s PCN left of %s, orders $%s to $%s."
-                           % (n(la.get("marginalPrice"), 6), n(la.get("premiumPct")),
-                              n(la.get("remainingPcn"), 0), n(la.get("totalPcn"), 0),
-                              n(la.get("minOrderUsd"), 0), n(la.get("maxOrderUsdNow"), 0)))
-        else:
-            out.append("MARKET.PC.AM ladder: $%s per PCN, %s PCN left of %s, orders $%s to $%s."
-                       % (n(la.get("marginalPrice"), 6), n(la.get("remainingPcn"), 0),
-                          n(la.get("totalPcn"), 0), n(la.get("minOrderUsd"), 0),
-                          n(la.get("maxOrderUsdNow"), 0)))
+    out.append("MARKET.PC.AM: direct sales have merged into https://exchange.pc.am "
+               "(visiting market.pc.am redirects buyers to exchange.pc.am; market.pc.am remains "
+               "online only for shared account sign-in/SSO and past order history).")
 
     wd = d.get("withdrawals")
     if isinstance(wd, dict):
@@ -709,12 +688,15 @@ def block(c):
         # containing an 0x address, so a bot that obeyed this line by quoting it
         # would have been silenced -- the same feed-vs-guard contradiction that
         # killed the pool answers on 2026-09-21.
-        out.append("If somebody says a withdrawal failed: every payout the exchange has sent has "
-                   "confirmed successfully so far. Ask them for the transaction id and which "
-                   "network, and say it will be checked -- do NOT tell them it failed, and do "
-                   "NOT guess. USDT on BNB Smart Chain is a TOKEN: a wallet that has not added "
-                   "USDT on BNB Smart Chain from its own token list shows nothing, which is the "
-                   "usual cause of 'it never arrived'. Do not give a contract address.")
+        out.append("If somebody says a PAID withdrawal failed or never arrived on-chain: every "
+                   "payout the exchange has sent has confirmed successfully so far. Ask them for "
+                   "the transaction id and which network, and say it will be checked -- do NOT "
+                   "tell them it failed, and do NOT guess. (If their withdrawal is still "
+                   "'requested' / unpaid in the weekend batch queue, it has no txid yet -- never "
+                   "ask for a txid for an unpaid pending withdrawal.) USDT on BNB Smart Chain is "
+                   "a TOKEN: a wallet that has not added USDT on BNB Smart Chain from its own "
+                   "token list shows nothing, which is the usual cause of 'it never arrived'. Do "
+                   "not give a contract address.")
 
     # ── supply ────────────────────────────────────────────────────────────
     su = d.get("supply")

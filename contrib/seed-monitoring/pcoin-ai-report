@@ -21,14 +21,23 @@ last_run=None, not 0; the panel renders that as an em-dash. A counter that
 cannot be read is omitted entirely rather than sent as 0, because a zero on a
 page is a claim and this script would be making it up.
 """
+import hashlib
 import json
 import os
+import re
+import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 CONF = os.environ.get("JOBS_REPORT_CONF", "/etc/pcoin/jobs-report.conf")
+CATALOG_CACHE = os.environ.get("AI_MODEL_CATALOG_CACHE", "/var/lib/pcoin-group-answer/model-catalog.json")
+ADMIN_SYNC = os.environ.get("AI_ADMIN_SYNC", "/var/lib/pcoin-group-answer/admin-sync.json")
+CATALOG_TTL = 0  # always fetch fresh from OonaCode /v1/models (cache used only on fetch error)
+
+MODEL_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$")
 
 
 def conf():
@@ -68,7 +77,7 @@ def read_kv(path):
     return out
 
 
-def read_text(path, cap=60000):
+def read_text(path, cap=500000):
     """The whole file, or None. Never a truncated file pretending to be whole --
     a prompt shown half is a prompt somebody will reason about wrongly."""
     try:
@@ -76,7 +85,142 @@ def read_text(path, cap=60000):
             t = fh.read()
     except OSError:
         return None
-    return t if len(t) <= cap else t[:cap] + "\n\n" + "[TRUNCATED at %d characters]" % cap
+    if len(t) <= cap:
+        return t
+    return t[:cap] + "\n\n" + "[TRUNCATED at %d characters]" % cap
+
+
+def _cfg_int(c, key, default):
+    raw = (c or {}).get(key)
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        return int(str(raw).strip())
+    except ValueError:
+        return default
+
+
+def _ordered_models(c):
+    out = []
+    for key in ("OONA_MODEL", "OONA_MODEL_FALLBACK"):
+        for item in ((c or {}).get(key) or "").split(","):
+            m = item.strip()
+            if m and m not in out:
+                out.append(m)
+    return out
+
+
+def _models_url(api_url):
+    u = urllib.parse.urlsplit(api_url or "https://api.oonacode.oonak.ai/v1/messages")
+    base = "%s://%s" % (u.scheme or "https", u.netloc or "api.oonacode.oonak.ai")
+    return base + "/v1/models"
+
+
+def _is_chat_model(entry):
+    """Trust OonaCode's own API modality field: keep every chat/text model without manual name filtering."""
+    if not isinstance(entry, dict):
+        return False
+    mid = str(entry.get("id") or "").strip()
+    if not mid or not MODEL_ID_RE.match(mid):
+        return False
+    mod = str(entry.get("modality") or "").strip().lower()
+    return mod in ("chat", "text")
+
+
+def fetch_model_catalog(api_url, api_key, force=False):
+    """Return (models_list, fetched_iso, error_str). Uses cache unless stale or forced."""
+    cached = None
+    try:
+        with open(CATALOG_CACHE, encoding="utf-8") as fh:
+            cached = json.load(fh)
+    except (OSError, ValueError):
+        cached = None
+
+    now = time.time()
+    if not force and isinstance(cached, dict) and isinstance(cached.get("models"), list):
+        if cached["models"] and now - float(cached.get("ts") or 0) < CATALOG_TTL:
+            return cached["models"], cached.get("at"), None
+
+    if not api_key:
+        if cached and cached.get("models"):
+            return cached["models"], cached.get("at"), "no API key"
+        return None, None, "no API key"
+
+    url = _models_url(api_url)
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Authorization": "Bearer " + api_key,
+            "x-api-key": api_key,
+            "User-Agent": "pcoin-ai-report/1.0",
+        },
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            body = json.loads(r.read().decode("utf-8"))
+        raw = body.get("data") if isinstance(body, dict) else body
+        if not isinstance(raw, list):
+            raise ValueError("unexpected /v1/models payload")
+        models = []
+        seen = set()
+        for entry in raw:
+            if not _is_chat_model(entry):
+                continue
+            mid = str(entry["id"]).strip()
+            if mid in seen:
+                continue
+            seen.add(mid)
+            label = str(entry.get("display_name") or entry.get("name") or mid).strip() or mid
+            row = {
+                "id": mid,
+                "label": label,
+                "available": entry.get("available") is not False,
+                "modality": str(entry.get("modality") or "chat").strip().lower(),
+            }
+            pr = entry.get("pricing")
+            if isinstance(pr, dict) and (pr.get("input_per_mtok") is not None or pr.get("output_per_mtok") is not None):
+                row["pricing"] = {
+                    "input_per_mtok": pr.get("input_per_mtok"),
+                    "output_per_mtok": pr.get("output_per_mtok"),
+                }
+            models.append(row)
+        at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+        rec = {"ts": int(now), "at": at, "models": models}
+        try:
+            os.makedirs(os.path.dirname(CATALOG_CACHE), exist_ok=True)
+            tmp = CATALOG_CACHE + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(rec, fh, indent=2)
+            os.replace(tmp, CATALOG_CACHE)
+        except OSError:
+            pass
+        return models, at, None
+    except Exception as e:
+        err = "%s: %s" % (type(e).__name__, str(e)[:120])
+        if cached and cached.get("models"):
+            return cached["models"], cached.get("at"), err
+        return None, None, err
+
+
+def _timer_active(unit):
+    try:
+        r = subprocess.run(
+            ["systemctl", "is-active", unit],
+            capture_output=True, text=True, timeout=5,
+        )
+        return r.stdout.strip() == "active"
+    except Exception:
+        return None
+
+
+def _read_sync():
+    try:
+        with open(ADMIN_SYNC, encoding="utf-8") as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) else None
+    except (OSError, ValueError):
+        return None
 
 
 def read_actions(path, n=120):
@@ -104,7 +248,7 @@ def mtime(path):
         return None
 
 
-def agents():
+def agents(refresh_models=False):
     found = []
 
     # ---- the group answer bot ------------------------------------------
@@ -117,12 +261,42 @@ def agents():
             a["model"] = c["OONA_MODEL"]
         if c.get("OONA_MODEL_FALLBACK"):
             a["fallback"] = c["OONA_MODEL_FALLBACK"]
-        if c.get("ANSWER_MODE"):
-            # "live" posts to the group; anything else drafts and holds.
-            a["live"] = c["ANSWER_MODE"].lower() == "live"
+        a["models"] = _ordered_models(c)
+        mode = (c.get("ANSWER_MODE") or "shadow").lower()
+        a["mode"] = mode
+        # "live" posts to the group; anything else drafts and holds.
+        a["live"] = (mode == "live")
+        a["settings"] = {
+            "mode": mode,
+            "max_per_run": _cfg_int(c, "ANSWER_MAX_PER_RUN", 3),
+            "user_cooldown": _cfg_int(c, "ANSWER_USER_COOLDOWN", 300),
+            "per_user_hour": _cfg_int(c, "ANSWER_PER_USER_HOUR", 2),
+            "per_hour": _cfg_int(c, "ANSWER_PER_HOUR", 10),
+            "max_age_seconds": _cfg_int(c, "ANSWER_MAX_AGE", 6 * 3600),
+            "max_tokens": _cfg_int(c, "ANSWER_MAX_TOKENS", 3000),
+        }
         ts = mtime("/etc/pcoin/group-answer.conf")
         if ts:
             a["config_at"] = ts
+
+        t_act = _timer_active("pcoin-group-answer.timer")
+        if t_act is not None:
+            a["timer_active"] = t_act
+
+        cat_models, cat_at, cat_err = fetch_model_catalog(
+            c.get("OONA_API_URL", ""), c.get("OONA_API_KEY", ""),
+            force=refresh_models,
+        )
+        if cat_models is not None:
+            a["available_models"] = cat_models
+        if cat_at:
+            a["models_at"] = cat_at
+        if cat_err:
+            a["models_error"] = cat_err
+
+        sync = _read_sync()
+        if sync is not None:
+            a["sync"] = sync
 
         # THE PROMPT ITSELF. The owner asked to see "the promt that we provide to
         # AI to work with", and he is right to: the prompt IS the agent's
@@ -132,6 +306,8 @@ def agents():
         if prompt is not None:
             a["prompt"] = prompt
             a["prompt_at"] = mtime("/opt/pcoin-answer/prompt.md")
+            a["prompt_truncated"] = prompt.endswith("]") and "[TRUNCATED at " in prompt[-64:]
+            a["prompt_sha256"] = hashlib.sha256(prompt.encode("utf-8")).hexdigest()[:12]
         # Whether the off switch is currently set. Reported as an observation of
         # the flag file, not as a repeat of what the panel asked for -- so the
         # page can show "requested off, still running" if they ever disagree.
@@ -147,6 +323,8 @@ def agents():
             # counter must reach the panel as absent, never as zero.
             if isinstance(st.get("answered"), int):
                 a["answered"] = st["answered"]
+            if isinstance(st.get("queued"), int):
+                a["queued"] = st["queued"]
             if isinstance(st.get("held"), int):
                 a["held"] = st["held"]
             if isinstance(st.get("handled"), dict):
@@ -186,7 +364,7 @@ def main():
     host = os.environ.get("JOBS_REPORT_HOST", c.get("JOBS_REPORT_HOST", ""))
     url = base.replace("/ingest/jobs", "/ingest/ai")
 
-    found = agents()
+    found = agents(refresh_models=("--refresh-models" in sys.argv))
     payload = {"host": host, "hostname": os.uname().nodename, "agents": found}
 
     if "--dry" in sys.argv:

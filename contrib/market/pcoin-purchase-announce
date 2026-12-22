@@ -397,6 +397,7 @@ def main():
             break
         sp.remove(name)
         log("queued purchase-%s for %s (N=%d): %s" % (oid, DEST, n, detail))
+        subprocess.run([APPROVE, "tick"], capture_output=True, text=True, timeout=60)
 
     for mtime, oid, why in held:
         log("holding purchase-%s: the purchase count cannot be read (%s)" % (oid, why))

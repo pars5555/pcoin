@@ -16,12 +16,14 @@ import types
 HERE = os.path.dirname(os.path.abspath(__file__))
 tmp = tempfile.mkdtemp()
 os.environ["APPROVE_QUEUE"] = os.path.join(tmp, "queue.json")
+os.environ["DISCORD_CONF"] = os.path.join(tmp, "no-discord.conf")
 loader = importlib.machinery.SourceFileLoader("approve", os.path.join(HERE, "pcoin-approve"))
 spec = importlib.util.spec_from_loader(loader.name, loader)
 ap = importlib.util.module_from_spec(spec)
 loader.exec_module(ap)
 
 SENT = []
+DC_SENT = []
 
 
 def fake_api(token, method, params=None, files=None, timeout=None, **kw):
@@ -29,8 +31,14 @@ def fake_api(token, method, params=None, files=None, timeout=None, **kw):
     return {"ok": True, "result": {"message_id": 1000 + len(SENT)}}
 
 
+def fake_dc_publish(dest, item):
+    DC_SENT.append((dest, item.get("id"), item.get("source")))
+    return "dc-test-%d" % len(DC_SENT)
+
+
 OPS = []
 ap.api = fake_api
+ap.dc_publish = fake_dc_publish
 ap.conf = lambda: {"TELEGRAM_TOKEN": "test"}
 ap.notify_ops = lambda *a, **k: OPS.append((a, k))
 FAILS = []
@@ -174,13 +182,29 @@ check(ap.forbidden_name_in("see check\u200ber.pc.am") == "checker.pc.am",
 check(ap.forbidden_name_in("see checker[.]pc[.]am") == "checker.pc.am",
       "defanged [.] dots do not bypass forbidden_name_in")
 
-# Channel (@PCoinPCN) submissions must always hold for explicit owner approval.
+# Channel (@PCoinPCN) submissions from non-auto sources must always hold for explicit owner approval.
 a_chan = types.SimpleNamespace(dest="channel", text="Official release notes.", caption="",
                                photo=None, key="k-chan-1", reply_to="", source="pcoin-announce",
                                markdown=False, hold="")
 ap.cmd_submit(a_chan)
 chan_item = [i for i in ap.load()["items"] if i.get("key") == "k-chan-1"][0]
-check(bool(chan_item["hold"]), "a channel announcement automatically gets a hold so it never auto-publishes")
+check(bool(chan_item["hold"]), "a non-auto channel announcement automatically gets a hold so it never auto-publishes")
+
+# Fixed-template payment/purchase announcements auto-confirm and publish with no owner confirmation gate.
+for src, key in (("pcoin-payout-announce", "k-auto-payout"), ("exchange-purchase", "k-auto-exch"), ("market-purchase", "k-auto-mkt")):
+    a_pay = types.SimpleNamespace(dest="channel", text="Paid out test %s" % src, caption="",
+                                  photo=None, key=key, reply_to="", source=src,
+                                  markdown=False, hold="")
+    ap.cmd_submit(a_pay)
+    it = [i for i in ap.load()["items"] if i.get("key") == key][0]
+    check(it["hold"] == "", "%s to channel gets no hold" % src)
+SENT.clear()
+ap.cmd_tick(None)
+d_after = ap.load()
+for src, key in (("pcoin-payout-announce", "k-auto-payout"), ("exchange-purchase", "k-auto-exch"), ("market-purchase", "k-auto-mkt")):
+    it = [i for i in d_after["items"] if i.get("key") == key][0]
+    check(it["state"] in ("confirmed", "published"), "%s auto-confirms without owner approval (%s)" % (src, it["state"]))
+    check(it.get("dm_message_id") is None, "%s never asks owner for approval" % src)
 
 print()
 print("%d FAILED" % len(FAILS) if FAILS else "ALL PASSED")

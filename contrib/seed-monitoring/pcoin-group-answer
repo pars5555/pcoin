@@ -550,6 +550,15 @@ def draft_link_allowed(raw_url):
     return False
 
 
+_NON_LATIN_RE = re.compile(
+    r"[\u0400-\u04ff\u0530-\u058f\u0590-\u05ff\u0600-\u06ff"
+    r"\u0900-\u097f\u0e00-\u0e7f\u10a0-\u10ff\u3040-\u30ff"
+    r"\u3400-\u9fff\uac00-\ud7af]"
+)
+_ASCII_LETTER_RE = re.compile(r"[A-Za-z]")
+_ENGLISH_LABEL_RE = re.compile(r"(?im)(?:^|\n)\s*english\s*:")
+
+
 def guard(text):
     """Return the reason this draft must not be posted, or None.
 
@@ -565,6 +574,15 @@ def guard(text):
         # it looks like an answer and is not one.
         return ("it ran to %d characters, over the %d-character limit for one "
                 "message" % (len(t), MAX_ANSWER_CHARS))
+    non_latin = len(_NON_LATIN_RE.findall(t))
+    if non_latin >= 8 and not _ENGLISH_LABEL_RE.search(t):
+        # Allow predominantly English replies that quote a few short non-Latin
+        # UI labels (e.g. "英语", "中文", "显示原文", "发送" on a translated
+        # browser screen), while still holding real non-English replies (even
+        # short ones accompanied by a long URL).
+        ascii_prose = len(_ASCII_LETTER_RE.findall(_DRAFT_URL_RE.sub("", t)))
+        if non_latin >= 20 or non_latin * 3 >= ascii_prose:
+            return "non-English reply missing required English: translation below"
     for found in RATE_RE.findall(text):
         if not rate_is_live(found):
             return 'a PCN rate we did not read live (%s)' % found.strip()

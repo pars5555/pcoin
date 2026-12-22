@@ -298,7 +298,7 @@ def main():
             source = "exchange-purchase"      # auto-published, like market purchases
         else:
             text = post_text(p, total)
-            source = "pcoin-payout-announce"  # still shown to the owner first
+            source = "pcoin-payout-announce"  # auto-published once verified on-chain (owner, 2026-12-14)
         if DRY:
             print("  would queue payout %s:\n%s\n" % (p["id"], text))
             done += 1
@@ -314,11 +314,14 @@ def main():
             break
         st["announced"].append(str(p["id"]))
         done += 1
-        print("  queued payout %s for approval" % p["id"])
+        print("  queued payout %s (%s) for auto-publish" % (p["id"], source))
 
     if not DRY and done:
         st["announced"] = st["announced"][-500:]
         save(st)
+        # Trigger pcoin-approve tick immediately so paid announcements go out
+        # right away instead of waiting for the next timer minute.
+        subprocess.run([APPROVE, "tick"], capture_output=True, text=True, timeout=60)
     print("  %d queued, %d waiting for the next run" % (done, max(0, len(fresh) - done)))
     if held:
         # Exit non-zero so a held post is not a quiet success in the journal.
