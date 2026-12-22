@@ -33,7 +33,7 @@ RAILS = "checker webbuilderbot aicontrol 3dmodels.pc.am portrait2video webai pcn
 FAKE_CLIENT = r"""#!/bin/bash
 me="${0##*/}"
 all="$*"
-{ printf 'CALL %s\n' "$me"; printf 'ARG %s\n' "$@"; printf 'PWD_ENV %s\n' "${MYSQL_PWD-}"; } >> "$FAKE/calls"
+{ printf 'CALL %s\n' "$me"; printf 'ARG %s\n' "$@"; printf 'PWD_ENV %s\n' "${MYSQL_PWD-}"; printf 'HOME_ENV %s\n' "$HOME"; } >> "$FAKE/calls"
 case " $* " in *" --config - "*) { printf 'CONFIG '; cat; } >> "$FAKE/calls" ;; esac
 while IFS=$'\t' read -r want answer; do
     ok=1
@@ -188,6 +188,9 @@ def hostile_login(tmp):
         check(not ran, "%s: no password was run as a command %s" % (script, ran))
         check(not wrong, "%s: the database got every password exactly as written %s" % (script, wrong))
         check(not shown, "%s: and never as an argument %s" % (script, shown))
+        homes = {l for c in b.calls.split("CALL ")[1:] if c.startswith("mysql")
+                 for l in c.split("\n") if l.startswith("HOME_ENV ")}
+        check(homes == {"HOME_ENV /nonexistent"}, "%s: root's own ~/.my.cnf cannot override it (%s)" % (script, homes))
     if os.path.exists("PWNED"):
         os.remove("PWNED")
 

@@ -86,8 +86,10 @@ env_login() {
   D=$(sed -n 's/^DB_NAME=//p' "$1" 2>/dev/null | head -1 | tr -d '\r')
   [ -n "$U" ] && [ -n "$D" ] || { U=""; P=""; D=""; }
 }
-# local_db <args...>  -- the client for a database on this host.
-local_db() { MYSQL_PWD="$P" mysql -h127.0.0.1 -u"$U" "$D" "$@"; }
+# local_db <args...>  -- the client for a database on this host. HOME points
+# nowhere: a ~/.my.cnf of root's would override the password in the environment.
+# The files under /etc/mysql are still read, some hosts need them to connect.
+local_db() { HOME=/nonexistent MYSQL_PWD="$P" mysql -h127.0.0.1 -u"$U" "$D" "$@"; }
 # m3_db <args...>  -- the client inside the 3dmodels database container, with the
 # root password read there. </dev/null, or docker eats the rest of this script.
 m3_db() {

@@ -301,8 +301,14 @@ else:
 }
 
 # mysql_q <user> <pass> <db> <sql>  -- one scalar, empty on any failure.
+#
+# HOME points nowhere on purpose: the environment counts for less than an option
+# file, so on a host where root has a ~/.my.cnf of its own that password would
+# be used instead of this one. The files under /etc/mysql still have to be read
+# (not --no-defaults): one host turns off a TLS check there that its database
+# cannot pass.
 mysql_q() {
-    MYSQL_PWD="$2" mysql -h127.0.0.1 -u"$1" "$3" -N -B --raw -e "$4" 2>/dev/null
+    HOME=/nonexistent MYSQL_PWD="$2" mysql -h127.0.0.1 -u"$1" "$3" -N -B --raw -e "$4" 2>/dev/null
 }
 
 # sqlite_q <dbfile> <sql>  -- one scalar, empty on any failure.
