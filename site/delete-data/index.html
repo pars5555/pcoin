@@ -94,7 +94,7 @@
     <p>To erase all local wallet data from your device:</p>
     <ul>
       <li><strong>Android (PCoin Wallet / PCoin Miner):</strong> Open Android <em>Settings &rarr; Apps &rarr; PCoin Wallet &rarr; Storage &rarr; Clear data</em>, or uninstall the app.</li>
-      <li><strong>Windows:</strong> Uninstall from Windows Settings (or run the uninstaller) and, if you wish to remove the blockchain and wallet directory completely, delete <code>%LOCALAPPDATA%\PCoinWallet</code> and/or <code>%LOCALAPPDATA%\PCoin</code> after moving or backing up your funds.</li>
+      <li><strong>Windows:</strong> Uninstall from Windows Settings (or run the uninstaller). It first copies your wallet files into your user folder, into a folder whose name starts with <code>PCoin-wallet-backup</code> or <code>PCoinWallet-backup</code>. To leave nothing behind, delete that folder too, and <code>%LOCALAPPDATA%\PCoin</code> if you have one, after moving or backing up your funds.</li>
       <li><strong>Linux:</strong> Stop <code>bitcoind</code> and remove <code>~/.pcoin</code> after backing up your wallet.</li>
     </ul>
     <p>Note: Transactions already confirmed on the public PCoin peer-to-peer blockchain are part of an open cryptographic ledger replicated across independent nodes worldwide and cannot be deleted by anyone.</p>

@@ -172,6 +172,10 @@
 
         <h3>Uninstall</h3>
 <pre><code>irm https://pc.am/dl/uninstall.ps1 | iex</code></pre>
+        <p class="muted">It copies your wallet to your user folder first and deletes only what PCoin
+        made. With v1.5.0 or older, use this line and not Settings → Apps: the uninstaller stored on
+        your PC is as old as your version, and up to v1.5.0 it misses a wallet that is kept under
+        <code>data\wallets</code>.</p>
       </section>
 
       <!-- ================= LINUX ================= -->
