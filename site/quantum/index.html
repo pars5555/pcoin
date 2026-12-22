@@ -94,7 +94,7 @@
     vertical-align:top;
   }
   table.spec th{color:var(--dim);font-weight:600;width:32%}
-  table.spec td{color:var(--muted)}
+  table.spec td{color:var(--muted);overflow-wrap:anywhere}
 
   .pill{font-size:.68rem;letter-spacing:.08em;text-transform:uppercase;font-weight:700;
         padding:3px 9px;border-radius:999px;border:1px solid var(--line);color:var(--dim);
@@ -142,9 +142,11 @@
       <p>No PCoin wallet has been compromised. Mainnet SegWit v2 Post-Quantum activation is scheduled at
       block <strong><code>24,000</code></strong> (~30 days of lead time). Wallets intentionally stay on
       <code>pc1q…</code> until block <code>24,000</code> is reached.</p>
-      <p><b>Smooth upgrade for everyone:</b> This is a backwards-compatible soft fork. <b>Old miners</b>
-      (XMRig, SRBMiner, older Windows/Android/Linux miners) and <b>existing <code>pc1q…</code> wallets</b>
-      keep working uninterrupted before and after block <code>24,000</code> &mdash; there is no forced cutoff.</p>
+      <p><b>You run a node, mine solo or run a pool? Update to v1.5.0 or newer before block
+      <code>24,000</code>.</b> <a href="#nodes">Why, and how to check</a>.</p>
+      <p><b>Everybody else:</b> this is a backwards-compatible soft fork. Miners in a pool and
+      <b>existing <code>pc1q…</code> wallets</b> keep working before and after block <code>24,000</code>
+      &mdash; there is no forced cutoff.</p>
     </div>
 
     <div class="card">
@@ -186,16 +188,33 @@
       <ul>
         <li><b>Core consensus, NIST-verified SLH-DSA &amp; node wallet (<code>pqv2()</code>)</b> <span class="pill done">Built &amp; Tested</span></li>
         <li><b>Mining pool, block explorer, API, wrap desk &amp; cold-vault sweep tools</b> <span class="pill done">Built &amp; Tested</span></li>
-        <li><b>Windows, Android, iOS &amp; macOS wallet support + 1-click migration</b> <span class="pill done">Built &amp; Verified</span></li>
+        <li><b>Windows and Android wallets + 1-click migration</b> <span class="pill done">Built &amp; Verified</span>
+          (iPhone and Mac code is written; there is no app for them yet)</li>
         <li><b>Testnet activation (height <code>1</code>) &amp; multi-component E2E rehearsal</b> <span class="pill done">Passed</span></li>
         <li><b>Mainnet activation at block <code>24,000</code> (~early January 2027) &amp; release rollout</b> <span class="pill wip">Scheduled</span></li>
       </ul>
     </div>
 
-    <div class="card">
-      <h2>Old miners &amp; existing wallets keep working</h2>
+    <div class="card" id="nodes">
+      <h2>Nodes, solo miners and pools: update before block <code>24,000</code></h2>
+      <p>A node older than v1.5.0 keeps running, but it cannot check the new signatures. If a block ever
+      carries a forged <code>pc1z…</code> payment, updated nodes refuse that block and an older node
+      accepts it &mdash; and every block the older node then mines on top of it is lost. The more of
+      the network checks the rule, the safer every <code>pc1z…</code> address is.</p>
       <ul>
-        <li><b>Pool miners (XMRig, SRBMiner, older Windows/Android/Linux miners):</b> Nothing changes in the RandomX Stratum protocol. Existing miners paying to <code>pc1q…</code> keep hashing and earning payouts normally both before and after block <code>24,000</code>.</li>
+        <li><b>Windows:</b> the update button in the miner window, or the install line on the
+          <a href="/mining/">mining page</a> again. Your wallet and settings stay.</li>
+        <li><b>Linux:</b> <code>curl -fsSL https://pc.am/dl/install.sh | sudo sh</code></li>
+        <li><b>Any other node:</b> the v1.5.0 files on <a href="/download/">pc.am/download</a>.</li>
+        <li><b>To check:</b> <code>bitcoin-cli getdeploymentinfo</code> lists <code>pqv2</code> with height
+          <code>24000</code>. A node that does not list it does not know the rule.</li>
+      </ul>
+    </div>
+
+    <div class="card">
+      <h2>Pool miners &amp; existing wallets keep working</h2>
+      <ul>
+        <li><b>Pool miners (SRBMiner-Multi, older Windows/Android/Linux miners):</b> Nothing changes in the RandomX Stratum protocol. Existing miners paying to <code>pc1q…</code> keep hashing and earning payouts normally both before and after block <code>24,000</code>.</li>
         <li><b>Existing <code>pc1q…</code> wallets:</b> Your old <code>pc1q…</code> addresses stay valid and spendable &mdash; there is no forced deadline or loss of funds if you upgrade later.</li>
         <li><b>When you are ready after block <code>24,000</code>:</b> Upgrade your wallet, keep your same 12/24-word recovery phrase, and use the built-in <em>Move to Quantum-Resistant (pc1z)</em> button at your own pace.</li>
       </ul>
@@ -206,7 +225,7 @@
       <p><b>Wait until block <code>24,000</code> activates before sending mainnet PCN to a <code>pc1z…</code> address.</b>
       Updated wallets automatically stay on <code>pc1q…</code> beforehand and unlock <code>pc1z…</code> at block <code>24,000</code>:</p>
       <ol>
-        <li><b>Update your PCoin wallet</b> (Windows, Android, iOS, macOS, or full node) from <a href="/download/">pc.am/download</a> or the official app stores.</li>
+        <li><b>Update your PCoin wallet</b> (Windows, Android or a full node) from <a href="/download/">pc.am/download</a> or Google Play.</li>
         <li><b>Your existing 12/24-word recovery phrase stays compatible</b> &mdash; upgraded wallets derive both your old <code>pc1q…</code> addresses and your new quantum-resistant <code>pc1z…</code> addresses from the same words.</li>
         <li><b>Move your coins to <code>pc1z…</code></b> using the built-in <em>Move to Quantum-Resistant (pc1z)</em> button (or by sending your balance to a new <code>pc1z…</code> receive address).</li>
         <li><b>Update mining payout addresses</b> to <code>pc1z…</code> once the pool enables post-activation <code>pc1z…</code> payouts automatically.</li>

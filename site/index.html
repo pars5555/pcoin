@@ -785,28 +785,20 @@
               than a theoretical one. A pool holding a majority of the network <i>is</i> the 51% problem
               it was meant to reduce. We publish the pool’s hashrate and the network’s at
               <a href="https://pool.pc.am/api/pools" rel="noopener">pool.pc.am/api/pools</a>, so its share is
-              checkable rather than claimed, and we would rather see a second pool run by somebody
-              else than grow this one. The pool&rsquo;s full source is in this project&rsquo;s
+              checkable rather than claimed, and we would rather see pools run by other people grow
+              than our own. The pool&rsquo;s full source is in this project&rsquo;s
               repository, and there is a guide to running one:
               <a href="https://github.com/pars5555/pcoin/blob/main/contrib/pool/RUNNING-A-POOL.md" rel="noopener">RUNNING-A-POOL.md</a>.
-              We mean that literally &mdash; nothing is held back, and a second pool helps us
+              We mean that literally &mdash; nothing is held back, and another pool helps us
               more than it costs us.
             </p>
           </div>
         </div>
       </div>
 
-      <div class="honest-box" style="max-width:100%;margin-top:22px;border-color:rgba(45,212,191,.4)">
-        <b>There are other pools now, and we did not build them.</b>
-        <p style="margin:10px 0 0">
-          Everything above says we would rather see a pool run by somebody else than grow
-          ours. Somebody did.
-        </p>
-        <pre style="margin:10px 0 0;padding:12px 14px;overflow-x:auto;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid var(--line-soft)"><code>stratum  pcoin.aioncore.pro:3333   RandomX, PPLNS, no registration
-fee      1% for the first 15 days, then 2%
-stats    <a href="https://pcoin.aioncore.pro/">pcoin.aioncore.pro</a>
-
-stratum  pcoin.chatlab.rocks:3333  RandomX, PPLNS, no registration
+      <div class="honest-box" id="pools" style="max-width:100%;margin-top:22px;border-color:rgba(45,212,191,.4)">
+        <b>Pools you can join. Other people run them.</b>
+        <pre style="margin:10px 0 0;padding:12px 14px;overflow-x:auto;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid var(--line-soft)"><code>stratum  pcoin.chatlab.rocks:3333  RandomX, PPLNS, no registration
 fee      1%
 stats    <a href="https://pcoin.chatlab.rocks/">pcoin.chatlab.rocks</a>
 
@@ -814,75 +806,67 @@ stratum  pcn.rabidmining.com:6333  RandomX, PPLNS, no registration
 fee      1%
 stats    <a href="https://pool.rabidmining.com/pcn">pool.rabidmining.com/pcn</a></code></pre>
         <p style="margin:10px 0 0">
-          <b>We do not run them and we cannot vouch for them.</b> For each one we have checked
-          that its stratum accepts a login from outside, answers with the <code>rx/pcoin</code>
-          algorithm, and hands out work for the height above our own tip &mdash; so it is
-          building on this chain and is current. Their blocks are on this chain too, paying miners
-          who are not us, and each statistics page answers at its own name, with TLS.
-          Mine there with the same judgement you
-          would apply to any pool holding your shares before it pays them.
+          <b>We do not run them and we cannot vouch for them.</b> On 22 December 2026 we checked from
+          outside that each one accepts a login, answers with the <code>rx/pcoin</code> algorithm, and
+          hands out work for the height above our own tip &mdash; so it is building on this chain and is
+          current. Mine there with the same judgement you would apply to any pool holding your shares
+          before it pays them. AionCore, the first independent pool, was listed here too; that day it
+          did not answer.
         </p>
         <p style="margin:10px 0 0">
-          We are listing it anyway, and the reason is the paragraph above it: a chain where one
-          party could reorganise the ledger is not decentralised, and on this network that party
-          is currently <i>us</i>. Splitting the hashrate costs us fee income and is worth more
-          than the fee income. If you are choosing a pool and have no other reason to prefer one,
-          prefer one of these.
+          If you have no other reason to prefer one, <b>take the smaller one</b>. A chain where one party
+          finds most of the blocks is not decentralised, whoever that party is. Who finds how many today
+          is on the <a href="/mining/#blocks">mining page</a>.
         </p>
       </div>
 
       <div class="honest-box" style="max-width:100%;margin-top:22px;border-color:rgba(45,212,191,.4)">
-        <b>The pool is open. One line to join.</b>
+        <b>Our own two pools take no new miners for now.</b>
         <p style="margin:10px 0 0">
-          You do not need separate mining software — it is built into the PCoin node. You do need
-          a <b>recent enough node</b>: <code>startpoolmining</code> ships from <b>v1.3.0</b>, and
-          <b>both</b> the node and <code>bitcoin-cli</code> must be that version or newer. An older
-          CLI sends the thread count as text and the call fails with a type error, even against a
-          new node. If in doubt, reinstall from the <a href="#download">Download section below</a>.
+          <code>pool.pc.am</code> and <code>pool2.pc.am</code> closed to new addresses on
+          5 December 2026, because together they had found just over half of the blocks in 30 days.
+          An address they do not know is refused when it logs in. Miners who were there before carry on
+          as usual, on either of the two; each pool keeps its own share ledger and pays only the shares
+          sent to it. Both open again once our 30-day share is comfortably below 45% &mdash;
+          <a href="https://github.com/pars5555/pcoin/blob/main/doc/DECENTRALIZATION.md" rel="noopener">the rule and the reasons</a>.
         </p>
-        <p style="margin:12px 0 4px"><b>Windows — nothing installed yet?</b> One line does everything: it installs the node, waits for it to sync, asks where to pay you, and starts mining.</p>
+      </div>
+
+      <div class="honest-box" style="max-width:100%;margin-top:22px;border-color:rgba(45,212,191,.4)">
+        <b>Start mining. One line installs everything.</b>
+        <p style="margin:10px 0 0">
+          You do not need separate mining software &mdash; it is built into the PCoin node.
+        </p>
+        <p style="margin:12px 0 4px"><b>Windows</b></p>
         <pre style="margin:0;padding:12px 14px;overflow-x:auto;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid var(--line-soft)"><code>irm https://pc.am/dl/install.ps1 | iex</code></pre>
-        <p style="margin:8px 0 0;font-size:.93em;opacity:.85">It creates a wallet for you, benchmarks your CPU and settles on the fastest core count on its own, then starts mining &mdash; there is nothing to fill in. Approve the <b>User Account Control</b> box to install into <code>C:\PCoin</code> (decline it and it installs to your user folder instead; both work the same). It will not begin mining until the node has finished syncing, because blocks mined on an unsynced node are orphaned and pay nothing. Afterwards, open the tray and write down your <b>recovery phrase</b> &mdash; it is the only way to recover your coins if Windows is ever reinstalled.</p>
-        <p style="margin:14px 0 4px"><b>Windows — already installed?</b> Then call it directly. The binaries keep their upstream
-        names, and the install directory depends on whether the installer had administrator rights:</p>
-        <pre style="margin:0;padding:12px 14px;overflow-x:auto;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid var(--line-soft)"><code>$P = if (Test-Path C:\PCoin\bitcoin-cli.exe) { 'C:\PCoin' } else { "$env:LOCALAPPDATA\PCoin" }
+        <p style="margin:8px 0 0;font-size:.93em;opacity:.85">It installs the node and the miner app, creates a wallet for you, measures which number of cores is fastest on your CPU, and mines <b>solo</b> &mdash; there is nothing to fill in. Approve the <b>User Account Control</b> box to install into <code>C:\PCoin</code> (decline it and it installs to your user folder instead; both work the same). It will not begin mining until the node has finished syncing, because blocks mined on an unsynced node are orphaned and pay nothing. Afterwards, open the miner window and write down your <b>recovery phrase</b> &mdash; it is the only way to recover your coins if Windows is ever reinstalled.</p>
+        <p style="margin:14px 0 4px"><b>Linux (Debian, Ubuntu)</b></p>
+        <pre style="margin:0;padding:12px 14px;overflow-x:auto;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid var(--line-soft)"><code>curl -fsSL https://pc.am/dl/install.sh | sudo sh</code></pre>
+        <p style="margin:8px 0 0;font-size:.93em;opacity:.85">It installs the node and the miner service, asks for your payout address and thread count, and mines <b>solo</b> as soon as the node has finished syncing. It carries on after a reboot. Other distributions, a terminal miner and a desktop app are on the <a href="/mining/">mining page</a>.</p>
+        <p style="margin:14px 0 4px"><b>A pool instead of solo?</b> Put the pool&rsquo;s address, for example <code>pcoin.chatlab.rocks:3333</code>, into the miner&rsquo;s settings:</p>
+        <pre style="margin:0;padding:12px 14px;overflow-x:auto;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid var(--line-soft)"><code>Windows  in the miner window: choose Pool, paste &lt;pool host&gt;:&lt;port&gt;, click Apply mining mode
+Linux    in /etc/pcoin/miner.conf: POOL_URL=&lt;pool host&gt;:&lt;port&gt;
+         then: sudo systemctl restart pcoin-miner
+Android  on the main screen: Mining pool</code></pre>
+        <p style="margin:8px 0 0;font-size:.93em;opacity:.85">With no pool set the Windows app and the Linux service mine solo. On Windows <b>paste</b> the address: typing in that box does not work in v1.5.0.</p>
+        <p style="margin:14px 0 4px"><b>By hand, on a node that is already running</b> (node and
+        <code>bitcoin-cli</code> both <b>v1.3.0</b> or newer &mdash; an older CLI fails with a type error).
+        On Windows the install folder depends on whether the installer had administrator rights; on Linux the
+        <code>.deb</code> installs the CLI as <code>pcoin-cli</code>:</p>
+        <pre style="margin:0;padding:12px 14px;overflow-x:auto;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid var(--line-soft)"><code># Windows
+$P = if (Test-Path C:\PCoin\bitcoin-cli.exe) { 'C:\PCoin' } else { "$env:LOCALAPPDATA\PCoin" }
 &amp; "$P\bitcoin-cli.exe" -datadir="$P\data" `
-  startpoolmining "pool.pc.am:3333" "&lt;your pc1q… address&gt;" 4</code></pre>
-        <p style="margin:14px 0 4px"><b>Linux — nothing installed yet?</b> Same idea, one command:</p>
-        <pre style="margin:0;padding:12px 14px;overflow-x:auto;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid var(--line-soft)"><code>curl -fsSL https://pc.am/dl/mine.sh | sudo sh</code></pre>
-        <p style="margin:8px 0 0;font-size:.93em;opacity:.85">It installs if needed, asks for your payout address and thread count, waits until the node has finished syncing, then starts mining and re-applies it after a reboot.</p>
-        <p style="margin:14px 0 4px"><b>Linux — already installed?</b> The <code>.deb</code> installs the CLI as
-        <code>pcoin-cli</code>:</p>
-        <pre style="margin:0;padding:12px 14px;overflow-x:auto;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid var(--line-soft)"><code>sudo -u pcoin pcoin-cli -datadir=/var/lib/pcoin \
-  startpoolmining "pool.pc.am:3333" "&lt;your pc1q… address&gt;" 4</code></pre>
+  startpoolmining "&lt;pool host&gt;:&lt;port&gt;" "&lt;your pc1q… address&gt;" 4
+
+# Linux
+sudo -u pcoin pcoin-cli -datadir=/var/lib/pcoin \
+  startpoolmining "&lt;pool host&gt;:&lt;port&gt;" "&lt;your pc1q… address&gt;" 4</code></pre>
         <p style="margin:10px 0 0">
           The last number is how many CPU threads to use; <code>0</code> means every core.
           <code>stopmining</code> stops it, and <code>startmining "&lt;your address&gt;" 4</code> puts
-          you back on solo.
+          you back on solo. <b>This lasts only until the next restart.</b> The Windows app and the Linux
+          service then go back to what is in their settings, so set the pool there if you want to keep it.
         </p>
-        <p style="margin:10px 0 0">
-          <b>There are two pools, on two different servers.</b> <code>pool.pc.am:3333</code> is the
-          primary; <code>pool2.pc.am:3333</code> runs the same software with the same 2% fee and the
-          same PPLNS payout, on another machine. If one is unreachable, use the other; a miner that
-          supports a failover pool should list both. Each pool keeps its own share ledger, so shares
-          you send to one are paid by that one.
-        </p>
-        <div class="honest-box" style="max-width:100%;margin-top:14px">
-          <b>That command does not survive a restart. Set it in the config too.</b>
-          <p style="margin:10px 0 0">
-            Both the Windows tray and the Linux service re-issue mining whenever the node restarts,
-            and what they re-issue is <b>solo</b> unless the config says otherwise. So a machine set
-            up with the command above mines for the pool until its first reboot and then quietly
-            goes back to paying its own address, with nothing anywhere saying so. Add one line:
-          </p>
-          <pre style="margin:10px 0 0;padding:12px 14px;overflow-x:auto;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid var(--line-soft)"><code>Linux    /etc/pcoin/miner.conf     POOL_URL=pool.pc.am:3333
-Windows  C:\PCoin\pcoin-tray.cfg   poolurl=pool.pc.am:3333</code></pre>
-          <p style="margin:10px 0 0">
-            Then <code>sudo systemctl restart pcoin-miner</code> on Linux, or restart the tray on
-            Windows. Leave the line out — or empty — and you stay on solo, which is the default and
-            what every existing install keeps.
-          </p>
-        </div>
         <p style="margin:10px 0 0">
           <b>It returns before it has connected.</b> The command answers immediately with a status of
           <code>starting</code>, which is not yet success. Run <code>getcpuminerinfo</code> a few
@@ -891,21 +875,21 @@ Windows  C:\PCoin\pcoin-tray.cfg   poolurl=pool.pc.am:3333</code></pre>
         </p>
         <p style="margin:10px 0 0">
           <b>Two things worth knowing.</b> The address is where the pool credits you — no wallet is
-          opened and <b>no private key is involved on that machine</b>. It must be a standard
+          opened and <b>no private key is involved on that machine</b>. Use a standard
           <code>pc1q…</code> address; taproot <code>pc1p…</code> addresses pass the node's own check
-          and are then refused by the pool. And unlike solo mining, <b>your node does not need to be
+          and are then refused by our pool software. And unlike solo mining, <b>your node does not need to be
           synced first</b>, because the pool supplies the block being worked on — verified by mining
           from a node at height 0 with no peers. Solo mining on an unsynced node is worse than slow:
           it builds on a chain your node has not verified, so anything it finds is thrown away.
         </p>
         <p style="margin:14px 0 4px"><b>Already run a mining rig? SRBMiner-Multi mines PCN directly.</b> From version <b>3.5.6</b> (17 August 2026)
         <a href="https://github.com/doktor83/SRBMiner-Multi/releases" rel="noopener">SRBMiner-Multi</a> carries a native <code>randompcn</code>
-        algorithm, so a Windows or Linux rig &mdash; or a HiveOS custom miner &mdash; can point at the pool with no PCoin node, no sync and
+        algorithm, so a Windows or Linux rig &mdash; or a HiveOS custom miner &mdash; can point at a pool with no PCoin node, no sync and
         no wallet on the machine:</p>
-        <pre style="margin:0;padding:12px 14px;overflow-x:auto;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid var(--line-soft)"><code>SRBMiner-MULTI --disable-gpu --algorithm randompcn --pool pool.pc.am:3333 --wallet &lt;your pc1q… address&gt; --cpu-threads 4</code></pre>
+        <pre style="margin:0;padding:12px 14px;overflow-x:auto;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid var(--line-soft)"><code>SRBMiner-MULTI --disable-gpu --algorithm randompcn --pool &lt;pool host&gt;:&lt;port&gt; --wallet &lt;your pc1q… address&gt; --cpu-threads 4</code></pre>
         <p style="margin:8px 0 0;font-size:.93em;opacity:.85">CPU only, like everything else on this chain. SRBMiner charges its own <b>0.85% developer fee</b> on this
-        algorithm, which goes to its author and not to us, on top of the pool&#39;s 2%. It is third-party software: take it only from its GitHub releases
-        page and check the published checksum. Verified 2 September 2026 &mdash; connects, receives work and has shares accepted.</p>
+        algorithm, which goes to its author and not to us, on top of the pool&#39;s fee. It is third-party software: take it only from its GitHub releases
+        page and check the published checksum. Verified against our own pool on 2 September 2026 &mdash; connects, receives work and has shares accepted.</p>
       </div>
 
       <div class="honest-box" style="max-width:100%;margin-top:22px">
@@ -935,7 +919,7 @@ Linux    pcoin-cli startmining &quot;&lt;your pc1q&hellip; address&gt;&quot; 4</
 
       <div class="split" style="margin-top:22px">
         <div class="col">
-          <h3 style="margin:0 0 8px">How it pays</h3>
+          <h3 style="margin:0 0 8px">How our pools pay</h3>
           <ul style="margin:0;padding-left:18px;line-height:1.7">
             <li><b>The pool never holds your coins.</b> You are paid as an output of the block you
               helped find — the chain pays you directly. There is no pool wallet, no private key on
@@ -1135,14 +1119,16 @@ Linux    pcoin-cli startmining &quot;&lt;your pc1q&hellip; address&gt;&quot; 4</
         neither do trades between linked accounts or accounts under three days old. It needs at least
         5 such trades, by 4 different people, worth $25 in all, within its window &mdash; 24 hours,
         widening to 72 and then 168 when trading is thin. It moves at most 2% per qualifying trade and
-        5% a day, never goes below $0.015 or above $0.10, and with no qualifying trades it holds its
-        last value. Read it live at
+        5% a day, and has had no fixed floor or ceiling since 4 October 2026. While there are too few
+        qualifying trades it <b>holds its last value</b>, for weeks if need be, so it can be far from
+        what people are paying in the order book at that moment. Look at both. Read it live at
         <a href="https://exchange.pc.am/api/index" rel="noopener">exchange.pc.am/api/index</a>, or at
         <a href="https://price.pc.am" rel="noopener">price.pc.am</a>, which relays it.
         <br><br>
-        <b>We quote on the same book.</b> A bot of ours sells PCN at the index plus 3%, up to $120 a day,
-        and buys PCN at 30% below the index, up to $50 a day in five $10 rounds (00:00, 04:48, 09:36,
-        14:24 and 19:12 UTC). Everything else is users trading with users. It is our venue, it is young
+        <b>We quote on the same book.</b> A bot of ours sells PCN a little above the index and buys a
+        small amount each day at prices well below it. We set those amounts and change them; what the
+        bot still buys today, and at what discount, is on the exchange&rsquo;s own page. Everything
+        else is users trading with users. It is our venue, it is young
         and thin, and nobody is obliged to buy from you: it is a place to sell, not a promise of a price.
       </div>
       <div class="cta-row" style="margin-bottom:22px">
@@ -1153,7 +1139,8 @@ Linux    pcoin-cli startmining &quot;&lt;your pc1q&hellip; address&gt;&quot; 4</
       <p class="lede" style="margin-top:0">
         You need a BSC wallet that can add a custom BEP-20 token &mdash; MetaMask on a phone works
         (open the redeem page inside the wallet's own browser). Never send wPCN to an exchange deposit
-        address: no exchange lists it. Both directions are done <b>by hand</b> &mdash; allow hours, not minutes.
+        address: no exchange lists it. Both directions are done <b>by hand</b> &mdash; allow hours, not minutes
+        &mdash; and <b>new wrapping, PCN to wPCN, has been paused since 6 October 2026</b>; redeeming is open.
         When redeeming, <b>return</b> the wPCN to the desk rather than burning it: the supply is fixed and
         cannot be minted, so a burn permanently shrinks what can ever be wrapped again; a return refills the
         desk's inventory and pays you the same PCN. Both routes are on the redeem page.
@@ -1165,7 +1152,7 @@ Linux    pcoin-cli startmining &quot;&lt;your pc1q&hellip; address&gt;&quot; 4</
             <tr><th>ElectrumX</th><td><code>electrum1.pc.am</code> &middot; <code>electrum2.pc.am</code> &mdash; SSL on 50002, WSS on 50004, TCP on 50001</td></tr>
             <tr><th>First atomic swap</th><td>100&nbsp;PCN traded for DOGE, non-custodially, settled on both chains &mdash; <a href="https://github.com/GLEECBTC/coins/blob/master/swaps/PCN-DOGE.md" rel="noopener">the five transactions</a></td></tr>
             <tr><th>wPCN on PancakeSwap</th><td>BEP-20 on BNB Smart Chain, <a href="https://bscscan.com/address/0x290A5779a419Cb9cB22fa087CDD1CD16dA2D95F1#code" rel="noopener">source verified</a> &mdash; <code>0x290A5779a419Cb9cB22fa087CDD1CD16dA2D95F1</code> &middot; <a href="https://pancakeswap.finance/swap?inputCurrency=0x55d398326f99059fF775485246999027B3197955&amp;outputCurrency=0x290A5779a419Cb9cB22fa087CDD1CD16dA2D95F1" target="_blank" rel="noopener">buy</a> or <a href="https://pancakeswap.finance/swap?inputCurrency=0x290A5779a419Cb9cB22fa087CDD1CD16dA2D95F1&amp;outputCurrency=0x55d398326f99059fF775485246999027B3197955" target="_blank" rel="noopener">sell</a> (both pinned to USDT &mdash; that is the only pair, and a link without it defaults to BNB and routes badly). No wallet knows this token yet, so it will not appear until you add it — <a href="https://wrapdesk.pc.am/" rel="noopener">one click on the wrap desk</a>, or by hand with the address above and <b>8 decimals</b>. Backed 1:1 by PCN at <code>pc1q7hhzmdkkx0zjtzj6qkwmuvhlgwfqjrc6j2dk52</code></td></tr>
-            <tr><th>Wrap desk</th><td><a href="https://wrapdesk.pc.am" rel="noopener">wrapdesk.pc.am</a> &mdash; <b>open in both directions again since 19&nbsp;September&nbsp;2026</b>, after being shut to new wrapping from 13&nbsp;September. Turning PCN into wPCN needs a <a href="https://market.pc.am" rel="noopener">market.pc.am</a> sign-in (since 23&nbsp;September), takes up to 250&nbsp;PCN per deposit address, a 5% fee and 100 confirmations, and the desk has a fixed allocation: when it runs out, it refuses rather than overcommit. <b>Redemption</b>: <a href="https://wrapdesk.pc.am/redeem" rel="noopener">wrapdesk.pc.am/redeem</a> lets your own wallet hand the wPCN back to the desk (or burn it through the contract) and the PCN is sent back by hand &mdash; allow hours, not minutes. Returning is preferred: it keeps the fixed supply usable for the next wrap</td></tr>
+            <tr><th>Wrap desk</th><td><a href="https://wrapdesk.pc.am" rel="noopener">wrapdesk.pc.am</a> &mdash; <b>new wrapping (PCN to wPCN) has been paused since 6&nbsp;October&nbsp;2026; redeeming (wPCN to PCN) is open</b>. Do not send PCN to an old deposit address while wrapping is paused. When it is open, wrapping needs a sign-in, costs a 5% fee and takes 100 confirmations, and the desk has a fixed allocation: when it runs out, it refuses rather than overcommit. <b>Redemption</b>: <a href="https://wrapdesk.pc.am/redeem" rel="noopener">wrapdesk.pc.am/redeem</a> lets your own wallet hand the wPCN back to the desk (or burn it through the contract) and the PCN is sent back by hand &mdash; allow hours, not minutes. Returning is preferred: it keeps the fixed supply usable for the next wrap</td></tr>
             <tr><th>Komodo DeFi listing</th><td><b>Accepted.</b> <a href="https://github.com/GLEECBTC/coins/pull/1964" rel="noopener">Pull request #1964</a> was merged on 31 August 2026 after the maintainer ran a swap of their own against our chain, so PCN is now in the <a href="https://github.com/GLEECBTC/coins/blob/master/coins" rel="noopener">Komodo DeFi Framework coin list</a> (<code>PCN</code>, legacy <code>P&hellip;</code> addresses, 2 confirmations)</td></tr>
             <tr><th>Price aggregators</th><td><a href="https://www.livecoinwatch.com/price/PCoin-__PCN" rel="noopener">LiveCoinWatch</a> lists PCN &mdash; <b>with no price</b> so far. <a href="https://blockspot.io/coin/pcoin-pcn/" rel="noopener">Blockspot</a> lists PCN too, with its verified badge. PCN itself trades only on our own young order book, <a href="https://exchange.pc.am" rel="noopener">exchange.pc.am</a>; wPCN's PancakeSwap pool is a market in the wrapped token, not in PCN. CoinCodex declined until PCN is on an exchange; CoinMarketCap was applied to on 13 August and has not listed it</td></tr>
           </tbody>
@@ -1183,7 +1170,7 @@ Linux    pcoin-cli startmining &quot;&lt;your pc1q&hellip; address&gt;&quot; 4</
         adds them all up live and sets the total against the token's fixed 50,000 supply &mdash; that is the
         figure to check, because the one address on its own holds only part of the reserve. The contract has <b>no owner and no mint function</b>, so nobody,
         including us, can create more. Six things to know before buying: the pool is <b>small</b>
-        (about $900 across both sides on 2&nbsp;September&nbsp;2026, when a $20 trade moved the price roughly 9%, which is arithmetic, not a
+        (about $960 across both sides on 22&nbsp;December&nbsp;2026, when a $20 trade moved the price roughly 8%, which is arithmetic, not a
         flaw); the <b>liquidity is not locked</b> and the project holds the LP tokens;
         <b>neither door is instant</b> &mdash; wrapping waits 100 confirmations, about 17 hours, and
         redeeming means a person sends the PCN by hand;
@@ -1194,12 +1181,11 @@ Linux    pcoin-cli startmining &quot;&lt;your pc1q&hellip; address&gt;&quot; 4</
         below PCN is corrected by anyone who buys it and redeems 1:1. That is the one structural
         difference from wrapped Bitcoin, whose supply is minted on deposit, and it is why the desk now
         asks for returns rather than burns; it is also why the price you pay for wPCN on PancakeSwap can
-        be higher than PCN costs at market.pc.am &mdash; check both;
-        <b>we trade this pool ourselves</b>. Since 25 September a bot of ours holds it within 3% of a target set from the
-        PCN index (the target can sit below the index) in both directions: it checks every minute, buys wPCN when the pool is more than 3%
-        below that target and sells when it is more than 3% above, in steps of at most $10 or 400 wPCN, and
-        spends at most $50 of USDT and 2,000 wPCN a day &mdash; a move bigger than that budget can outrun
-        it. <b>The pool no longer sets any of our numbers</b>: the PCN price is the index of trades between
+        be higher than PCN costs on exchange.pc.am &mdash; check both;
+        <b>we trade this pool ourselves</b>. A bot of ours sells wPCN when the pool is more than 3% above a target set from the
+        PCN index (the target can sit below the index). It buys only when the pool has fallen very low &mdash; below $0.015, as set
+        on 22&nbsp;December&nbsp;2026 &mdash; and with a small daily budget. Between those two it does nothing, so it does
+        <b>not</b> hold the price up. <b>The pool no longer sets any of our numbers</b>: the PCN price is the index of trades between
         users on exchange.pc.am, and both the rate our services credit PCN at and the price we sell PCN
         for are taken from it, whatever the pool does. So the price is less ours than it was &mdash; it
         comes from what users paid each other &mdash; but it is set on a young, thin book that we run, not
@@ -1215,7 +1201,7 @@ Linux    pcoin-cli startmining &quot;&lt;your pc1q&hellip; address&gt;&quot; 4</
         There is one distribution fact we would rather you heard from us than worked out later.
         The first <b>2,015 blocks</b> &mdash; about 27.7 hours after genesis &mdash; paid out
         <b>100,750 PCN</b> at the difficulty floor, while almost nobody was mining. That is
-        roughly a fifth of everything mined so far, and the share falls every ten minutes as the
+        less than a tenth of everything mined so far, and the share falls with every block as the
         chain grows. It was open mining and not a premine: the code, the genesis block and the
         difficulty were public from the first block, and anyone could point a CPU at it &mdash;
         but "anyone could have" is not the same as "many did", and the coins are real. The
@@ -1234,27 +1220,21 @@ Linux    pcoin-cli startmining &quot;&lt;your pc1q&hellip; address&gt;&quot; 4</
         rich list and the proof page, and walk the addresses yourself rather than take this
         paragraph's word for it.
         <br><br>
-        Custodial exchanges &mdash; the kind that hold your coins and credit you a balance &mdash;
-        are not where we are pushing, though we should be exact rather than pious about it:
-        we applied to two small ones. SafeTrade replied on 4 September 2026 &mdash; <em>&ldquo;thank you for
-        the interest, but we will pass&rdquo;</em> &mdash; and FreiExchange has not answered since August.
-        We are not chasing anything larger while one pool still routes most blocks,
-        and we would rather you could hold your own coins than have us hold them for you. <b>The address that once mined the majority of blocks has gone
-        completely silent</b> &mdash; zero blocks in its most recent stretch, after finding most of
-        them a few days earlier. We are not printing a percentage here on purpose: on a chain this
-        size, one address turning its hashrate on or off changes the honest answer within hours,
-        and a number frozen into this page would already be wrong by the time you read it &mdash; ours
-        was, twice, inside one day. <b>What does not go stale is the check itself.</b> Compare
-        <a href="https://pool.pc.am/api/pools" rel="noopener">pool.pc.am/api/pools</a> against the
-        network's hashrate whenever you are reading this, for whichever party currently holds the
-        largest share &mdash; today that is our own pool, for the reason explained below: predictability
-        draws people to one place. Whoever holds a majority is the same shape of risk against a
-        custodial exchange &mdash; a known attacker and a known victim &mdash; so the responsible venues
-        right now are still the non-custodial ones, which hold nothing. The measurement method and a
-        confidence interval are in <a href="https://github.com/GLEECBTC/coins/pull/1964" rel="noopener">the
-        listing request itself</a>, and we report the current figure, not a stale one, in
-        <a href="https://t.me/PCoinPCN" rel="noopener">our Telegram channel</a> &mdash; we would rather a
-        reviewer read it from us than find it on their own.
+        Custodial exchanges &mdash; the kind that hold your coins and credit you a balance &mdash; are
+        not where we would send you first, because we would rather you held your own coins. We have
+        applied to several all the same, and <b>none of them lists PCN</b>. SafeTrade replied on
+        4 September 2026: <em>&ldquo;thank you for the interest, but we will pass&rdquo;</em>.
+        <br><br>
+        <b>Who finds the blocks</b> matters to any venue that holds PCN, because a miner with a majority
+        could reverse a deposit that already looked settled. It has changed hands more than once: in
+        August an outside address found most of the blocks, in September our own pools did. Over the
+        30 days to 22 December 2026 our two pools found 47%, the largest outside pool 25%, and the rest
+        went to another pool and to solo miners. Those numbers age, so check them rather than trust
+        them: the <a href="/mining/#blocks">live charts</a> are drawn from the chain, the
+        <a href="https://github.com/pars5555/pcoin/tree/main/reports/pool-distribution" rel="noopener">monthly
+        reports</a> list every block, and the
+        <a href="https://github.com/pars5555/pcoin/blob/main/contrib/pool/POOL-DISTRIBUTION.md" rel="noopener">method</a>
+        is written down so that you can repeat it on your own node.
       </div>
     </div>
   </section>
@@ -1529,15 +1509,17 @@ sudo systemctl stop pcoin-miner
         <li>
           <h3>100 independent nodes <span class="tag">In progress</span></h3>
           <p>Get one hundred people running always-on nodes in different places. Decentralized block
-          production and history is the foundation for everything else. Today the number is far smaller
-          than that, and most of the hashrate flows through one pool &mdash; ours.</p>
+          production and history is the foundation for everything else. On 22 December 2026 our seed
+          nodes were connected to about 200 different addresses; how many of those run day and night we
+          cannot tell from here, so this stays open.</p>
         </li>
         <li>
           <h3>Quantum-resistant addresses (<code>pc1z…</code>) <span class="tag">Scheduled · block 24,000</span></h3>
           <p>Lattice-free, hash-based post-quantum SegWit v2 soft fork pairing <code>secp256k1</code> ECDSA
           with NIST FIPS 205 <code>SLH-DSA-SHA2-128s</code>. Activates on mainnet at <b>block 24,000</b>
-          (~early January 2027); existing <code>pc1q…</code> wallets and old miners keep working smoothly
-          with no forced cutoff. Read the <a href="/quantum/">quantum upgrade &amp; migration guide</a>.</p>
+          (~early January 2027); existing <code>pc1q…</code> wallets and pool miners keep working
+          with no forced cutoff. <b>If you run a node, mine solo or run a pool, update to v1.5.0 or newer
+          before that block.</b> Read the <a href="/quantum/#nodes">quantum upgrade &amp; migration guide</a>.</p>
         </li>
         <li>
           <h3>Browser-based wallet <span class="tag">Planned</span></h3>
@@ -1580,9 +1562,10 @@ sudo systemctl stop pcoin-miner
         </div>
         <div class="honest-card">
           <h3>Hashrate is concentrated, and who holds it changes</h3>
-          <p>On a chain this small one party routinely holds more than half of the hashrate, and which
-          party that is has changed more than once in a month — in August an outside address (71% of
-          blocks 4125–4274, measured on 19 August), today our own pool. A miner holding a majority can
+          <p>On a chain this small one party can find more than half of the blocks, and it has happened
+          more than once: in August an outside address (71% of blocks 4125–4274), in September our own
+          pools. Over the 30 days to 22 December 2026 our pools found 47% and the largest outside pool
+          25% (<a href="/mining/#blocks">live charts</a>). A miner holding a majority can
           reorganise recent blocks and reverse a payment that already looked settled. Shallow reorgs of
           a block or two do happen here (the <a href="https://explorer.pc.am/api/status" rel="noopener">explorer</a>
           counts them); the supply is exact. Against a majority no confirmation depth is provably safe —

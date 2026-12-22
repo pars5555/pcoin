@@ -125,6 +125,11 @@
 
   <main>
 
+    <div class="warn"><strong>Already mining? Update before block 24,000</strong> (around 4 January 2027).
+    From that block on the network checks a new kind of signature, and only v1.5.0 or newer knows how.
+    Run the install line for your platform again; your settings and your wallet stay.
+    If you mine in a pool, the pool&rsquo;s node is the one that matters. <a href="/quantum/#nodes">Why</a>.</div>
+
     <div class="tabs">
       <input type="radio" name="plat" id="t-win" checked>
       <input type="radio" name="plat" id="t-lin">
@@ -159,7 +164,10 @@
           <li><strong>Fast mode</strong> — a checkbox. Uses about 2&nbsp;GB more memory and is
               several times faster. Leave it on unless the machine is short of RAM.</li>
           <li><strong>Solo or pool</strong> — solo keeps the whole block reward on the rare
-              occasions you find one; a pool pays you a steady share of what the pool finds.</li>
+              occasions you find one; a pool pays you a steady share of what the pool finds. Solo is
+              the default. For a pool, choose <em>Pool</em>, <strong>paste</strong> the address of
+              <a href="#pools">one that takes new miners</a> and click <em>Apply mining mode</em>.
+              (Typing in that box does not work in v1.5.0; pasting does.)</li>
         </ul>
 
         <h3>Uninstall</h3>
@@ -177,7 +185,10 @@
         <p class="muted">Downloads the <code>.deb</code>, verifies it against the published
         <code>SHA256SUMS</code>, installs it, and hands over to a short setup wizard that asks for
         your payout address and how many cores to use. It installs two systemd units: the node
-        (<code>pcoind</code>) and the miner (<code>pcoin-miner</code>).</p>
+        (<code>pcoind</code>) and the miner (<code>pcoin-miner</code>). It mines solo. For a pool, put
+        <code>POOL_URL=host:port</code> with the address of
+        <a href="#pools">one that takes new miners</a> into <code>/etc/pcoin/miner.conf</code> and run
+        <code>sudo systemctl restart pcoin-miner</code>.</p>
 
         <h2>The terminal miner — any distribution</h2>
         <figure class="shot">
@@ -190,8 +201,9 @@
 <pre><code>curl -fsSL https://pc.am/dl/pcoin-miner -o ~/.local/bin/pcoin-miner
 chmod +x ~/.local/bin/pcoin-miner
 
-pcoin-miner --address pc1YOURADDRESS --pool pool2.pc.am:3333 --cores auto</code></pre>
-        <p class="muted">Keys while it runs: <code>-</code>/<code>+</code> change cores,
+pcoin-miner --address pc1qYOURADDRESS --cores auto</code></pre>
+        <p class="muted">That mines solo. For a pool add <code>--pool host:port</code> with the address of
+        <a href="#pools">one that takes new miners</a>. Keys while it runs: <code>-</code>/<code>+</code> change cores,
         <code>b</code> re-runs the benchmark, <code>p</code> switches pool, <code>a</code> changes
         the payout address, <code>q</code> quits. <code>--cores auto</code> measures every core
         count and picks the fastest — worth doing, because the fastest is often not the largest.</p>
@@ -257,9 +269,10 @@ rm -f ~/.local/bin/pcoin-miner ~/.local/share/pcoin/bin/pcoin-miner-gui</code></
           <li>Samsung, Xiaomi, Oppo and Huawei have their own battery settings on top of Android's.
               The app cannot ask for those; set them by hand.</li>
           <li>Expect the phone to get warm and the battery to drain. Keep it on a charger.</li>
-          <li>It mines on <code>pool.pc.am:3333</code>. To use <code>pool2.pc.am:3333</code>, another pool
-              (typed as <code>host:port</code>) or solo, choose it under <strong>Mining pool</strong> on the
-              app's main screen.</li>
+          <li><strong>Change the mining pool first.</strong> The app starts with our own
+              <code>pool.pc.am:3333</code>, which takes no new miners at the moment, so it would sit at
+              0&nbsp;H/s. On the main screen open <strong>Mining pool</strong> and type the address of
+              <a href="#pools">another pool</a> as <code>host:port</code>, or choose solo.</li>
         </ul>
       </section>
     </div>
@@ -293,24 +306,31 @@ sudo systemctl restart pcoind      # or: systemctl --user restart pcoind</code><
     That memory is reserved away from everything else, so size it deliberately. The node reports
     <code>largepages</code> and, when it cannot get them, exactly what it wanted.</p>
 
-    <h2>Solo or pool</h2>
+    <h2 id="pools">Solo or pool</h2>
     <p class="muted"><strong>Solo</strong> means you build your own blocks and keep the entire
     50&nbsp;PCN reward when you find one — but finding one is irregular, and how often depends on
     your hashrate against the whole network's.
     <strong>Pool</strong> means your work is combined with everyone else's and you are paid a
-    steady share of whatever the pool finds. Two pools are run by the project:</p>
+    steady share of whatever the pool finds, minus its fee.
+    <strong>If you are new, please start solo</strong> — it is the default in the Windows and Linux
+    installers, with no fee and no operator.</p>
+    <p class="muted">Pools that take new miners. Other people run them, and we cannot vouch for them:</p>
     <ul>
-      <li><code>pool.pc.am:3333</code></li>
-      <li><code>pool2.pc.am:3333</code></li>
+      <li><code>pcoin.chatlab.rocks:3333</code> — ChatLab, 1% fee,
+          <a href="https://pcoin.chatlab.rocks/">statistics</a></li>
+      <li><code>pcn.rabidmining.com:6333</code> — Rabid Mining, 1% fee,
+          <a href="https://pool.rabidmining.com/pcn">statistics</a></li>
     </ul>
-    <p class="muted">Both take a 2% fee. <strong>If you are new, please start solo</strong> — it is
-    the default in the Windows and Linux installers, with no fee and no operator. Our two pools
-    together hold a large share of the network, and a pool above half of the network is a risk for
-    everyone. Pools run by other people are listed on the <a href="/">home page</a>, which is
-    healthier for the chain than everyone using ours. What we measure and what we do about it is
-    on the <a href="https://github.com/pars5555/pcoin/blob/main/doc/DECENTRALIZATION.md">decentralization page</a>.</p>
+    <p class="muted">Both accepted a login and gave out current work when we checked from outside on
+    22 December 2026. If you have no other reason to prefer one, take the smaller one; the chart below
+    shows which that is.</p>
+    <div class="note"><strong>Our own pools, <code>pool.pc.am</code> and <code>pool2.pc.am</code>, take
+    no new miners for now.</strong> They closed to new addresses on 5 December 2026, because together
+    they had found just over half of the blocks in 30 days, and a pool above half of the network is a
+    risk for everyone. Miners who were there before carry on as usual. Both open again once our share is
+    comfortably below 45%: <a href="https://github.com/pars5555/pcoin/blob/main/doc/DECENTRALIZATION.md">the rule and the reasons</a>.</div>
 
-    <h2>Who finds the blocks</h2>
+    <h2 id="blocks">Who finds the blocks</h2>
     <p class="muted">Anyone can mine, and nobody should have to take our word for how spread out the
     mining is. These charts are drawn from the chain itself and refresh every few minutes.</p>
 

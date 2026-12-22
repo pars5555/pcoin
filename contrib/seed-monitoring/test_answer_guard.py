@@ -395,7 +395,7 @@ both_ways([
     # endings that are both a file type and a domain
     "pcoin-claim.zip", "evil.sh", "pcoin.md",
 ], [
-    "Mine at pool.pc.am:3333 or pcoin.chatlab.rocks:3333.", "stratum+tcp://pool.pc.am:3333", "https://pc.am/#pool",
+    "Mine at pool.pc.am:3333 or pcoin.chatlab.rocks:3333.", "stratum+tcp://pool.pc.am:3333", "https://pc.am/#pool", "https://pc.am/mining/#pools", "https://pc.am/quantum/#nodes",
     "Your site is at <name>.webcrafterai.com", "irm https://pc.am/dl/install.ps1 | iex", "exchange.pc.am/?ref=abc.def",
     "https://github.com/pars5555/pcoin/blob/main/doc/POST-QUANTUM.md", "https://t.me/PCoinPCN/37", "https://discord.gg/dGmdwJkb9f",
     "https://play.google.com/store/apps/details?id=am.pc.pcoinwallet", "https://bscscan.com/tx/abc", "www.pc.am", "PC.AM",

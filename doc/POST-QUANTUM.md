@@ -192,9 +192,13 @@ from the same 12/24 recovery words.
   - **Mainnet:** height **`24,000`** (~30 days from height `19,603`, ~early January 2027).
   - **Testnet3 / Testnet4 / Signet / Regtest:** height **`1`** (overrideable via
     `-testactivationheight=pqv2@<height>`).
-  - Strict backwards-compatible soft fork: **old miners (XMRig, SRBMiner, older Windows/Android/Linux
-    miners, and unupgraded `pcoind` nodes) and legacy `pc1q…` wallets continue working uninterrupted**
-    both before and after height `24,000`.
+  - Strict backwards-compatible soft fork: **pool miners (SRBMiner-Multi, older Windows/Android/Linux
+    miners) and legacy `pc1q…` wallets continue working uninterrupted** both before and after height
+    `24,000`.
+  - **Nodes, solo miners and pools need v1.5.0 or newer before that height.** An older node keeps
+    running but does not check the rule: it would accept a block with a forged `pc1z…` spend that
+    updated nodes refuse, and whatever it mines on top is lost. `getdeploymentinfo` lists `pqv2` with
+    height `24000` on a node that knows the rule.
   - Sets `SCRIPT_VERIFY_WITNESS_V2_PQ` once active:
     - End-to-end regtest tests in [`test/functional/feature_pq_v2.py`](../test/functional/feature_pq_v2.py)
       (consensus, activation boundary, forged-SLH-DSA & forged-ECDSA block rejection, reorg safety),

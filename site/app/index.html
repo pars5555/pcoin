@@ -281,7 +281,7 @@
 
   <div class="card">
     <h2>Doors</h2>
-    <div class="row"><span class="k">PCN &rarr; wPCN</span><span class="v"><a href="https://wrapdesk.pc.am" target="_blank" rel="noopener">wrapdesk.pc.am</a></span></div>
+    <div class="row"><span class="k">PCN &rarr; wPCN</span><span class="v"><a href="https://wrapdesk.pc.am" target="_blank" rel="noopener">paused since 6 October 2026</a></span></div>
     <div class="row"><span class="k">wPCN &rarr; PCN</span><span class="v"><a href="https://wrapdesk.pc.am/redeem" target="_blank" rel="noopener">redeem</a></span></div>
     <div class="row"><span class="k">Buy / Trade PCN</span><span class="v"><a href="https://exchange.pc.am" target="_blank" rel="noopener">exchange.pc.am</a></span></div>
     <!-- BOTH sides are pinned on purpose. Passing only outputCurrency leaves
@@ -319,10 +319,9 @@
   <div class="card">
     <h2>Read this first</h2>
     <p class="note warn">
-      The wPCN pool is small &mdash; a few hundred dollars moves it noticeably.
-      A bot of ours keeps it near a target set from the PCN index (the target can sit below the index), within a small daily
-      budget. It is a door, not a market, and it should not be read as a valuation.
-      There is a limit on how much can be wrapped; the desk will say so.
+      The wPCN pool is small &mdash; a few dollars move it noticeably.
+      A bot of ours trades it within a small daily budget, but does not hold
+      its price up. It is a door, not a market, and it should not be read as a valuation.
     </p>
   </div>
 </section>
@@ -386,7 +385,8 @@ function rateNote(p) {
     'bots, and trades between linked accounts, do not count. It moves only when new qualifying ' +
     'trades arrive, and when there is too little trading it holds its last value.' +
     (floor > 0 ? ' It never goes below $' + floor.toFixed(4) + '.' : '') +
-    ' PCoin services credit one PCN at this price; market.pc.am sells PCN at it plus a markup. ' +
+    ' PCoin services credit one PCN at this price. People may be paying a different price on ' +
+    'exchange.pc.am at the moment. ' +
     'The wPCN pool on PancakeSwap is not an input to it.';
 }
 async function loadChain() {

@@ -210,9 +210,12 @@
       </li>
       <li>
         <h3>A mining pool <span class="pill done">Shipped</span></h3>
-        <p><a href="https://pool.pc.am">pool.pc.am</a>, stratum on 3333, 2% fee, open since 13 August.
-        Written from scratch, because RandomX over a Bitcoin-style header runs on no existing pool
-        software unmodified. Solo mining still works and is not going away.</p>
+        <p><a href="https://pool.pc.am">pool.pc.am</a>, running since 13 August 2026, with a second
+        server since September. Written from scratch, because RandomX over a Bitcoin-style header runs
+        on no existing pool software unmodified, and published so that others can run it. Since
+        5 December 2026 both of our pools take no new miners, to keep our share of the blocks down;
+        <a href="/mining/#pools">pools run by other people</a> do. Solo mining still works and is not
+        going away.</p>
       </li>
       <li>
         <h3>Two independent block explorers <span class="pill done">Shipped</span></h3>
@@ -236,7 +239,8 @@
         <h3>wPCN, and a way in and out <span class="pill done">Shipped</span></h3>
         <p>PCN cannot trade on an exchange that has never heard of it, so <b>wPCN</b> exists: a BEP-20
         token on BNB Smart Chain, backed one-for-one by PCN held in a public reserve. It trades in a
-        PancakeSwap pool. <a href="https://wrapdesk.pc.am">wrapdesk.pc.am</a> turns PCN into wPCN, and
+        PancakeSwap pool. <a href="https://wrapdesk.pc.am">wrapdesk.pc.am</a> turns PCN into wPCN
+        (paused since 6 October 2026), and
         <a href="https://wrapdesk.pc.am/redeem">wrapdesk.pc.am/redeem</a> turns it back &mdash; since
         19 September preferably by a <b>return</b> to the desk, which keeps that wPCN available to be
         wrapped again, with a burn through the contract's own <span class="mono">redeem()</span> as the
@@ -259,8 +263,9 @@
         <h3>Quantum-resistant addresses (<code>pc1z&hellip;</code>) <span class="pill wip">Scheduled &middot; block 24,000</span></h3>
         <p>A backwards-compatible SegWit v2 soft fork pairing <code>secp256k1</code> ECDSA with
         lattice-free, hash-based <b>NIST FIPS 205 <code>SLH-DSA-SHA2-128s</code></b> (pure SHA-256),
-        scheduled for mainnet block <code>24,000</code> (~early January 2027). Old miners and existing
-        <code>pc1q&hellip;</code> wallets keep working uninterrupted; your existing 12/24-word recovery
+        scheduled for mainnet block <code>24,000</code> (~early January 2027). Pool miners and existing
+        <code>pc1q&hellip;</code> wallets keep working uninterrupted; anyone who runs a node, mines solo or
+        runs a pool <a href="/quantum/#nodes">should update to v1.5.0 or newer first</a>. Your existing 12/24-word recovery
         phrase derives both <code>pc1q&hellip;</code> and new <code>pc1z&hellip;</code> addresses. Core
         consensus, node descriptors, pool, explorer, and Windows/Android/iOS/macOS wallet code are built
         and verified against canonical C++ vectors
@@ -285,11 +290,12 @@
         with our own bots and accounts never count, and neither do linked accounts or accounts under
         three days old. It moves at most 2% per trade and 5% in 24 hours, has no fixed floor or
         ceiling, and holds its last value when trading is thin. Our services credit PCN at it,
-        market.pc.am sells at it plus 3%, and <a href="https://price.pc.am">price.pc.am</a> publishes
-        it. Before that date the price was a rate we posted ourselves.</p>
-        <p>That is a step, not the finish. The book is young and thin, and we run the venue. A bot of
-        ours defends a $0.015 floor on the PancakeSwap pool and sells into premiums above its target,
-        within a small daily budget; the pool is not an input to the index.</p>
+        our bot on the exchange sells a little above it, and <a href="https://price.pc.am">price.pc.am</a>
+        publishes it. Before that date the price was a rate we posted ourselves.</p>
+        <p>That is a step, not the finish. The book is young and thin, and we run the venue. With too few
+        qualifying trades the index has stood still since 16 October 2026 while people traded at lower
+        prices. A bot of ours also trades the PancakeSwap pool, within a small daily budget; the pool is
+        not an input to the index.</p>
         <p class="gate"><b>What would fix it properly:</b> a price somebody who is not us agreed to,
         in a venue we do not run.</p>
       </li>

@@ -106,6 +106,12 @@ stratum   pool.pc.am:3333          plain TCP, no TLS
 api       https://pool.pc.am/api/pools     MiningCore-shaped, CORS open
 ```
 
+Since 2026-12-05 this pool refuses addresses it does not know ("closed to NEW
+miners", see `doc/DECENTRALIZATION.md`). To test a miner, use one of the pools at
+<https://pc.am/mining/#pools>, run the pool software yourself
+(`contrib/pool/RUNNING-A-POOL.md`), or ask us to let a test address in:
+<https://github.com/pars5555/pcoin/issues>.
+
 Protocol is the Monero-style stratum-like convention: JSON per line over raw
 TCP, `login` / `job` / `submit` / `keepalived`.
 
@@ -179,7 +185,7 @@ The PCoin node has a CPU miner built in and speaks this protocol itself, so
 "what do I run" already has an answer that needs no third-party software:
 
 ```
-bitcoin-cli startpoolmining "pool.pc.am:3333" "<your pc1q… address>" 0
+bitcoin-cli startpoolmining "<pool host>:<port>" "<your pc1q… address>" 0
 # (the .deb also installs a `pcoin-cli` alias for the same binary)
 ```
 
@@ -192,7 +198,7 @@ this table; it is a snapshot.
 
 | miner | status | how |
 |---|---|---|
-| **SRBMiner-Multi** | **supported** since 3.5.6 (2026-08-17) | `SRBMiner-MULTI --disable-gpu --algorithm randompcn --pool pool.pc.am:3333 --wallet <pc1q…> --cpu-threads N` |
+| **SRBMiner-Multi** | **supported** since 3.5.6 (2026-08-17) | `SRBMiner-MULTI --disable-gpu --algorithm randompcn --pool <pool host>:<port> --wallet <pc1q…> --cpu-threads N` |
 | xmrigCC | pull request [#435](https://github.com/Bendr0id/xmrigCC/pull/435) open, unmerged | unofficial Linux build `rx-pcoin-v1` on the pars5555 fork; `-a rx/pcoin` |
 | stock xmrig | does not work | speaks Monero's block format; no `rx/pcoin` algorithm |
 

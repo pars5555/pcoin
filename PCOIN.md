@@ -332,10 +332,11 @@ multi-threaded miner is built in: `startmining "address" ( threads ttl )` (solo)
 External miners, as of 2026-09-02:
 
 * **SRBMiner-Multi works** — version 3.5.6 (2026-08-17) added a native
-  `randompcn` algorithm (CPU, 0.85% dev fee). It mines against the pool, not
+  `randompcn` algorithm (CPU, 0.85% dev fee). It mines against a pool, not
   against a node: `SRBMiner-MULTI --disable-gpu --algorithm randompcn
-  --pool pool.pc.am:3333 --wallet <pc1q…>`. Verified share-accepted on
-  2026-09-02. See `contrib/pool/MINER-INTEGRATION.md` §9.
+  --pool <pool host>:<port> --wallet <pc1q…>`. Verified share-accepted on
+  pool.pc.am on 2026-09-02; that pool and pool2.pc.am take no new miners since
+  2026-12-05, see <https://pc.am/mining/#pools> for those that do. See `contrib/pool/MINER-INTEGRATION.md` §9.
 * **Stock xmrig does NOT work.** It also mines RandomX, but it speaks Monero's
   stratum/RPC protocols and Monero's block format — it cannot talk to a PCoin
   node. An `rx/pcoin` algorithm is an open, unmerged xmrigCC pull request (#435).

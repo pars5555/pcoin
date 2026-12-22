@@ -222,8 +222,11 @@
     before and after activation. If you send or accept <code>pc1z…</code> outputs after block 24,000,
     note the higher non-dust floor of <code>6,252</code> satoshis (<code>0.00006252 PCN</code>,
     exposed as <code>dust_thresholds_sat.pqv2</code> on <code>/api/fees</code>) and never send
-    mainnet funds to <code>pc1z…</code> prior to activation &mdash; see
-    <a href="https://pc.am/quantum/">pc.am/quantum</a>.</p>
+    mainnet funds to <code>pc1z…</code> prior to activation: <code>validateaddress</code> already
+    calls such an address valid, but until then <strong>anyone can take the coins</strong>. So refuse
+    <code>pc1z…</code> unless you know the chain is past block 24,000. If you run your own node,
+    <strong>update it to v1.5.0 or newer before that block</strong> &mdash; see
+    <a href="https://pc.am/quantum/#nodes">pc.am/quantum</a>.</p>
   </div>
 
   <h3>Two ways to issue them</h3>
@@ -638,11 +641,12 @@ fsync($tmpHandle); rename($tmp, $f); fsync($dirHandle);</code></pre>
     <tr><td><code>state</code>, <code>seq</code></td><td>The PCN index's state (<code>live</code>,
       <code>held</code>, <code>frozen</code>, <code>unknown</code>, <code>disabled</code>) and its
       sequence number. For your logs: <code>stale</code> already covers every state that means hold.</td></tr>
-    <tr><td><code>sellPriceUsd</code></td><td>What market.pc.am charges for PCN.
+    <tr><td><code>sellPriceUsd</code></td><td>The index plus the project's sale markup.
       <strong>Never credits anything.</strong></td></tr>
     <tr><td><code>poolUsd</code></td><td>The PancakeSwap wPCN spot. Information only, never a rate
       (see below). <code>null</code> when unknown.</td></tr>
-    <tr><td><code>floorUsd</code></td><td>The published floor the PCN index never goes below.</td></tr>
+    <tr><td><code>floorUsd</code></td><td>The published floor of the PCN index. <code>0</code> means there is no floor, which is
+      the case since 4 October 2026.</td></tr>
     <tr><td><code>at</code></td><td>When this answer was produced (ISO-8601).</td></tr>
   </table>
 
@@ -685,8 +689,9 @@ credit(deposit, pcn * b.creditRateUsd, { credited_rate_usd: b.creditRateUsd });<
   house bots or the project's own accounts never count, and neither do trades between linked
   accounts or by accounts under three days old. It needs at least 5 qualifying trades, by 4
   different people, worth $25, in a window of 24 hours that widens to 72 and then 168 when trading
-  is thin. It moves at most 2% per qualifying trade and 5% a day, never below $0.015 or above
-  $0.10, and with no qualifying trades it <em>holds</em> its last value. The exchange publishes it,
+  is thin. It moves at most 2% per qualifying trade and 5% a day, has no fixed floor or ceiling, and
+  while there are too few qualifying trades it <em>holds</em> its last value (<code>state</code> is
+  then <code>held</code>), which can last for weeks. The exchange publishes it,
   with the evidence behind it, at
   <a href="https://exchange.pc.am/api/index">exchange.pc.am/api/index</a>; price.pc.am checks each
   reading independently before it becomes <code>creditRateUsd</code>. Integrate against
@@ -695,9 +700,8 @@ credit(deposit, pcn * b.creditRateUsd, { credited_rate_usd: b.creditRateUsd });<
 
   <div class="note warn">
     <p><strong>PancakeSwap is not the price either.</strong> wPCN (a BEP-20 claim on PCN)
-    trades on BNB Smart Chain, and a bot keeps that pool near a target set from the PCN index (it can sit below it), in
-    both directions and within a daily budget &mdash; the pool follows the index, never the
-    reverse. Its liquidity is thin, so a single small trade moves it by percent; reading it
+    trades on BNB Smart Chain in a small pool that a bot of ours trades too, within a daily
+    budget; the pool is not an input to the index. Its liquidity is thin, so a single small trade moves it by percent; reading it
     as a price lets anyone who spends $20 set your credit rate. Read price.pc.am, and only
     price.pc.am. A customer holding wPCN pays you by redeeming it for PCN at
     <a href="https://wrapdesk.pc.am/redeem">wrapdesk.pc.am/redeem</a> and sending the PCN &mdash;

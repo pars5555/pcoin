@@ -477,7 +477,7 @@ def block(c):
             out.append(
                 "  %s ACCESS: CLOSED TO NEW MINERS (allowlist active; existing miners continue "
                 "mining and getting paid normally). New miners should mine solo (installer default) "
-                "or use an active independent pool listed at https://pc.am/#pool."
+                "or use an active independent pool listed at https://pc.am/mining/#pools."
                 % label)
         elif pcoin_meta.get("open") is True:
             out.append("  %s ACCESS: open to new miners." % label)
@@ -528,16 +528,16 @@ def block(c):
             "each pool pays its own blocks from its own coinbase, to the same address.")
 
     # UNCONDITIONAL. Static guidance on active independent pools (kept current
-    # with https://pc.am/#pool and answer-prompt.md). Updated 2026-12-13:
+    # with https://pc.am/mining/#pools and answer-prompt.md). Updated 2026-12-13:
     # AionCore went offline/unreachable as of 2026-12-08, so point miners to
-    # active independent pools (ChatLab + full list at https://pc.am/#pool).
+    # active independent pools (ChatLab + full list at https://pc.am/mining/#pools).
     out.append(
         "INDEPENDENT POOLS (run by operators outside the project; we do not run them "
         "and cannot vouch for their payouts): active pool ChatLab -- stratum "
         "pcoin.chatlab.rocks:3333, 1% PPLNS, RandomX, no registration, stats at "
         "https://pcoin.chatlab.rocks/ (paid the 500 PCN independent-pool bounty on "
-        "30 September 2026). Full list of independent pools is at https://pc.am/#pool "
-        "(including Rabid Mining; point miners to https://pc.am/#pool for the full list). "
+        "30 September 2026). Full list of independent pools is at https://pc.am/mining/#pools "
+        "(including Rabid Mining; point miners to https://pc.am/mining/#pools for the full list). "
         "Note: AionCore (pcoin.aioncore.pro:3333, paid bounty 24 September 2026) is "
         "currently offline/unreachable -- do NOT recommend AionCore to miners looking "
         "for an active pool. Pointing miners to active independent pools or solo mining "

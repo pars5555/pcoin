@@ -56,21 +56,25 @@ printf 'server=1\nrpcuser=pcoinrpc\nrpcpassword=CHANGE_ME_long_random\n' > ~/.pc
 
 **3. Mine.** The built-in miner is all you need. (If you already run mining software:
 [SRBMiner-Multi](https://github.com/doktor83/SRBMiner-Multi/releases) ≥ 3.5.6 mines PCN
-natively against the pool with `--algorithm randompcn --pool pool.pc.am:3333`; stock xmrig does
+natively against a pool with `--algorithm randompcn --pool <pool host>:<port>`; stock xmrig does
 **not** work — it speaks Monero's protocols — see `contrib/pool/MINER-INTEGRATION.md` §9.)
 
 ```bash
 ./bitcoin-cli createwallet "main"
 ADDR=$(./bitcoin-cli getnewaddress)
-./bitcoin-cli startpoolmining "pool.pc.am:3333" "$ADDR" 0   # 0 = all cores
-# or solo, all cores: ./bitcoin-cli startmining "$ADDR" 0
+./bitcoin-cli startmining "$ADDR" 0     # solo, 0 = all cores
+# or for a pool:      ./bitcoin-cli startpoolmining "<pool host>:<port>" "$ADDR" 0
 # status either way:  ./bitcoin-cli getcpuminerinfo
 ```
 
+Mine solo only once `getblockchaininfo` says `"initialblockdownload": false`: blocks mined on a node
+that has not synced are thrown away. A pool needs no synced node.
+
 Difficulty now tracks the whole network's CPUs (LWMA, every block since height
 2800), so a single CPU mining solo sees a block only every few days or longer. For a
-steady share use the pool — it pays in the coinbase, and the fee is shown on
-https://pool.pc.am. Rewards mature after 100 confirmations (`bitcoin-cli getbalance`).
+steady share use a pool; those that take new miners are listed at https://pc.am/mining/#pools.
+(The project's own two pools have taken none since 5 December 2026 —
+[why](doc/DECENTRALIZATION.md).) Rewards mature after 100 confirmations (`bitcoin-cli getbalance`).
 
 ## Roadmap (near term)
 

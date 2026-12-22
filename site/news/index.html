@@ -129,6 +129,19 @@
 
   <main>
 
+    <article class="entry">
+      <div class="meta"><time>2026-12-05</time><span class="tag infra">Mining</span></div>
+      <h2>Our two pools take no new miners for now</h2>
+      <p>On 5 December 2026 <code>pool.pc.am</code> and <code>pool2.pc.am</code> had together found
+      <b>50.46%</b> of the blocks of the last 30 days (2,176 of 4,312). We had said what we would do at
+      half, and did it: both pools now refuse addresses they do not know. Miners who were already there
+      carry on as before.</p>
+      <p>New to mining? Mine solo, which is what the Windows and Linux installers do, or join a
+      <a href="/mining/#pools">pool run by somebody else</a>. Both of ours open again once our 30-day
+      share is comfortably below 45%:
+      <a href="https://github.com/pars5555/pcoin/blob/main/doc/DECENTRALIZATION.md" rel="noopener">the rule and the reasons</a>.</p>
+    </article>
+
     <article class="entry major">
       <div class="meta"><time>2026-12-04</time><span class="tag chain">Consensus</span></div>
       <h2>Quantum-resistant <code>pc1z…</code> soft fork scheduled for mainnet block 24,000</h2>
@@ -147,7 +160,12 @@
       <code>pc1q…</code> and <code>pc1z…</code> from the same 12/24-word recovery phrase, stay on
       <code>pc1q…</code> until block 24,000, and unlock <code>pc1z…</code> receiving plus 1-click
       migration automatically once active. Do not send mainnet PCN to a <code>pc1z…</code> address
-      before block 24,000. Full upgrade guide and FAQ:
+      before block 24,000.</p>
+      <p><b>Added 23 December 2026 &mdash; you run a node, mine solo or run a pool?</b> Update to v1.5.0 or
+      newer before block 24,000 (around 4 January 2027). An older node keeps running but cannot check the
+      new signatures, so it could follow a block that the updated network refuses.
+      <a href="/quantum/#nodes">How to update and check</a>.</p>
+      <p>Full upgrade guide and FAQ:
       <a href="/quantum/">pc.am/quantum</a> &mdash; technical specification:
       <a href="https://github.com/pars5555/pcoin/blob/main/doc/POST-QUANTUM.md" rel="noopener">doc/POST-QUANTUM.md</a>.</p>
     </article>
@@ -169,6 +187,9 @@
       a day) and buy at 30% below it (up to $50 a day, in five $10 rounds); everything else there is
       users trading with users. A bot of ours holds the PancakeSwap wPCN pool within 3% of the index in
       both directions, within a daily budget; the pool no longer sets any price.</p>
+      <p><b>Changed since then:</b> the $0.015 and $0.10 limits were removed on 4 October 2026, the
+      direct sale on market.pc.am has merged into <a href="https://exchange.pc.am">exchange.pc.am</a>,
+      and our bots now trade other amounts. The exchange shows the current ones.</p>
       <p>Read it live at <a href="https://exchange.pc.am/api/index">exchange.pc.am/api/index</a> or
       <a href="https://price.pc.am">price.pc.am</a>. It is a step towards an honest price, not the end
       of one: the book is young and thin, we run it, and nobody is obliged to buy PCN at the index.

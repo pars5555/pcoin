@@ -61,6 +61,7 @@
   th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line-soft);vertical-align:top}
   th{color:var(--muted);font-weight:600;white-space:nowrap}
   td.k{color:var(--muted);white-space:nowrap;width:38%}
+  @media (max-width:640px){table{display:block;overflow-x:auto} td.k{white-space:normal} td,code{overflow-wrap:anywhere}}
   code{font-family:var(--mono);font-size:.88em;background:rgba(255,255,255,.06);border-radius:6px;padding:1px 6px;color:var(--text)}
   pre{font-family:var(--mono);font-size:.82rem;background:rgba(255,255,255,.04);border:1px solid var(--line-soft);
     border-radius:10px;padding:12px 14px;overflow-x:auto;margin-top:10px;color:var(--text)}
@@ -107,7 +108,7 @@
     <tr><td class="k">Difficulty</td><td>LWMA (N=60), retargets every block, since height 2800. Before that, Bitcoin's 2016-block retarget.</td></tr>
     <tr><td class="k">Genesis</td><td><code>a95d51f0cbf25cad10c35961c6189356525d079835f02e83e2395f382fbe264a</code><br>timestamp 1785600628 (2026-08-01 UTC)</td></tr>
     <tr><td class="k">Ports</td><td>P2P <b>9444</b> &middot; RPC 9443 (loopback only on our nodes) &middot; network magic <code>cf a2 d1 b8</code></td></tr>
-    <tr><td class="k">Addresses</td><td>bech32 <code>pc1q…</code> (SegWit v0), base58 P2PKH prefix 55, P2SH prefix 56 &middot; BIP44 coin type <b>9444</b> &middot; derivation <code>m/84'/9444'/0'</code></td></tr>
+    <tr><td class="k">Addresses</td><td>bech32 <code>pc1q…</code> (SegWit v0), from block 24,000 also <code>pc1z…</code> (<a href="/quantum/">SegWit v2, quantum-resistant</a>), base58 P2PKH prefix 55, P2SH prefix 56 &middot; BIP44 coin type <b>9444</b> &middot; derivation <code>m/84'/9444'/0'</code></td></tr>
     <tr><td class="k">Explorer</td><td><a href="https://explorer.pc.am">explorer.pc.am</a> (and <a href="https://explorer3.pc.am">explorer3.pc.am</a>, an independent second index on another host)</td></tr>
     <tr><td class="k">Source</td><td><a href="https://github.com/pars5555/pcoin">github.com/pars5555/pcoin</a> &middot; releases carry Linux, Windows and Android builds with <code>SHA256SUMS</code></td></tr>
     <tr><td class="k">Whitepaper / docs</td><td><a href="/whitepaper/">pc.am/whitepaper</a> &middot; <a href="https://docs.pc.am">docs.pc.am</a> (integration guide)</td></tr>
@@ -136,13 +137,12 @@
 <div class="card">
   <table>
     <tr><th>pool</th><th>stratum</th><th>fee / payout</th><th>stats API</th></tr>
-    <tr><td>pool.pc.am (ours)</td><td><code>pool.pc.am:3333</code></td><td>2% &middot; PPLNS, paid in the coinbase</td><td><a href="https://pool.pc.am/api/pools/pcoin">pool.pc.am/api/pools/pcoin</a></td></tr>
-    <tr><td>pool2.pc.am (ours, separate server)</td><td><code>pool2.pc.am:3333</code></td><td>2% &middot; PPLNS</td><td><a href="https://pool2.pc.am/api/pools/pcoin">pool2.pc.am/api/pools/pcoin</a></td></tr>
-    <tr><td>AionCore (independent, not run by us)</td><td><code>pcoin.aioncore.pro:3333</code></td><td>1% &middot; PPLNS</td><td><a href="https://pcoin.aioncore.pro/api/pools/pcoin">pcoin.aioncore.pro/api/pools/pcoin</a></td></tr>
+    <tr><td>pool.pc.am (ours, no new miners since 5 December 2026)</td><td><code>pool.pc.am:3333</code></td><td>2% &middot; PPLNS, paid in the coinbase</td><td><a href="https://pool.pc.am/api/pools/pcoin">pool.pc.am/api/pools/pcoin</a></td></tr>
+    <tr><td>pool2.pc.am (ours, separate server, no new miners since 5 December 2026)</td><td><code>pool2.pc.am:3333</code></td><td>2% &middot; PPLNS</td><td><a href="https://pool2.pc.am/api/pools/pcoin">pool2.pc.am/api/pools/pcoin</a></td></tr>
     <tr><td>ChatLab (independent, not run by us)</td><td><code>pcoin.chatlab.rocks:3333</code></td><td>1% &middot; PPLNS</td><td><a href="https://pcoin.chatlab.rocks/api/pools/pcoin">pcoin.chatlab.rocks/api/pools/pcoin</a></td></tr>
     <tr><td>Rabid Mining (independent, not run by us)</td><td><code>pcn.rabidmining.com:6333</code></td><td>1% &middot; PPLNS</td><td><a href="https://pool.rabidmining.com/api/pool/pcn/summary">pool.rabidmining.com/api/pool/pcn/summary</a></td></tr>
   </table>
-  <p class="note">Protocol: Monero-style stratum over raw TCP (<code>login</code> / <code>job</code> / <code>submit</code> / <code>keepalived</code>), no TLS, no registration; the payout address is the login. Solo mining needs no pool: the node ships a built-in miner (<code>startmining</code>). Miner integration notes: <a href="https://github.com/pars5555/pcoin/blob/main/contrib/pool/MINER-INTEGRATION.md">MINER-INTEGRATION.md</a>.</p>
+  <p class="note">Independent pools checked on 22 December 2026. Our own pools admit no new addresses while their 30-day share of blocks is above 45% (<a href="https://github.com/pars5555/pcoin/blob/main/doc/DECENTRALIZATION.md">the rule</a>). A further independent pool, AionCore, did not answer that day and is not listed. Protocol: Monero-style stratum over raw TCP (<code>login</code> / <code>job</code> / <code>submit</code> / <code>keepalived</code>), no TLS, no registration; the payout address is the login. Solo mining needs no pool: the node ships a built-in miner (<code>startmining</code>). Miner integration notes: <a href="https://github.com/pars5555/pcoin/blob/main/contrib/pool/MINER-INTEGRATION.md">MINER-INTEGRATION.md</a>.</p>
 </div>
 
 <h2>Market data &mdash; live, no login</h2>
@@ -162,7 +162,7 @@
                 "quote_volume": "27.254350", "isFrozen": 0, "trade_count_24h": 4,
                 "disclosure": "PCN/USDT is the only market. The operator runs a bid and an ask bot …" } }</pre>
   <p class="note"><b>Read the disclosure field.</b> The house bots' fills are real executed trades and are counted in volume, <code>last_price</code> and the 24-hour high, low and change (they never count toward the PCN index); a day with no trade reports high = low = <code>last_price</code> and zero volume. The feed says so on every response rather than leaving it to be discovered. The market is young and thin.</p>
-  <p class="note"><b>The PCN index</b> &mdash; <a href="https://exchange.pc.am/api/index">/api/index</a> on the same host, relayed by <a href="https://price.pc.am">price.pc.am</a> &mdash; is the volume-weighted median of <em>qualifying</em> user-to-user trades on this book. Trades with the house bots or the project's own accounts never count, nor do linked accounts or accounts under three days old; it needs at least 5 trades by 4 different people and $25 in its window (24 h, widening to 72 h and 168 h), moves at most 2% per trade and 5% a day, stays within $0.015&ndash;$0.10, and holds its last value when there are no qualifying trades. It is the rate the project's own services credit PCN at and the base of its sale price. Because it is capped and held, it is <em>not</em> a last-trade price: quote <code>last_price</code> as the traded price. wPCN, a 1:1 wrapped form on BNB Smart Chain, trades on PancakeSwap (wPCN/USDT).</p>
+  <p class="note"><b>The PCN index</b> &mdash; <a href="https://exchange.pc.am/api/index">/api/index</a> on the same host, relayed by <a href="https://price.pc.am">price.pc.am</a> &mdash; is the volume-weighted median of <em>qualifying</em> user-to-user trades on this book. Trades with the house bots or the project's own accounts never count, nor do linked accounts or accounts under three days old; it needs at least 5 trades by 4 different people and $25 in its window (24 h, widening to 72 h and 168 h), moves at most 2% per trade and 5% a day, has no fixed floor or ceiling, and holds its last value while there are too few qualifying trades, for weeks if need be. It is the rate the project's own services credit PCN at and the base of its sale price. Because it is capped and held, it is <em>not</em> a last-trade price: quote <code>last_price</code> as the traded price. wPCN, a 1:1 wrapped form on BNB Smart Chain, trades on PancakeSwap (wPCN/USDT).</p>
 </div>
 
 <h2>Where it stands</h2>
