@@ -124,6 +124,8 @@ export function assertBech32Checksum(addr) {
 }
 
 export const PQ_V2_DUST_SAT = 6252n;
+/** From this block on the network checks who spends a pc1z… output (mainnet). */
+export const PQ_V2_ACTIVATION_HEIGHT = 24000;
 
 export function isPqV2Script(script) {
   return Buffer.isBuffer(script) && script.length === 34 && script[0] === 0x52 && script[1] === 0x20;
@@ -259,7 +261,70 @@ export function buildCoinbase({ height, value, script, pays, extranonce, witness
     varint(1), varint(32), Buffer.alloc(32),        // one witness item: the reserved value
     locktime,
   ]);
-  return { legacy, witness, txid: sha256d(legacy) };
+  return {
+    legacy, witness, txid: sha256d(legacy),
+    // BIP141: the non-witness bytes count four times, the witness bytes once.
+    weight: legacy.length * 3 + witness.length,
+  };
+}
+
+/**
+ * The witness commitment output script for these transactions (BIP141):
+ * OP_RETURN, 36 bytes, aa21a9ed, sha256d(witness merkle root || 32 zero bytes).
+ * `txs` are getblocktemplate entries; `hash` is the wtxid.
+ */
+export function witnessCommitmentFor(txs) {
+  const leaves = [Buffer.alloc(32), ...txs.map((x) => hexToLE(x.hash))];
+  const root = sha256d(Buffer.concat([merkleRoot(leaves), Buffer.alloc(32)]));
+  return '6a24aa21a9ed' + root.toString('hex');
+}
+
+/**
+ * The template, with as many of its transactions as fit beside a coinbase that
+ * weighs `coinbaseWeight`.
+ *
+ * getblocktemplate leaves 8,000 weight units for the header and the coinbase
+ * (-blockreservedweight). That is about 57 pc1q outputs, or 41 pc1z ones -- and
+ * this coinbase has an output for EVERY miner. With more miners than that and a
+ * mempool big enough to fill a block, the finished block was over the limit:
+ * found, submitted, refused, and the work of every miner in it thrown away.
+ * Filling a block costs about 0.01 PCN in fees, so anyone could make it happen.
+ *
+ * Transactions are dropped from the END. The node lists parents before children,
+ * so nothing that stays can depend on something that went. Their fees go with
+ * them, and the witness commitment is recomputed for what is left.
+ *
+ * Returns the same object when everything fits, which is every block so far.
+ */
+export function fitTemplate(t, coinbaseWeight) {
+  const txs = t.transactions || [];
+  const limit = Number(t.weightlimit) || 4000000;
+  const fixed = (n) => 4 * (80 + varint(1 + n).length) + coinbaseWeight;
+  let used = 0;
+  let n = 0;
+  while (n < txs.length) {
+    const w = Number(txs[n].weight);
+    if (!(w > 0)) throw new Error('the template does not say what a transaction weighs');
+    if (fixed(n + 1) + used + w > limit) break;
+    used += w;
+    n++;
+  }
+  if (n === txs.length) return t;
+  // Prove the recomputation against the node's own commitment before relying on
+  // it: a wrong commitment is a refused block, which is what this prevents.
+  if (witnessCommitmentFor(txs) !== t.default_witness_commitment) {
+    throw new Error("cannot reproduce the node's witness commitment; not trimming the block");
+  }
+  const kept = txs.slice(0, n);
+  let value = BigInt(t.coinbasevalue);
+  for (const x of txs.slice(n)) value -= BigInt(x.fee);
+  return {
+    ...t,
+    transactions: kept,
+    coinbasevalue: Number(value),
+    default_witness_commitment: witnessCommitmentFor(kept),
+    trimmed: txs.length - n,
+  };
 }
 
 /** Merkle root over txids already in internal byte order. */

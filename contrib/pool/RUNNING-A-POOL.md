@@ -80,6 +80,10 @@ command line — `argv` is world-readable through `ps`.
 cliCommand: ["/path/to/bitcoin-cli", "-conf=/etc/your-pool/rpc.conf"]
 ```
 
+The calls it makes are `getblock`, `getblockchaininfo`, `getblockhash`,
+`getblocktemplate`, `getconnectioncount`, `getdeploymentinfo`, `getnetworkhashps`
+and `submitblock`.
+
 Verify it by trying something not on the list; you want HTTP 403, not a result.
 
 ### 2. The share database is a financial record
@@ -127,11 +131,24 @@ enabled. Cloudflare's paid Load Balancer would have done the same thing for
 $5/month; this is the same health-check-plus-DNS-write for nothing.
 Shares already on the failed pool are paid by it when it returns.
 
-pool2 runs on Node 22 installed privately under `/opt/node22` (store.mjs needs
-`node:sqlite`, the system node there is 20), talks to that box's wallet-less
+pool2 runs on Node 22 installed privately under `/opt/node22`, talks to that box's wallet-less
 node through its own `pool` rpcauth identity, and publishes stats at
 `https://pool2.pc.am/` on a Let's Encrypt cert (the name is DNS-only, so the
 Cloudflare origin cert the other vhosts use would not be trusted).
+
+## After changing the code
+
+```
+node servertest.mjs      # the pool against a pretend node: 5 seconds, needs sqlite3
+node storetest.mjs       # the payout arithmetic
+BITCOIND=/path/to/bitcoind VALIDATOR=./build/validate node weighttest.mjs
+```
+
+The last one starts a private regtest node and has it judge a full block that pays
+a hundred miners. Until December 2026 such a block was refused: the node leaves
+8,000 weight units for the coinbase, which is about 57 payouts, and the pool now
+leaves out a transaction when its payouts need more. If you run an older copy of
+this pool and pay more than 57 addresses, update it.
 
 ## Tell people it exists
 

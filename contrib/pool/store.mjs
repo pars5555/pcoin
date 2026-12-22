@@ -214,6 +214,9 @@ class Sqlite {
             const total = Number(line.slice(SENTINEL.length));
             const changed = total - this.lastTotal;
             this.lastTotal = total;
+            // The answer to a request that was given up on: thrown away, so the
+            // next one in line gets its own answer and not this one.
+            if (w.late) continue;
             if (err) w.reject(new Error(err.split('\n')[0]));
             else w.resolve({ rows, totalChanges: total, changed });
           }
@@ -264,9 +267,14 @@ class Sqlite {
     return new Promise((resolve, reject) => {
       const w = { resolve, reject };
       // A request that never returns would stall every miner silently. Bound it.
+      //
+      // IT STAYS IN THE QUEUE. sqlite3 is still working on it and will answer. It
+      // used to be taken out here, so that late answer went to the next request,
+      // the next one's answer to the one after it, and so on until the pool was
+      // restarted: a share read as recorded because an older insert had been, a
+      // payout window read from the rows of a different query.
       w.timer = setTimeout(() => {
-        const i = this.q.indexOf(w);
-        if (i >= 0) this.q.splice(i, 1);
+        w.late = true;
         reject(new Error(`store timed out after ${Math.round(ms / 1000)}s`));
       }, ms);
       this.q.push(w);
@@ -513,7 +521,11 @@ export class Store {
   async currentWindow(netTargetHex) {
     const [maxId] = (await this.db.run('SELECT IFNULL(MAX(id),0) FROM shares;')).rows;
     if (Number(maxId) === 0) return { entries: [], N: 0n, blockWork: 0n };
-    return this.pplnsWindow(Number(maxId), netTargetHex);
+    const win = await this.pplnsWindow(Number(maxId), netTargetHex);
+    // An empty window pays the pool the whole block. With shares on record that
+    // is never the right answer, so it is an error and not a result.
+    if (!win.entries.length) throw new Error('shares are on record but the payout window came back empty');
+    return win;
   }
 
   async pplnsWindow(lastShareId, netTargetHex) {

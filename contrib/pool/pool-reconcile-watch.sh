@@ -33,22 +33,26 @@ notify() {
         fi
         say "pcoin-notify failed -- falling back to the direct path"
     fi
-    [ -r "$CONF" ] || { say "cannot read $CONF -- alert NOT sent: $1"; return 0; }
+    [ -r "$CONF" ] || { say "cannot read $CONF -- alert NOT sent: $1"; return 1; }
     # shellcheck disable=SC1090
     . "$CONF"
     if [ -z "${TELEGRAM_TOKEN:-}" ] || [ -z "${ALERT_CHAT:-}" ]; then
-        say "no token or ALERT_CHAT -- alert NOT sent: $1"; return 0
+        say "no token or ALERT_CHAT -- alert NOT sent: $1"; return 1
     fi
-    curl -s --max-time 20 -o /dev/null \
+    # -f: Telegram answers a refused message with HTTP 400, which curl calls a
+    # success without it.
+    curl -sf --max-time 20 -o /dev/null \
         --data-urlencode "chat_id=${ALERT_CHAT}" \
         --data-urlencode "text=$1" \
         --data-urlencode "disable_web_page_preview=true" \
         "https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage" \
-        || say "telegram send failed (will retry next tick)"
+        || { say "telegram send failed (will retry next tick)"; return 1; }
 }
 
 # Report a condition at most once, so a channel stays worth reading. The key
 # includes the block, so a NEW bad block still alerts even if an older one did.
+# Marked only once the alert has gone out: marking first meant that one refused
+# message silenced that condition for good.
 seen() { grep -qxF "$1" "$STATE" 2>/dev/null; }
 mark() { echo "$1" >> "$STATE"; }
 
@@ -74,16 +78,18 @@ if printf '%s' "$OUT" | grep -q "DO NOT RECONCILE"; then
     # changes the key and alerts at once.
     ADDRS=$(printf '%s\n' "$OUT" | sed -n '/RECONCILIATION/,/BALANCES/p' \
             | grep -oE 'pc1[a-z0-9]+' | sort -u | tr '\n' ',')
-    KEY="mismatch:addrs=$(printf '%s' "${ADDRS:-none}" | md5sum | cut -c1-12)"
+    # The date is in the key because the addresses are the same few miners every
+    # time: without it, one mismatch in the past would have silenced every later
+    # one that hit the same miners. A lasting condition is repeated once a day.
+    KEY="mismatch:addrs=$(printf '%s' "${ADDRS:-none}" | md5sum | cut -c1-12):$(date -u +%F)"
     if ! seen "$KEY"; then
-        mark "$KEY"
         say "MISMATCH -- alerting (${NFAIL} failing block(s), highest ${MAXH:-unknown}, addresses: ${ADDRS:-none})"
         notify "PCoin pool: A BLOCK DOES NOT RECONCILE.
 The ledger and the chain disagree about what a block paid. Coinbase payouts are
 permanent, so this cannot be corrected by re-sending -- investigate before the
 next block.
 
-$DETAIL"
+$DETAIL" && mark "$KEY"
     else
         # Suppress the ALERT on repeat, never the log line. This exit used to
         # sit outside the guard, so a repeat run wrote nothing at all and the
@@ -98,13 +104,12 @@ if printf '%s' "$OUT" | grep -q "UNVERIFIED\|UNCHECKED"; then
     DETAIL=$(printf '%s\n' "$OUT" | grep -E "UNVERIFIED|UNCHECKED" | head -5)
     KEY="unverified:$(printf '%s' "$DETAIL" | md5sum | cut -c1-12)"
     if ! seen "$KEY"; then
-        mark "$KEY"
         say "unverified block -- alerting"
         notify "PCoin pool: a block could not be checked against the chain.
 This is NOT a mismatch and NOT agreement -- the node could not be read, so
 nothing is resolved either way. If it clears on the next tick, ignore it.
 
-$DETAIL"
+$DETAIL" && mark "$KEY"
     fi
     exit 0
 fi
@@ -137,7 +142,6 @@ if [ -n "$ORPH" ]; then
     KEY=""
     [ -n "$IDS" ] && KEY="orphan:${IDS}"
     if [ -z "$KEY" ] || ! seen "$KEY"; then
-        [ -n "$KEY" ] && mark "$KEY"
         say "orphan/alarm -- alerting (${KEY:-no identity; not deduping})"
         # The body used to assert "Its payouts are void ... nothing is owed to
         # them" and then quote a line that says "ledger unchanged, decide by
@@ -155,7 +159,7 @@ nothing is lost by them.
 WHAT THIS NEEDS: the ledger was deliberately NOT changed -- its rows still say
 these payouts were paid. Decide by hand whether to mark them void.
 
-$ORPH"
+$ORPH" && [ -n "$KEY" ] && mark "$KEY"
     else
         # Suppress the ALERT on repeat, never the log line -- the same rule as
         # the mismatch branch. Without this the only trace of an unchanged

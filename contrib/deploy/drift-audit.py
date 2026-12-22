@@ -77,8 +77,11 @@ DEPLOYMENTS = {
     # you get one, so this names none.
     "explorer": ("contrib/explorer", "/opt/pcoin-explorer/src/contrib/explorer",
                  "~/.ssh/id_ed25519", ["**/*.py"]),
+    # Two pools, one source. Only the first was compared until 2026-12-22.
     "pool": ("contrib/pool", "/opt/pcoin-pool", "~/.ssh/id_ed25519",
-             ["*.mjs"]),
+             ["*.mjs", "pool-reconcile-watch.sh"]),
+    "pool2": ("contrib/pool", "/opt/pcoin-pool", "~/.ssh/id_ed25519",
+              ["*.mjs", "pool-reconcile-watch.sh"]),
     # price.pc.am has THREE origins and the public URL reaches whichever one
     # Cloudflare picks -- the third (the parsos coordinator) once served a
     # month-old build for weeks while the other two were current. So each is its
@@ -113,8 +116,10 @@ DEPLOYMENTS = {
 # with permanent noise in it is one people stop reading, which is how the three
 # real cases went unnoticed for weeks.
 NOT_DEPLOYED_OK = {
-    "pool": {"blocktest.mjs", "coinbasetest.mjs", "duptest.mjs",
-             "storetest.mjs", "testminer.mjs"},
+    "pool": {"blocktest.mjs", "coinbasetest.mjs", "duptest.mjs", "pqv2test.mjs",
+             "storetest.mjs", "testminer.mjs", "servertest.mjs", "weighttest.mjs"},
+    "pool2": {"blocktest.mjs", "coinbasetest.mjs", "duptest.mjs", "pqv2test.mjs",
+              "storetest.mjs", "testminer.mjs", "servertest.mjs", "weighttest.mjs"},
     "market": {"gen_ladder.mjs", "ops-send-test.mjs", "announce-spool-test.mjs", "email-verify-test.mjs", "ipn-deploy-test.sh",
                "ipn-deploy.sh", "ipn-e2e-test.mjs", "ipn-test.mjs", "ladder-index-test.mjs", "price-feed-test.mjs", "address-test.mjs"},
     "admin": {"send-test.mjs", "transfer-test.mjs", "transfer-crypto.entry.mjs", "admin-gate-test.mjs",

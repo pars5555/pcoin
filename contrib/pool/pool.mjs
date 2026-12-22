@@ -48,7 +48,7 @@ import { randomBytes } from 'node:crypto';
 import {
   addressToScript, assertBech32Checksum, buildCoinbase, merkleRoot, buildHeader,
   serializeBlock, bitsToTarget, scaleTarget, sha256d, nextDiffFactor, maxFactorForWeight,
-  isPqV2Script, dustLimitForAddress,
+  isPqV2Script, dustLimitForAddress, fitTemplate, PQ_V2_ACTIVATION_HEIGHT,
 } from './block.mjs';
 import { Store, loadConfig, pcn, buildPayoutOutputs } from './store.mjs';
 import { createApi } from './api.mjs';
@@ -140,6 +140,10 @@ function httpRpcRequest(payload) {
     }, (res) => {
       let data = '';
       res.on('data', (chunk) => { data += chunk; });
+      // A reply that breaks off half-way never reaches 'end'. Without this the
+      // caller waited for ever, and for refreshTemplate that meant no new work
+      // for anybody until the pool was restarted.
+      res.on('error', reject);
       res.on('end', () => {
         if (res.statusCode === 401) return reject(new Error('RPC unauthorized (401)'));
         try { resolve(JSON.parse(data)); } catch (e) { reject(new Error(`RPC response parse error: ${e.message} (status ${res.statusCode})`)); }
@@ -350,7 +354,10 @@ const state = {
   script: null,         // pool payout scriptPubKey
   netTarget: null,      // 32-byte BE
   jobs: new Map(),      // job_id -> { header base, merkle, coinbase, height, target, seen:Set }
-  jobSeq: 0,
+  // Starts at the clock, not at zero: a share is stored under (job id, nonce), and
+  // miners count nonces up from zero, so ids that began again at 1 after a restart
+  // could meet yesterday's rows and an honest share would be ignored as a repeat.
+  jobSeq: Date.now(),
   miners: new Map(),    // session id -> miner
   payout: null,         // the coinbase output set for the current template
   payoutHeld: false,    // true when that set cannot be paid out of state.tpl
@@ -368,21 +375,65 @@ async function refreshDeploymentState() {
     state.pqV2Active = true;
     return;
   }
+  let active;
   try {
     const info = await cliJson(['getdeploymentinfo']);
-    const active = Boolean(info?.deployments?.pqv2?.active);
-    if (active !== state.pqV2Active) {
-      state.pqV2Active = active;
-      log(`pqv2 deployment state -> ${active ? 'ACTIVE (pc1z… payouts enabled)' : 'inactive (pc1q… only)'}`);
-    }
+    active = Boolean(info?.deployments?.pqv2?.active);
   } catch {
-    // Fail closed if the node is an older build without pqv2 or unreachable:
-    // keep the last known state (false at startup) so pre-activation payouts
-    // can never land on an unactivated witness v2 output.
+    // The node did not say. That is not only an outage: a node that lists what
+    // each user may call answers 403 until getdeploymentinfo is on the list, and
+    // both of our pools ran like that, so pc1z… miners would have been refused
+    // for ever. The rule starts at a fixed height, so the height of the block
+    // being built answers it as well.
+    active = Boolean(state.tpl) && state.tpl.height >= (CFG.pqV2Height ?? PQ_V2_ACTIVATION_HEIGHT);
+  }
+  if (active !== state.pqV2Active) {
+    state.pqV2Active = active;
+    log(`pqv2 deployment state -> ${active ? 'ACTIVE (pc1z… payouts enabled)' : 'inactive (pc1q… only)'}`);
   }
 }
 
 const shareTargetFor = (m) => scaleTarget(state.netTarget, m.diffFactor);
+
+// ── the extranonce ──────────────────────────────────────────────────────────
+// It is the ONLY thing that makes two jobs different work: 8 random bytes per
+// session, then a 4-byte count of that session's jobs. It used to be 2 + 2, with
+// the count wrapping at 65,536. Two sessions that drew the same 16 bits, or one
+// session that asked for a job 65,536 times, were given the same header again
+// under a new job id, and a share is credited once per job id. One search could
+// be paid for as often as a miner cared to ask.
+const SESSION_EXTRANONCE_BYTES = 8;
+const JOB_COUNTER_BYTES = 4;
+
+/** What a coinbase paying these outputs will weigh in this template's block. */
+const coinbaseWeight = (t, outputs) => buildCoinbase({
+  height: t.height, script: state.script, pays: outputs,
+  extranonce: '00'.repeat(SESSION_EXTRANONCE_BYTES + JOB_COUNTER_BYTES),
+  witnessCommitment: t.default_witness_commitment,
+}).weight;
+
+// ── senders of bad shares ───────────────────────────────────────────────────
+// A share that does not hash costs the pool one or two RandomX runs (22 ms each)
+// and its sender nothing. Honest miners hardly ever send one: 813 in 13.5 million.
+// So an address that sends mostly bad ones is not mining here. It is told so,
+// dropped, and refused for the rest of the ten minutes; one broken machine behind
+// the same address as working miners is not enough to trip it.
+const BAD_SHARES = 50;
+const TALLY_MS = 600000;
+const tally = new Map();      // ip -> { since, good, bad }
+
+function countShare(ip, good) {
+  let t = tally.get(ip);
+  if (!t || Date.now() - t.since > TALLY_MS) tally.set(ip, t = { since: Date.now(), good: 0, bad: 0 });
+  if (good) t.good++; else t.bad++;
+}
+function sendsBadShares(ip) {
+  const t = tally.get(ip);
+  return Boolean(t) && Date.now() - t.since <= TALLY_MS && t.bad >= BAD_SHARES && t.bad > 2 * t.good;
+}
+setInterval(() => {
+  for (const [ip, t] of tally) if (Date.now() - t.since > TALLY_MS) tally.delete(ip);
+}, TALLY_MS).unref();
 
 function makeJob(miner) {
   // Read the template and the payout set ONCE, together. They are published as
@@ -391,15 +442,15 @@ function makeJob(miner) {
   const t = state.tpl;
   const payout = state.payout;
   if (!t) return null;
-  // The payout set does not fit this template. Serving anything now would either
-  // build an invalid coinbase or -- via the "no payout set" fallback below --
-  // quietly pay the pool every satoshi. Hold instead; the next successful
-  // refresh clears it.
-  if (state.payoutHeld) return null;
+  // No payout set, or one that does not fit this template. Serving anything now
+  // would quietly pay the pool every satoshi, or build an invalid coinbase. Hold
+  // instead; the next successful refresh clears it.
+  if (!payout || state.payoutHeld) return null;
   // Per-miner extranonce: it changes the coinbase, hence the txid, hence the
   // merkle root, hence the header. Without it every miner grinds the same work
   // and the pool pays several people for one search.
-  const extranonce = miner.extranonce + (miner.jobCounter++ & 0xffff).toString(16).padStart(4, '0');
+  const extranonce = miner.extranonce
+    + (miner.jobCounter++).toString(16).padStart(2 * JOB_COUNTER_BYTES, '0');
   const cb = buildCoinbase({
     height: t.height,
     value: t.coinbasevalue,
@@ -408,7 +459,7 @@ function makeJob(miner) {
     // extranonce in the scriptSig differs -- so whichever miner solves it, the
     // block pays the same people the same amounts. This is what replaces a
     // wallet, a private key and a send path.
-    pays: payout ? payout.outputs : null,
+    pays: payout.outputs,
     extranonce,
     witnessCommitment: t.default_witness_commitment,
   });
@@ -477,7 +528,7 @@ async function refreshTemplate() {
   if (refreshTemplateInFlight) return;
   refreshTemplateInFlight = true;
   try {
-    const t = await cliJson(['getblocktemplate', '{"rules":["segwit"]}']);
+    let t = await cliJson(['getblocktemplate', '{"rules":["segwit"]}']);
     const changed = !state.tpl || state.tpl.previousblockhash !== t.previousblockhash;
     const netTarget = bitsToTarget(t.bits);
 
@@ -505,22 +556,35 @@ async function refreshTemplate() {
     // ledger is not "nobody is owed anything".
     let payout = null, payoutErr = null;
     try {
-      const win = await store.currentWindow(netTarget.toString('hex'));
-      payout = buildPayoutOutputs({
-        value: t.coinbasevalue,
+      const { entries } = await store.currentWindow(netTarget.toString('hex'));
+      const split = (tpl) => buildPayoutOutputs({
+        value: tpl.coinbasevalue,
         feeBasisPoints: CFG.feeBasisPoints,
-        entries: win.entries,
+        entries,
         scriptOf: (addr) => addressToScript(addr, CFG.hrp),
         poolScript: state.script,
         dustLimit: BigInt(CFG.dustLimit ?? 294),
         dustLimitOf: (addr) => dustLimitForAddress(addr, BigInt(CFG.dustLimit ?? 294)),
       });
+      const whole = split(t);
+      // An output for every miner has to fit beside the transactions. Leaving some
+      // of those out lowers the fees, so the split is made again. That can only
+      // drop outputs, never add one, so the result fits.
+      const fitted = fitTemplate(t, coinbaseWeight(t, whole.outputs));
+      payout = fitted === t ? whole : split(fitted);
+      t = fitted;
     } catch (e) {
       payoutErr = e;
+    }
+    // The previous set is about to be used with this template, so it has to fit too.
+    if (!payout && state.payout) t = fitTemplate(t, coinbaseWeight(t, state.payout.outputs));
+    if (changed && t.trimmed) {
+      log(`height ${t.height}: the block is full; left out ${t.trimmed} transaction(s) to make room for the payouts`);
     }
 
     // Publish. No await between these three, so no job can ever see a template
     // and a payout set that were built for different blocks.
+    const wasHeld = state.payoutHeld;
     state.tpl = t;
     state.netTarget = netTarget;
     if (payout) {
@@ -535,14 +599,18 @@ async function refreshTemplate() {
         log(`payout: ${d.miner.slice(0, 14)}… would get ${d.wouldHave} sat, under the dust limit — `
           + 'left in the window to accumulate, not lost');
       }
+    } else if (!state.payout) {
+      // There is no previous set to keep: the pool has just started. Without one
+      // the coinbase would pay the pool the whole block, so no work goes out.
+      state.payoutHeld = true;
+      log(`payout set NOT built (${payoutErr.message.slice(0, 120)}) — HOLDING jobs until the window can be read`);
     } else {
       log(`payout set NOT rebuilt (${payoutErr.message.slice(0, 120)}); keeping the previous one`);
       // Keeping it is only honest while it still FITS. The previous set was
       // sized against a different template; if that template was worth more,
       // its outputs cannot be paid out of this one and every coinbase built
       // from the pair is invalid. Hold jobs rather than mispay or crash.
-      const owed = (state.payout ? state.payout.outputs : [])
-        .reduce((a, o) => a + BigInt(o.value), 0n);
+      const owed = state.payout.outputs.reduce((a, o) => a + BigInt(o.value), 0n);
       if (owed > BigInt(t.coinbasevalue)) {
         state.payoutHeld = true;
         log(`the kept payout set pays ${owed} but this template allows only ${t.coinbasevalue} — `
@@ -563,6 +631,10 @@ async function refreshTemplate() {
       await refreshDeploymentState();
       state.jobs.clear();          // work on a stale tip is wasted
       pushJobs('new tip');
+    } else if (wasHeld && !state.payoutHeld) {
+      // Whoever connected during the hold was given no work, and the next tip may
+      // be a long way off.
+      pushJobs('payout window readable again');
     }
   } catch (e) {
     // An unreadable node is UNKNOWN, not "no new work". Keep serving the last
@@ -715,10 +787,17 @@ async function handleSubmit(m, params, id) {
     if (r.ok) { header = h; order = cand.name; canonicalNonce = cand.hex; break; }
   }
   if (!header) {
+    countShare(m.ip, false);
+    if (sendsBadShares(m.ip)) {
+      log(`dropping ${m.ip}: over ${BAD_SHARES} bad shares, more than twice its good ones`);
+      return { drop: true, error: { code: -1, message: 'too many invalid shares from your address; '
+        + 'check that the miner uses the PCoin algorithm, then try again in 10 minutes' } };
+    }
     if (anyCanonicalSeen) return { error: { code: -1, message: 'duplicate share' } };
     m.rejected++;
     return { error: { code: -1, message: 'share above target' } };
   }
+  countShare(m.ip, true);
   if (job.seen.has(canonicalNonce)) return { error: { code: -1, message: 'duplicate share' } };
   job.seen.add(canonicalNonce);
   job.seenRaw.add(nonce);
@@ -786,29 +865,46 @@ async function handleSubmit(m, params, id) {
     const blockHex = serializeBlock(header, job.coinbase.witness, job.txs);
     const blockId = Buffer.from(sha256d(header)).reverse().toString('hex');
     log(`BLOCK CANDIDATE at height ${job.height} by ${m.login} -- ${blockId}`);
+    let res;
     try {
-      const res = await cliSubmitBlock(blockHex);
-      if (res === '') {
-        log(`BLOCK ACCEPTED ${blockId}`);
-        state.blocksFound++;
-        await store.markShareIsBlock(stored.id).catch(() => {});
-        await recordBlock(job, blockId, m, stored.id);
-      } else {
-        // Rejected by the node: no coins exist, so there is nothing to pay and
-        // nothing is written. The share itself stays -- the work was real.
-        log(`block REJECTED by node: ${res}`);
-      }
+      res = await cliSubmitBlock(blockHex);
     } catch (e) {
-      // submitblock threw: we do NOT know whether the node took the block.
-      // Record nothing. The maturity pass will find it if it was accepted --
-      // by then getblockhash can answer, which a lost RPC response cannot.
-      log(`submitblock threw (outcome UNKNOWN, computing no payouts): ${e.message.slice(0, 160)}`);
+      // No answer: we do NOT know whether the node took the block. The chain does.
+      // Nothing else would ever look -- the maturity pass only checks blocks that
+      // are already in the ledger.
+      log(`no answer to submitblock for ${blockId}; asking the chain`);
+      if (await isOnChain(job.height, blockId)) res = '';
+      else log(`submitblock threw (outcome UNKNOWN, computing no payouts): ${e.message.slice(0, 160)}`);
+    }
+    // "duplicate" is the node saying it has this very block and it is valid: our own
+    // first attempt, whose answer was lost before the second one was sent.
+    if (res === '' || res === 'duplicate') {
+      log(`BLOCK ACCEPTED ${blockId}`);
+      state.blocksFound++;
+      await store.markShareIsBlock(stored.id).catch(() => {});
+      await recordBlock(job, blockId, m, stored.id);
+    } else if (res === 'inconclusive') {
+      // A valid block, but another one reached the node first at this height.
+      log(`block ${blockId} LOST THE RACE at height ${job.height}: another block got there first`);
+    } else if (res !== undefined) {
+      // Rejected by the node: no coins exist, so there is nothing to pay and
+      // nothing is written. The share itself stays -- the work was real.
+      log(`block REJECTED by node: ${res}`);
     }
     await refreshTemplate();
   }
 
   retune(m);
   return { result: { status: 'OK' } };
+}
+
+/** Did this block make it into the chain? Asked a few times: the node may be busy. */
+async function isOnChain(height, blockId) {
+  for (let i = 0; i < 5; i++) {
+    await new Promise((r) => setTimeout(r, 1500));
+    try { if (await cli(['getblockhash', String(height)]) === blockId) return true; } catch { /* ask again */ }
+  }
+  return false;
 }
 
 /**
@@ -987,7 +1083,7 @@ const connsByIp = new Map();
 const server = net.createServer((sock) => {
   const ip = sock.remoteAddress || 'unknown';
   const curConns = connsByIp.get(ip) || 0;
-  if (curConns >= MAX_CONNS_PER_IP) {
+  if (curConns >= MAX_CONNS_PER_IP || sendsBadShares(ip)) {
     sock.destroy();
     return;
   }
@@ -1051,8 +1147,8 @@ const server = net.createServer((sock) => {
       if (loginTimer) { clearTimeout(loginTimer); loginTimer = null; }
       miner = {
         id: randomBytes(8).toString('hex'),
-        login, sock,
-        extranonce: randomBytes(2).toString('hex'),
+        login, sock, ip,
+        extranonce: randomBytes(SESSION_EXTRANONCE_BYTES).toString('hex'),
         jobCounter: 0,
         jobIds: [],
         diffFactor: CFG.vardiff.startFactor,
@@ -1069,8 +1165,9 @@ const server = net.createServer((sock) => {
         send(sock, { id: msg.id, error: { code: -1, message: 'pool ledger unavailable; not accepting shares' } });
         return;
       }
-      const out = await handleSubmit(miner, msg.params || {}, msg.id);
+      const { drop, ...out } = await handleSubmit(miner, msg.params || {}, msg.id);
       send(sock, { id: msg.id, ...out });
+      if (drop) sock.destroySoon();          // once the answer has gone out
 
     } else if (msg.method === 'getjob') {
       if (!miner) { send(sock, { id: msg.id, error: { code: -1, message: 'not logged in' } }); return; }
@@ -1163,11 +1260,6 @@ const server = net.createServer((sock) => {
   // noticed within a minute; one quietly paying a dead script is not.
   assertBech32Checksum(CFG.poolAddress);
   state.script = addressToScript(CFG.poolAddress, CFG.hrp);
-  await refreshDeploymentState();
-  if (isPqV2Script(state.script) && !state.pqV2Active) {
-    log('FATAL poolAddress is witness v2 (pc1z…) before pqv2 activation; refusing to start');
-    process.exit(1);
-  }
   log(`pool pays ${CFG.poolAddress}, fee ${CFG.feeBasisPoints / 100}% off the block reward`);
   log(`PPLNS window N = ${CFG.pplns.windowMultiplier}x one block's work; maturity ${CFG.pplns.maturity} blocks`);
   log('PAYOUTS ARE MADE BY THE COINBASE: each block pays its miners directly.');
@@ -1175,12 +1267,20 @@ const server = net.createServer((sock) => {
   log(`allowlist: ${CFG.allowlist.length ? CFG.allowlist.length + ' address(es)' : 'OPEN -- anyone may mine'}`);
   await refreshTemplate();
   if (!state.tpl) { log('FATAL no template at startup'); process.exit(1); }
+  // After the first template, because its height is what answers when the node will not.
+  if (isPqV2Script(state.script) && !state.pqV2Active) {
+    log('FATAL poolAddress is witness v2 (pc1z…) before pqv2 activation; refusing to start');
+    process.exit(1);
+  }
   setInterval(refreshTemplate, CFG.templatePollMs);
+  // Until the payout window has been read there is no work to give out. A closed
+  // port sends miners to the other pool; an open one would keep them here idle.
+  while (!state.payout) await new Promise((r) => setTimeout(r, 1000));
 
-  // OPEN THE STRATUM PORT AS SOON AS WE CAN SERVE, which is now: a template is
-  // in hand and that is everything a miner needs. evaluateMaturity() below is
-  // payout bookkeeping and makes ~2,500 sequential RPC calls -- running it
-  // first turned a five-second restart into a MEASURED 94-second outage, during
+  // OPEN THE STRATUM PORT AS SOON AS WE CAN SERVE, which is now: a template and
+  // its payouts are in hand and that is everything a miner needs.
+  // evaluateMaturity() below is payout bookkeeping and makes ~2,500 sequential
+  // RPC calls -- running it first turned a five-second restart into a MEASURED 94-second outage, during
   // which every miner was refused connection. The pool restarts on every crash,
   // and it has crashed four times in nine days, so this is not a rare path.
   server.listen(CFG.port, CFG.bind, () => log(`listening on ${CFG.bind}:${CFG.port}`));
