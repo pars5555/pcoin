@@ -243,12 +243,59 @@ namespace PCoinTray
                 if (!TaskExists())
                     message = "Enabled. It will start shortly after sign-in rather than " +
                               "immediately; reinstalling as administrator makes it immediate.";
+                else LiftTaskLimits();
             }
 
             return IsEnabled() ? AutostartResult.Done : AutostartResult.Failed;
         }
 
         // ---------- plumbing ----------
+
+        /**
+         * A task made by schtasks is ended after 72 hours, is not started on
+         * battery and is ended when the plug is pulled. schtasks has no switch
+         * for any of these, so they are lifted through the scheduler itself, as
+         * install.ps1 does. The app starts at sign-in without this too, so a
+         * refusal is not worth a message.
+         */
+        static void LiftTaskLimits()
+        {
+            object service = null;
+            try
+            {
+                service = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service"));
+                Call(service, "Connect");
+                object folder = Call(service, "GetFolder", "\\");
+                object task = Get(Call(folder, "GetTask", TaskName), "Definition");
+                WithoutLimits(task);
+                const int UPDATE = 4, INTERACTIVE_TOKEN = 3;
+                Call(folder, "RegisterTaskDefinition", TaskName, task, UPDATE, null, null, INTERACTIVE_TOKEN, null);
+            }
+            catch { }
+            finally
+            {
+                if (service != null)
+                    try { System.Runtime.InteropServices.Marshal.ReleaseComObject(service); } catch { }
+            }
+        }
+
+        static void WithoutLimits(object taskDefinition)
+        {
+            object s = Get(taskDefinition, "Settings");
+            Set(s.GetType(), s, "ExecutionTimeLimit", "PT0S");      // no limit
+            Set(s.GetType(), s, "DisallowStartIfOnBatteries", false);
+            Set(s.GetType(), s, "StopIfGoingOnBatteries", false);
+        }
+
+        static object Call(object o, string method, params object[] args)
+        {
+            return o.GetType().InvokeMember(method, System.Reflection.BindingFlags.InvokeMethod, null, o, args);
+        }
+
+        static object Get(object o, string prop)
+        {
+            return o.GetType().InvokeMember(prop, System.Reflection.BindingFlags.GetProperty, null, o, new object[0]);
+        }
 
         //! Deliberately identical to what install.ps1 creates, MinimizedFlag
         //! included. That flag is load-bearing now, not cosmetic: it is how the

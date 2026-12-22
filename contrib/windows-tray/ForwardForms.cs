@@ -19,13 +19,15 @@
 //     clipboard-hijack errors a checksum cannot see.
 //  3. A Windows sign-in prompt gates the change itself.
 //
-// And then nothing is forwarded anyway until a 1 PCN test payment has confirmed
-// AND the user has said they can see it. A valid address nobody holds the key
-// to accepts coins silently and burns every future reward; a signed-message
-// challenge cannot help, because `verifymessage` in this fork rejects anything
-// that is not P2PKH (common/signmessage.cpp:36) and every modern wallet hands
-// out bech32. A confirmed payment the user can actually see is the only proof
-// available, so it is the one used.
+// And then nothing is forwarded anyway until a 1 PCN test payment has confirmed.
+// After that forwarding starts BY ITSELF. It used to wait for the user to say
+// they could see the payment; that was dropped on purpose (03cceb0), because on
+// a fleet it needed someone at every machine. What it costs: a valid address
+// nobody holds the key to confirms just the same and then takes every future
+// reward, and a signed-message challenge cannot help, because `verifymessage`
+// in this fork rejects anything that is not P2PKH (common/signmessage.cpp:36)
+// and every modern wallet hands out bech32. Looking for the test payment in the
+// other wallet is therefore the user's own check, and the dialog says so.
 //
 // About gate 3, stated honestly rather than papered over: on Android the key
 // that holds the phrase is created with setUserAuthenticationRequired(true), so
@@ -170,8 +172,8 @@ namespace PCoinTray
             // reason as the phrase dialogs: above 100% display scaling the text
             // outgrew its fixed boxes and was cut off. It was already cut off at
             // 100% here - the body needed 135 pixels and had 118, so its last
-            // paragraph, the one saying nothing is forwarded until a test
-            // payment has been confirmed, was never on screen at all.
+            // paragraph, the one about the test payment, was never on screen at
+            // all.
             var flow = new Flow(this, 20, 16, 540);
             flow.Text("Forward my coins", true, 4);
             flow.Text(
@@ -180,9 +182,12 @@ namespace PCoinTray
                 "If you set an address below, the app will automatically send coins there once they " +
                 "are spendable. Everything the wallet holds is forwarded, not only mining rewards - so " +
                 "a payment someone sends you here would go on to that address too.\r\n\r\n" +
-                "Before any real forwarding starts, the app sends a 1.00000000 PC test payment and " +
-                "waits for you to confirm you can see it. If you never confirm it, nothing more is " +
-                "ever sent.",
+                "First the app sends one test payment of 1 PCN. When that has " +
+                ForwardPolicy.SETTLED_CONFIRMATIONS.ToString(CultureInfo.InvariantCulture) +
+                " confirmations, usually an hour or two later, forwarding starts by itself and you are " +
+                "not asked again. The app cannot tell whether anyone can open the wallet at that " +
+                "address, so look for the test payment there. If it did not arrive, press \"Stop " +
+                "forwarding\" before more coins follow.",
                 false, 8);
 
             // Read-only multiline box rather than a label: it shows the
@@ -193,7 +198,7 @@ namespace PCoinTray
             _current.BorderStyle = BorderStyle.FixedSingle;
             _current.BackColor = Color.FromArgb(246, 246, 250);
             _current.Font = new Font("Segoe UI", 9f);
-            flow.Box(_current, 0, 5, 12);
+            flow.Box(_current, 0, 6, 12);
 
             flow.Text("FORWARD TO THIS ADDRESS", false, 2);
             _address.Font = new Font("Consolas", 10f);
@@ -252,13 +257,14 @@ namespace PCoinTray
             else if (state == ForwardState.PROBING_PENDING)
             {
                 _current.Text = "Forwarding to:\r\n" + address +
-                                "\r\n\r\nA test payment will be sent as soon as coins are spendable.";
+                                "\r\n\r\nA test payment of 1 PCN will be sent as soon as coins are spendable. " +
+                                "Forwarding starts by itself once it is confirmed.";
             }
             else if (state == ForwardState.PROBING_SENT)
             {
                 _current.Text = "Forwarding to:\r\n" + address +
-                                "\r\n\r\nA test payment is on its way. Nothing else will be sent until " +
-                                "you confirm it arrived.";
+                                "\r\n\r\nA test payment of 1 PCN is on its way. Forwarding starts by itself " +
+                                "once it is confirmed. If it does not arrive there, stop forwarding.";
             }
             else
             {
@@ -411,14 +417,16 @@ namespace PCoinTray
 
             bool? witness = Json.Bool(v.Result, "iswitness");
             double? version = Json.Number(v.Result, "witness_version");
+            int witnessVersion = version.HasValue ? (int)version.Value : 0;
             var facts = new AddressFacts
             {
                 IsValid = true,
                 IsWitness = witness.HasValue && witness.Value,
-                WitnessVersion = version.HasValue ? (int)version.Value : 0,
+                WitnessVersion = witnessVersion,
                 IsMine = mine.HasValue && mine.Value,
                 NodeError = Json.Str(v.Result, "error") ?? "",
                 ScriptPubKey = Json.Str(v.Result, "scriptPubKey") ?? "",
+                PqV2Active = witnessVersion == 2 && new SeedWallet(_rpc).IsPqV2Active(),
             };
             AddressVerdict verdict = ForwardPolicy.CheckAddress(address, facts, null);
             // Fall back to what was typed only if the node returned no address
@@ -489,8 +497,8 @@ namespace PCoinTray
             _status.Text = queued
                 ? "Saved. A forward is in flight to your previous address right now, so the new one " +
                   "takes effect as soon as that one settles - and then a fresh test payment is sent."
-                : "Saved. A 1.00000000 PC test payment will be sent once coins are spendable - about " +
-                  "a day after this PC finds its next block.";
+                : "Saved. A test payment of 1 PCN will be sent once coins are spendable - about a day " +
+                  "after this PC finds its next block. Forwarding starts by itself once it is confirmed.";
             _address.Text = "";
             _confirm.Text = "";
             Render();
@@ -547,14 +555,15 @@ namespace PCoinTray
                     }
                 }
             }
-            try { _engine.ClearStuckRecord(); }
-            catch (Exception ex)
+            Exception failed = BusyForm.Run("Clearing the stuck record...",
+                delegate { _engine.ClearStuckRecord(); });
+            if (failed != null)
             {
-                _status.Text = "The record could not be cleared: " + ex.Message;
+                _status.Text = "The record could not be cleared: " + failed.Message;
                 return;
             }
-            _status.Text = "The stuck record has been cleared. Check the transaction in a block " +
-                           "explorer before assuming it did not go through.";
+            _status.Text = "The stuck record has been cleared and its coins can be forwarded again. Check " +
+                           "the transaction in a block explorer before assuming it did not go through.";
             Render();
         }
     }

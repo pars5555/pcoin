@@ -11,6 +11,7 @@ The same layout rules as pack-win64.py (the miner), for the same reasons:
       bin/bitcoind.exe    the wallet's OWN node -- never shared with the miner
       bin/bitcoin-cli.exe
       COPYING
+      LICENSE-RandomX.txt
 
 The node binaries are taken from a miner release zip: they are the same
 build, and the wallet must ship its own copy because it runs its own node in
@@ -24,6 +25,10 @@ import argparse, hashlib, os, shutil, sys, tempfile, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
+# RandomX is compiled into bitcoind.exe under a licence of its own, which asks
+# for its text to go along with every copy of the program.
+RANDOMX_LICENSE = os.path.normpath(os.path.join(HERE, "..", "..", "src", "randomx", "LICENSE"))
+
 START_HERE = """PCoin Wallet -- what to run
 ===========================
 
@@ -36,7 +41,8 @@ book are buttons in the window.
 
   bin\        the node itself (bitcoind) and its command-line tool. You do not
               need to open these -- PCoinWallet.exe runs them for you.
-  COPYING     licence.
+  COPYING     licence. RandomX, which the node contains, has its own:
+              LICENSE-RandomX.txt.
 
 The same twelve words open your wallet in the PCoin Wallet app on Android.
 Keep them on paper. Anyone who has the words has the coins.
@@ -65,6 +71,8 @@ def main():
         sys.exit("no PCoinWallet.exe at %s -- run build-wallet.bat first" % a.wallet)
     if not os.path.isfile(a.uninstaller):
         sys.exit("no uninstall-wallet.ps1 at %s" % a.uninstaller)
+    if not os.path.isfile(RANDOMX_LICENSE):
+        sys.exit("no RandomX licence at %s" % RANDOMX_LICENSE)
 
     tmp = tempfile.mkdtemp(prefix="pcoinwpack")
     try:
@@ -89,6 +97,7 @@ def main():
             z.write(bitcoind,   "%s/bin/bitcoind.exe" % top)
             z.write(bitcoincli, "%s/bin/bitcoin-cli.exe" % top)
             z.write(copying,  "%s/COPYING" % top)
+            z.write(RANDOMX_LICENSE, "%s/LICENSE-RandomX.txt" % top)
 
         with zipfile.ZipFile(out) as z:
             names = z.namelist()

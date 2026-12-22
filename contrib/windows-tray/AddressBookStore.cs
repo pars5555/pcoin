@@ -36,6 +36,18 @@ namespace PCoinTray
         public AddressBookUnreadable(string message) : base(message) { }
     }
 
+    /**
+     * Nothing was written, because the saved book could not be read and is kept
+     * nowhere else. The message is fit to show.
+     */
+    class AddressBookNotSaved : IOException
+    {
+        public AddressBookNotSaved(string path, string why)
+            : base("the saved address book could not be read (" + why + "), so it was left as it is. " +
+                   "Try again in a moment. If that does not help, move " + path +
+                   " to another folder and a new book is started.") { }
+    }
+
     class AddressBookStore
     {
         public const string FILE = "pcoin-addressbook.json";
@@ -65,6 +77,14 @@ namespace PCoinTray
         public bool LastLoadUnreadable;
         public string LastLoadWhy = "";
 
+        /**
+         * Set with LastLoadUnreadable when no copy was kept either: the bytes
+         * could not be read, or the copy could not be written. Load() then
+         * returns an empty book that must not be written back, or every saved
+         * name is gone because of one failed read.
+         */
+        public bool LastLoadNotKept;
+
         public AddressBookStore(string dir)
         {
             _path = Path.Combine(dir, FILE);
@@ -79,6 +99,7 @@ namespace PCoinTray
             lock (_lock)
             {
                 LastLoadUnreadable = false;
+                LastLoadNotKept = false;
                 LastLoadWhy = "";
                 if (!File.Exists(_path)) return new List<AddressBookEntry>();
                 string raw;
@@ -88,6 +109,7 @@ namespace PCoinTray
                     // Cannot even read the bytes. Not "empty": say so, and touch
                     // nothing.
                     LastLoadUnreadable = true;
+                    LastLoadNotKept = true;
                     LastLoadWhy = ex.Message;
                     return new List<AddressBookEntry>();
                 }
@@ -99,7 +121,7 @@ namespace PCoinTray
                 {
                     LastLoadUnreadable = true;
                     LastLoadWhy = ex.GetType().Name;
-                    Preserve(raw);
+                    LastLoadNotKept = !Preserve(raw);
                     return new List<AddressBookEntry>();
                 }
             }
@@ -109,34 +131,32 @@ namespace PCoinTray
          * Keep a copy of a file that could not be read - ONCE. A second
          * failure must not overwrite the first preserved copy with whatever
          * replaced it, which by then may be the empty book this class wrote.
+         *
+         * True when the copy holds exactly this text.
          */
-        void Preserve(string raw)
+        bool Preserve(string raw)
         {
             try
             {
-                if (File.Exists(_corruptPath)) return;
+                if (File.Exists(_corruptPath)) return File.ReadAllText(_corruptPath) == raw;
                 File.WriteAllText(_corruptPath, raw, new UTF8Encoding(false));
+                return true;
             }
-            catch { }
+            catch { return false; }
+        }
+
+        //! The book, for anything that writes it somewhere: never the empty
+        //! stand-in of a read that failed.
+        List<AddressBookEntry> LoadOrRefuse()
+        {
+            var book = Load();
+            if (LastLoadNotKept) throw new AddressBookNotSaved(_path, LastLoadWhy);
+            return book;
         }
 
         public void Save(List<AddressBookEntry> entries)
         {
-            lock (_lock)
-            {
-                string tmp = _path + ".tmp";
-                File.WriteAllText(tmp, Encode(entries), new UTF8Encoding(false));
-                try
-                {
-                    if (File.Exists(_path)) File.Replace(tmp, _path, null);
-                    else File.Move(tmp, _path);
-                }
-                catch
-                {
-                    try { File.Delete(tmp); } catch { }
-                    throw;
-                }
-            }
+            lock (_lock) { StateFile.Write(_path, Encode(entries)); }
         }
 
         /** The name for an address, or null. See AddressBook.LabelFor on why null. */
@@ -151,14 +171,14 @@ namespace PCoinTray
          */
         public List<AddressBookEntry> Put(string address, string name, long nowMs)
         {
-            var book = AddressBook.Upsert(Load(), address, name, nowMs);
+            var book = AddressBook.Upsert(LoadOrRefuse(), address, name, nowMs);
             Save(book);
             return book;
         }
 
         public List<AddressBookEntry> Remove(string address)
         {
-            var book = AddressBook.Remove(Load(), address);
+            var book = AddressBook.Remove(LoadOrRefuse(), address);
             Save(book);
             return book;
         }
@@ -187,7 +207,7 @@ namespace PCoinTray
          * same version gate, same per-entry salvage, same dedup. One format
          * means one reader, and the reader is the code that is already trusted.
          */
-        public string ExportJson() { return Encode(Load()); }
+        public string ExportJson() { return Encode(LoadOrRefuse()); }
 
         /**
          * Merge an exported file back in. THROWS on anything unreadable - the
@@ -199,7 +219,7 @@ namespace PCoinTray
          */
         public AddressBookImportResult ImportJson(string raw)
         {
-            var result = AddressBook.Merge(Load(), Decode(raw));
+            var result = AddressBook.Merge(LoadOrRefuse(), Decode(raw));
             if (result.Added > 0) Save(result.Merged);
             return result;
         }

@@ -47,6 +47,7 @@ rem ship. Embedding needs nothing shipped alongside it.
   /reference:"%FW%\WPF\WindowsBase.dll" ^
   /reference:"%FW%\WPF\PresentationCore.dll" ^
   /reference:"%FW%\WPF\PresentationFramework.dll" ^
+  /reference:"%FW%\WPF\WindowsFormsIntegration.dll" ^
   PCoinTray.cs ^
   Autostart.cs ^
   Updates.cs ^

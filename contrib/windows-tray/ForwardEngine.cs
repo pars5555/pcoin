@@ -89,7 +89,7 @@ namespace PCoinTray
     {
         public ForwardState State = ForwardState.HOLDING;
         public string Address = "";
-        /** Why nothing is being forwarded right now. Shown verbatim. */
+        /** Why nothing is being forwarded right now. Shown verbatim. Empty after a failed check. */
         public string Blocked = "";
         public bool HasSweep;
         public SweepKind SweepKind = SweepKind.SWEEP;
@@ -104,6 +104,7 @@ namespace PCoinTray
         public long EtaMs = -1;
         public bool ProbeConfirmed;
         public bool ProbeAcked;
+        /** What went wrong, with its time. Shown verbatim. */
         public string Error = "";
         public bool HasRecord;
         // History, from persisted intent rather than a live read, so it stays
@@ -240,6 +241,24 @@ namespace PCoinTray
         bool _probeAckNotified;
 
         /**
+         * The last check failed: when, and why. Empty after a healthy one.
+         *
+         * This and the two below live in memory, not in the store. The file that
+         * keeps everything else can be the very thing that failed, and a failure
+         * that is only told to a file nobody can write is told to nobody.
+         */
+        volatile string _failure = "";
+
+        /** Failed checks in a row. */
+        int _failures;
+
+        /** Why the last check of THIS process sent nothing. Never one from an earlier run. */
+        volatile string _blocked = "";
+
+        /** Something that is only shown could not be saved during this check. See SaveDisplay. */
+        Exception _saveFailure;
+
+        /**
          * True when a record exists on disk but could not be parsed.
          *
          * Checked before anything is allowed to build. An unparseable record
@@ -340,8 +359,11 @@ namespace PCoinTray
                 }
                 catch (Exception ex)
                 {
-                    Log("reconciliation failed, forwarding stays parked: " + Short(ex));
-                    Publish(ForwardBlock.NODE_NOT_READY);
+                    // Shown but not counted: the first tick runs the same check
+                    // again within seconds.
+                    string why = Short(ex);
+                    Log("reconciliation failed, forwarding stays parked: " + why);
+                    ShowFailure(why);
                 }
                 finally { ExitMachineLock(); }
             }
@@ -351,6 +373,7 @@ namespace PCoinTray
         public void OnNodeLost()
         {
             _reconciled = false;
+            _blocked = ForwardPolicy.Reason(ForwardBlock.NODE_NOT_READY);
             PublishFromStore();
         }
 
@@ -408,7 +431,7 @@ namespace PCoinTray
                         finally { ExitMachineLock(); }
                     }
                 }
-                catch { }
+                catch (Exception ex) { Log("the forwarding check ended unexpectedly: " + Short(ex)); }
                 finally { Interlocked.Exchange(ref _busy, 0); }
             })
             { IsBackground = true, Name = "pcoin-forward" };
@@ -417,11 +440,26 @@ namespace PCoinTray
 
         void RunEvaluation(NodeStats stats, HashSet<string> loadedWallets, bool alive)
         {
+            string why = null;
+            _saveFailure = null;
             try
             {
                 // The file, not this process's memory, is the authority: a
                 // second tray in another session shares it.
                 _store.Reload();
+                if (_store.ConsecutiveFailures > 0)
+                {
+                    // Written by 1.5.0 or older, which kept a failed check in
+                    // the file and then never took its text off the screen.
+                    SaveDisplay(delegate
+                    {
+                        _store.Batch(delegate
+                        {
+                            _store.LastError = "";
+                            _store.ConsecutiveFailures = 0;
+                        });
+                    });
+                }
 
                 if (!_reconciled || _reconcileRequested)
                 {
@@ -432,32 +470,97 @@ namespace PCoinTray
                     _reconcileRequested = false;
                 }
                 Evaluate(stats, loadedWallets, alive);
-                _store.ConsecutiveFailures = 0;
-                _stuckNotified = false;
             }
             catch (Exception ex)
             {
                 // Redacted: this string reaches the UI and a balloon, and the
                 // node echoes offending input back inside its error text.
-                string why = Short(ex);
-                Log("forward evaluation failed: " + why);
-                int failures = _store.ConsecutiveFailures + 1;
-                _store.Batch(delegate
-                {
-                    _store.LastError = why;
-                    _store.ConsecutiveFailures = failures;
-                });
-                // Never on the first failure: a PC with one peer on a chain
-                // producing a block every twenty-odd minutes fails transiently
-                // all the time, and a notification for that would be noise the
-                // user learns to ignore - which is worse than no notification.
-                if (failures >= STUCK_AFTER_FAILURES && !_stuckNotified)
-                {
-                    _stuckNotified = true;
-                    _notify("Forwarding is stuck", why + " Your coins are safe in this wallet.", true);
-                }
-                _changed();
+                why = Short(ex);
             }
+            if (_saveFailure != null)
+            {
+                string unsaved = Short(_saveFailure);
+                if (why == null) why = unsaved;
+                else if (why != unsaved) why = ForwardPolicy.Sentence(why) + " " + unsaved;
+            }
+
+            if (why == null)
+            {
+                _failures = 0;
+                _stuckNotified = false;
+                if (_failure.Length > 0)
+                {
+                    _failure = "";
+                    PublishFromStore();
+                }
+                return;
+            }
+
+            // The same rule as in Reconcile: an install that never turned
+            // forwarding on is not told about a feature it does not use - one
+            // line in the log, once. The dialog reports a file that cannot be
+            // written by itself, at the moment somebody sets an address.
+            bool unused = NothingToForward();
+            if (!unused || _failures == 0) Log("forward evaluation failed: " + why);
+            _failures++;
+            if (unused) return;
+
+            ShowFailure(why);
+            // Never on the first failure: a PC with one peer on a chain
+            // producing a block every twenty-odd minutes fails transiently
+            // all the time, and a notification for that would be noise the
+            // user learns to ignore - which is worse than no notification.
+            if (_failures >= STUCK_AFTER_FAILURES && !_stuckNotified)
+            {
+                _stuckNotified = true;
+                _notify("Forwarding is stuck",
+                        ForwardPolicy.Sentence(why) + " Your coins are safe in this wallet.", true);
+            }
+        }
+
+        /** Forwarding is off and nothing is in flight: the state of most installs. */
+        bool NothingToForward()
+        {
+            return !_store.Unreadable && _store.State == ForwardState.HOLDING && !_store.HasRecord;
+        }
+
+        /**
+         * Put a failed check on screen, in place of what the last good one said.
+         *
+         * A payment in flight stays visible - it is a fact from the record, not
+         * from this check - with its confirmations back to unknown.
+         */
+        void ShowFailure(string why)
+        {
+            _failure = ForwardPolicy.FailedCheck(DateTime.Now, why);
+            _blocked = "";
+            ForwardStatus before = _status;
+            ForwardStatus s = BuildStatus();
+            if (before.HasSweep && _store.HasRecord)
+            {
+                s.HasSweep = true;
+                s.SweepKind = before.SweepKind;
+                s.SweepState = before.SweepState;
+                s.SweepAmountSat = before.SweepAmountSat;
+                s.SweepAddress = before.SweepAddress;
+            }
+            _status = s;
+            _changed();
+        }
+
+        /**
+         * Save something that is shown, or that only refines a record which is
+         * already safe on disk.
+         *
+         * A failure here is kept and reported when the check is over, so it can
+         * neither stop the check half way nor take the place of the error the
+         * check itself ends with. Never use this for a write that has to be on
+         * disk BEFORE something is sent: that one must throw.
+         */
+        void SaveDisplay(Action write)
+        {
+            try { write(); }
+            catch (Exception ex) { if (_saveFailure == null) _saveFailure = ex; }
         }
 
         // -------------------------------------------------------- reconciliation
@@ -476,7 +579,7 @@ namespace PCoinTray
             // which never turned forwarding on - the overwhelmingly common case
             // - does not report failures, or notify about them, for a feature it
             // is not using.
-            if (!_store.Unreadable && _store.State == ForwardState.HOLDING && !_store.HasRecord)
+            if (NothingToForward())
             {
                 Publish(ForwardBlock.HOLDING);
                 return;
@@ -717,7 +820,7 @@ namespace PCoinTray
             bool destinationValid = facts != null && facts.IsValid &&
                                     !(facts.IsWitness && facts.WitnessVersion > 2) &&
                                     !(facts.IsWitness && facts.WitnessVersion == 2 &&
-                                      (!SeedWallet.IsPqV2ScriptHex(facts.ScriptPubKey) || !IsPqV2Active()));
+                                      (!SeedWallet.IsPqV2ScriptHex(facts.ScriptPubKey) || !facts.PqV2Active));
 
             List<Utxo> candidates = (walletLoaded && destinationValid)
                 ? VettedCandidates(wallet) : new List<Utxo>();
@@ -748,9 +851,14 @@ namespace PCoinTray
 
             if (!decision.Clear)
             {
-                if (decision.Block == ForwardBlock.ADDRESS_PARKED && facts != null)
-                    Log("forwarding parked: destination no longer validates (" + facts.NodeError + ")");
-                Publish(decision.Block, null, -1, conditions.SweepableSat, eta);
+                string reason = ForwardPolicy.Reason(decision.Block);
+                if (decision.Block == ForwardBlock.ADDRESS_PARKED)
+                {
+                    reason = ForwardPolicy.ParkedReason(facts);
+                    Log("forwarding parked: " + reason +
+                        (facts != null && facts.NodeError.Length > 0 ? " (" + facts.NodeError + ")" : ""));
+                }
+                Publish(decision.Block, null, -1, conditions.SweepableSat, eta, reason);
                 return;
             }
 
@@ -774,8 +882,7 @@ namespace PCoinTray
                 _store.Address = pending;
                 _store.PendingAddress = "";
                 // Any change re-probes. A swapped address must not be able to
-                // receive a full sweep until someone has confirmed a test
-                // payment arrived at it.
+                // receive a full sweep until a test payment to it has confirmed.
                 _store.ProbeTxid = "";
                 _store.ProbeAcked = false;
                 _store.ProbeConfirmed = false;
@@ -923,7 +1030,7 @@ namespace PCoinTray
                 // did not" from a failed call is exactly the bug this design
                 // exists to prevent.
                 record.LastError = Trim200(e.Message);
-                WriteRecord(record);
+                SaveDisplay(delegate { WriteRecord(record); });
                 Publish(ForwardBlock.PENDING_SWEEP, record, -1, -1, -1);
                 throw;
             }
@@ -934,27 +1041,33 @@ namespace PCoinTray
                 // very wrong and the record is the only trail.
                 Log("broadcast returned a different txid than was built");
                 record.LastError = "the node returned a different transaction id";
-                WriteRecord(record);
+                SaveDisplay(delegate { WriteRecord(record); });
                 Publish(ForwardBlock.PENDING_SWEEP, record, -1, -1, -1);
                 return;
             }
 
-            record.State = SweepState.BROADCAST;
-            record.BroadcastAtMs = NowMs();
-            _store.Batch(delegate
-            {
-                WriteRecordLocked(record);
-                _store.LastError = "";
-            });
+            // It is out. The file already holds this record at BROADCASTING, and
+            // from there the next check finds the payment in the mempool - so a
+            // failure to save the step forward must not hide that it was sent.
             Log(kind.ToString().ToLowerInvariant() + " broadcast " + Head(record.Txid) +
                 " for " + record.AmountSat + " sat");
+            record.State = SweepState.BROADCAST;
+            record.BroadcastAtMs = NowMs();
+            SaveDisplay(delegate
+            {
+                _store.Batch(delegate
+                {
+                    WriteRecordLocked(record);
+                    _store.LastError = "";
+                });
+            });
             Publish(ForwardBlock.PENDING_SWEEP, record, -1, -1, -1);
         }
 
         void Abort(SweepKind kind, string why)
         {
             Log(kind.ToString().ToLowerInvariant() + " not sent: " + why);
-            _store.LastError = Trim200(why);
+            SaveDisplay(delegate { _store.LastError = ForwardPolicy.NothingSent(DateTime.Now, Trim200(why)); });
             Publish(ForwardBlock.NONE);
         }
 
@@ -1122,10 +1235,35 @@ namespace PCoinTray
             }
         }
 
+        /**
+         * Release the locks this app put on @p inputs.
+         *
+         * lockunspent refuses the whole list as soon as one entry is not locked,
+         * and the node drops the lock of a coin itself once it sees it spent. So
+         * only what is still locked is named. Otherwise one input that somebody
+         * else has spent would keep all the others locked, and out of every
+         * forward, until the next start.
+         */
         void UnlockInputs(string wallet, List<Outpoint> inputs)
         {
             if (inputs.Count == 0) return;
-            try { Call(wallet, "lockunspent", "[true," + OutpointsJson(inputs) + "]", RPC_TIMEOUT_MS); }
+            try
+            {
+                List<Outpoint> ours = inputs;
+                var locked = Json.Arr(Call(wallet, "listlockunspent", "[]", RPC_TIMEOUT_MS));
+                if (locked != null)
+                {
+                    ours = new List<Outpoint>();
+                    foreach (var o in locked)
+                    {
+                        double? vout = Json.Number(o, "vout");
+                        var coin = new Outpoint(Json.Str(o, "txid"), vout.HasValue ? (int)vout.Value : -1);
+                        if (inputs.Contains(coin)) ours.Add(coin);
+                    }
+                    if (ours.Count == 0) return;
+                }
+                Call(wallet, "lockunspent", "[true," + OutpointsJson(ours) + "]", RPC_TIMEOUT_MS);
+            }
             catch (RpcFailure e) { Log("could not unlock inputs: " + e.Message); }
         }
 
@@ -1301,8 +1439,9 @@ namespace PCoinTray
             }
             else
             {
-                // The probe landed. Arming still needs the user to say they can
-                // see it - a confirmed payment proves the address accepted
+                // The probe landed, and the next evaluation arms forwarding by
+                // itself (see Evaluate). The balloon is the user's chance to
+                // look first: a confirmed payment proves the address accepted
                 // coins, not that anyone holds the key.
                 //
                 // The record is the authority on "a probe was sent", so it also
@@ -1323,7 +1462,7 @@ namespace PCoinTray
                     _notify("Check your other wallet",
                             "A " + ForwardPolicy.CoinsSat(ForwardPolicy.PROBE_SAT) +
                             " test payment has arrived at " + ForwardPolicy.ShortAddress(record.Address) +
-                            ". Confirm you can see it to start forwarding.",
+                            ". Forwarding starts now. If you cannot see it there, stop forwarding.",
                             true);
                 }
             }
@@ -1444,14 +1583,16 @@ namespace PCoinTray
                 bool? valid = Json.Bool(v, "isvalid");
                 bool? witness = Json.Bool(v, "iswitness");
                 double? version = Json.Number(v, "witness_version");
+                int witnessVersion = version.HasValue ? (int)version.Value : 0;
                 return new AddressFacts
                 {
                     IsValid = valid.HasValue && valid.Value,
                     IsWitness = witness.HasValue && witness.Value,
-                    WitnessVersion = version.HasValue ? (int)version.Value : 0,
+                    WitnessVersion = witnessVersion,
                     IsMine = IsMine(wallet, address),
                     NodeError = Json.Str(v, "error") ?? "",
                     ScriptPubKey = Json.Str(v, "scriptPubKey") ?? "",
+                    PqV2Active = witnessVersion == 2 && IsPqV2Active(),
                 };
             }
             catch (RpcFailure) { return null; }
@@ -1485,7 +1626,8 @@ namespace PCoinTray
             var list = Json.Arr(Call(wallet, "listunspent",
                 "[" + ForwardPolicy.MIN_DEPTH.ToString(CultureInfo.InvariantCulture) + ",9999999]",
                 LIST_TIMEOUT_MS));
-            if (list == null) return new List<Utxo>();
+            // Not an answer, so not "nothing is mature" either.
+            if (list == null) throw new RpcFailure("listunspent did not return a list", null, true);
 
             var raw = new List<Utxo>(list.Count);
             foreach (var o in list)
@@ -1703,13 +1845,7 @@ namespace PCoinTray
             {
                 // A whole file we could not parse might have held a record. It
                 // must not read as "no record".
-                if (_store.Unreadable)
-                {
-                    _recordUnreadable = true;
-                    _store.LastError =
-                        "The record of the last forward could not be read, so nothing new will be sent. " +
-                        "Your coins are safe in this wallet.";
-                }
+                if (_store.Unreadable) ParkOnUnreadableRecord();
                 return null;
             }
             try
@@ -1718,13 +1854,21 @@ namespace PCoinTray
             }
             catch (Exception ex)
             {
-                _recordUnreadable = true;
                 Log("sweep record is unreadable; forwarding is parked: " + ex.GetType().Name);
+                ParkOnUnreadableRecord();
+                return null;
+            }
+        }
+
+        void ParkOnUnreadableRecord()
+        {
+            _recordUnreadable = true;
+            SaveDisplay(delegate
+            {
                 _store.LastError =
                     "The record of the last forward could not be read, so nothing new will be sent. " +
                     "Your coins are safe in this wallet.";
-                return null;
-            }
+            });
         }
 
         void WriteRecord(SweepRecord record) { _store.RecordJson = ForwardPolicy.RecordToJson(record); }
@@ -1768,7 +1912,7 @@ namespace PCoinTray
                         // Every change re-probes, including a change made by
                         // someone who sat down at an unlocked PC: a swapped
                         // address cannot receive a full sweep until a test
-                        // payment has been acknowledged.
+                        // payment to it has confirmed.
                         _store.ProbeTxid = "";
                         _store.ProbeAcked = false;
                         _store.ProbeConfirmed = false;
@@ -1786,6 +1930,7 @@ namespace PCoinTray
                 // republishes whatever is true then.
                 _store.BlockedReason = "";
             });
+            ForgetLastCheck();
             _probeAckNotified = false;
             // Evaluate now rather than at the next block - to RECONCILE and
             // re-validate, never to send early: every precondition still
@@ -1822,8 +1967,17 @@ namespace PCoinTray
                     _store.BlockedReason = "";
                 });
             }
+            ForgetLastCheck();
             RequestEvaluation();
             PublishFromStore();
+        }
+
+        /** The user changed the intent; what the last check said was about the old one. */
+        void ForgetLastCheck()
+        {
+            _blocked = "";
+            _failure = "";
+            _failures = 0;
         }
 
         /**
@@ -1834,17 +1988,37 @@ namespace PCoinTray
          * exists because the automatic path deliberately never rebuilds: a stuck
          * transaction that needs a human is rare, and turning it into two paid
          * transactions automatically would be far worse than asking.
+         *
+         * Its coins are released here as well: a locked coin is left out of every
+         * later forward. No reconcile is asked for, because that would adopt the
+         * same transaction again while the wallet still has it.
+         *
+         * Talks to the node, so not from the UI thread.
          */
         public void ClearStuckRecord()
         {
+            SweepRecord cleared = null;
             lock (INTENT_LOCK)
             {
+                try { if (_store.HasRecord) cleared = ForwardPolicy.RecordFromJson(_store.RecordJson); }
+                catch (Exception ex) { Log("the cleared record was unreadable: " + ex.GetType().Name); }
                 _store.Batch(delegate
                 {
                     _store.RecordJson = "";
                     _store.LastError = "";
+                    if (cleared != null && cleared.Kind == SweepKind.PROBE &&
+                        _store.State == ForwardState.PROBING_SENT && !_store.ProbeConfirmed)
+                    {
+                        // Nobody follows the test payment any more, so nothing
+                        // would ever confirm it: send another one instead of
+                        // waiting for ever.
+                        _store.ProbeTxid = "";
+                        _store.State = ForwardState.PROBING_PENDING;
+                    }
                 });
             }
+            if (cleared != null) UnlockInputs(Wallet(), cleared.Inputs);
+            ForgetLastCheck();
             RequestEvaluation();
             PublishFromStore();
         }
@@ -1852,10 +2026,9 @@ namespace PCoinTray
         /**
          * "I received it".
          *
-         * Records the user's intent only. The engine still refuses to arm until
-         * the node has ALSO confirmed the test payment six deep - both halves are
-         * required, and this button is the half that proves someone can actually
-         * see the coins at the far end.
+         * Only a note that the user saw the test payment. Nothing waits for it:
+         * forwarding arms itself once the node has seen that payment confirmed
+         * (see Evaluate), and no window offers this any more.
          */
         public void AcknowledgeProbe()
         {
@@ -1868,12 +2041,24 @@ namespace PCoinTray
 
         void Publish(ForwardBlock block) { Publish(block, null, -1, -1, -1); }
 
+        /**
+         * The result of a check that ran: first on screen, then in the file.
+         *
+         * The other way round, a file that cannot be written kept the result off
+         * the screen, and the window went on showing the last reason that had
+         * been saved - "Nothing mature to forward yet" - for as long as it lasted.
+         */
         void Publish(ForwardBlock block, SweepRecord record, int confirmations, long sweepableSat, long etaMs)
         {
-            string reason = ForwardPolicy.Reason(block);
-            _store.BlockedReason = reason;
+            Publish(block, record, confirmations, sweepableSat, etaMs, ForwardPolicy.Reason(block));
+        }
+
+        void Publish(ForwardBlock block, SweepRecord record, int confirmations, long sweepableSat, long etaMs,
+                     string reason)
+        {
+            _blocked = reason;
+            _failure = "";
             var s = BuildStatus();
-            s.Blocked = reason;
             if (record != null)
             {
                 s.HasSweep = true;
@@ -1887,6 +2072,7 @@ namespace PCoinTray
             s.EtaMs = etaMs;
             _status = s;
             _changed();
+            SaveDisplay(delegate { _store.BlockedReason = reason; });
         }
 
         /**
@@ -1905,14 +2091,15 @@ namespace PCoinTray
 
         ForwardStatus BuildStatus()
         {
+            string failure = _failure, error = _store.LastError;
             return new ForwardStatus
             {
                 State = _store.State,
                 Address = _store.Address,
-                Blocked = _store.BlockedReason,
+                Blocked = _blocked,
                 ProbeConfirmed = _store.ProbeConfirmed,
                 ProbeAcked = _store.ProbeAcked,
-                Error = _store.LastError,
+                Error = failure.Length == 0 ? error : error.Length == 0 ? failure : failure + "\r\n" + error,
                 HasRecord = _store.HasRecord || _store.Unreadable,
                 LastTxid = _store.LastTxid,
                 LastAmountSat = _store.LastAmountSat,

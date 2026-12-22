@@ -37,10 +37,90 @@
 using System;
 using System.Globalization;
 using System.IO;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 
 namespace PCoinTray
 {
+    /**
+     * One of this program's own files beside the exe, written whole: after an
+     * interrupted write the file holds the old text or the new one, never part
+     * of either.
+     *
+     * A file that did not exist yet also gets one right: Modify for the account
+     * running this. The install folder is locked; the signed-in user may add
+     * files to it and gets the use of what they add. But this program also runs
+     * elevated - the installer and the sign-in task start it that way - and a
+     * file made by an elevated process belongs to Administrators. Opened from
+     * the desktop icon, the same program could then read that file and never
+     * save to it again. The right is on the one file; the folder's own rights
+     * are not touched. File.Replace keeps the rights of the file it replaces,
+     * so once is enough.
+     */
+    static class StateFile
+    {
+        public static void Write(string path, string text)
+        {
+            string tmp = path + ".tmp";
+            try
+            {
+                File.Delete(tmp);
+                using (var f = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    byte[] b = new UTF8Encoding(false).GetBytes(text);
+                    f.Write(b, 0, b.Length);
+                    // On the disk before it takes the old file's place, so a
+                    // power cut cannot leave a new name with nothing in it.
+                    f.Flush(true);
+                }
+                if (File.Exists(path)) File.Replace(tmp, path, null);
+                else
+                {
+                    LetThisAccountChange(tmp);
+                    File.Move(tmp, path);
+                }
+            }
+            catch
+            {
+                // The live file is still whatever it was.
+                try { File.Delete(tmp); } catch { }
+                throw;
+            }
+        }
+
+        static void LetThisAccountChange(string file)
+        {
+            try
+            {
+                var rights = File.GetAccessControl(file, AccessControlSections.Access);
+                rights.AddAccessRule(new FileSystemAccessRule(WindowsIdentity.GetCurrent().User,
+                    FileSystemRights.Modify, AccessControlType.Allow));
+                File.SetAccessControl(file, rights);
+            }
+            catch { }       // e.g. a USB stick, which has no file rights at all
+        }
+    }
+
+    /**
+     * pcoin-forward.json could not be written. The message is fit to show.
+     *
+     * Its own type, and its own wording: unlike a node that did not answer, this
+     * does not heal by itself, and the person at the PC can do something about it.
+     */
+    class ForwardSaveFailure : IOException
+    {
+        public ForwardSaveFailure(string path, Exception cause) : base(Explain(path, cause), cause) { }
+
+        static string Explain(string path, Exception cause)
+        {
+            if (cause is UnauthorizedAccessException)
+                return "Windows does not let this app write " + path +
+                       ". Installing PCoin Miner again repairs that.";
+            return "The app could not save " + path + " (" + cause.Message + ")";
+        }
+    }
+
     class ForwardStore
     {
         const string FILE = "pcoin-forward.json";
@@ -68,6 +148,27 @@ namespace PCoinTray
         string _blockedReason = "";
         int _consecutiveFailures;
 
+        /** The authoritative values, as one unit. */
+        struct Intent
+        {
+            public string Address, PendingAddress, ProbeTxid, RecordJson, LastTxid, LastAddress;
+            public ForwardState State;
+            public bool ProbeAcked, ProbeConfirmed;
+            public long LastAmountSat, LastAtMs;
+        }
+
+        /**
+         * The intent as the FILE holds it.
+         *
+         * A save that fails puts the values above back to this. Otherwise this
+         * process would go on believing in a record, or a "test payment sent",
+         * that no restart and no second tray will ever find.
+         */
+        Intent _onDisk;
+
+        /** An authoritative value was set since the last save. */
+        bool _intentChanged;
+
         /**
          * The file exists but could not be read.
          *
@@ -82,6 +183,7 @@ namespace PCoinTray
         public ForwardStore(string dir)
         {
             _path = Path.Combine(dir, FILE);
+            _onDisk = Current();
             Reload();
         }
 
@@ -127,6 +229,8 @@ namespace PCoinTray
                     _lastError = Str(o, "lastError");
                     _blockedReason = Str(o, "blockedReason");
                     _consecutiveFailures = (int)(Json.Number(o, "consecutiveFailures") ?? 0.0);
+                    _onDisk = Current();
+                    _intentChanged = false;
                 }
                 catch (Exception ex)
                 {
@@ -141,6 +245,28 @@ namespace PCoinTray
 
         static string Str(object o, string key) { return Json.Str(o, key) ?? ""; }
 
+        Intent Current()
+        {
+            return new Intent
+            {
+                Address = _address, State = _state, PendingAddress = _pendingAddress,
+                ProbeTxid = _probeTxid, ProbeAcked = _probeAcked, ProbeConfirmed = _probeConfirmed,
+                RecordJson = _recordJson, LastTxid = _lastTxid, LastAmountSat = _lastAmountSat,
+                LastAtMs = _lastAtMs, LastAddress = _lastAddress,
+            };
+        }
+
+        //! Back to what the file holds. The display values are left alone: they
+        //! are what the window needs in order to say what went wrong.
+        void ForgetUnsavedIntent()
+        {
+            _address = _onDisk.Address; _state = _onDisk.State; _pendingAddress = _onDisk.PendingAddress;
+            _probeTxid = _onDisk.ProbeTxid; _probeAcked = _onDisk.ProbeAcked; _probeConfirmed = _onDisk.ProbeConfirmed;
+            _recordJson = _onDisk.RecordJson; _lastTxid = _onDisk.LastTxid; _lastAmountSat = _onDisk.LastAmountSat;
+            _lastAtMs = _onDisk.LastAtMs; _lastAddress = _onDisk.LastAddress;
+            _intentChanged = false;
+        }
+
         // ---------- writing ----------
 
         /**
@@ -154,19 +280,36 @@ namespace PCoinTray
         {
             lock (_lock)
             {
+                bool done = false;
                 _suspend++;
-                try { work(); }
+                try { work(); done = true; }
                 finally
                 {
                     _suspend--;
-                    if (_suspend == 0) Save();
+                    if (!done && _suspend == 0) ForgetUnsavedIntent();
                 }
+                Save();
             }
         }
 
+        void SaveIntent()
+        {
+            _intentChanged = true;
+            Save();
+        }
+
+        /**
+         * Writes the whole file. Throws ForwardSaveFailure when it cannot, and
+         * then the authoritative values are back to what the file holds.
+         */
         void Save()
         {
             if (_suspend > 0) return;
+            // Only display text changed, and the file could not be read: it may
+            // hold the record of a payment that is in flight. Writing the
+            // defaults in memory over it would turn "unknown" into "nothing was
+            // ever sent". A user action does replace it - that is the way out.
+            if (Unreadable && !_intentChanged) return;
             var sb = new StringBuilder();
             sb.Append("{\n");
             sb.Append("  \"version\": ").Append(VERSION.ToString(CultureInfo.InvariantCulture)).Append(",\n");
@@ -186,23 +329,18 @@ namespace PCoinTray
             sb.Append("  \"consecutiveFailures\": ").Append(_consecutiveFailures.ToString(CultureInfo.InvariantCulture)).Append("\n");
             sb.Append("}\n");
 
-            // Temp file plus File.Replace, in ONE operation - the same recipe
-            // SeedStore.Save uses and for the same reason: an interrupted write
-            // must never be able to leave a truncated file, or no file at all.
-            // This is the Windows equivalent of SharedPreferences.commit()'s
-            // all-or-nothing property, which the single-blob record depends on.
-            string tmp = _path + ".tmp";
-            File.WriteAllText(tmp, sb.ToString(), new UTF8Encoding(false));
-            try
+            // All or nothing, which the single-blob record depends on. This is
+            // the Windows equivalent of SharedPreferences.commit().
+            try { StateFile.Write(_path, sb.ToString()); }
+            catch (Exception ex)
             {
-                if (File.Exists(_path)) File.Replace(tmp, _path, null);
-                else File.Move(tmp, _path);
+                ForgetUnsavedIntent();
+                throw new ForwardSaveFailure(_path, ex);
             }
-            catch
-            {
-                try { File.Delete(tmp); } catch { }
-                throw;
-            }
+            _onDisk = Current();
+            _intentChanged = false;
+            Unreadable = false;
+            UnreadableWhy = "";
         }
 
         // ---------- authoritative intent ----------
@@ -213,7 +351,7 @@ namespace PCoinTray
          * Empty is the default and a complete, safe state: this app IS a wallet
          * and the wallet is phrase-backed, so coins accumulating here are
          * exactly as recoverable as coins anywhere else. Nothing forwards until
-         * the user sets this AND confirms a test payment arrived.
+         * the user sets this AND a 1 PCN test payment to it has confirmed.
          *
          * Never written from a node read: this is the string every future block
          * reward gets sent to. A failed validateaddress PARKS forwarding; it
@@ -222,7 +360,7 @@ namespace PCoinTray
         public string Address
         {
             get { lock (_lock) { return _address; } }
-            set { lock (_lock) { _address = value ?? ""; Save(); } }
+            set { lock (_lock) { _address = value ?? ""; SaveIntent(); } }
         }
 
         /**
@@ -233,7 +371,7 @@ namespace PCoinTray
         public ForwardState State
         {
             get { lock (_lock) { return _state; } }
-            set { lock (_lock) { _state = value; Save(); } }
+            set { lock (_lock) { _state = value; SaveIntent(); } }
         }
 
         /**
@@ -246,51 +384,46 @@ namespace PCoinTray
         public string PendingAddress
         {
             get { lock (_lock) { return _pendingAddress; } }
-            set { lock (_lock) { _pendingAddress = value ?? ""; Save(); } }
+            set { lock (_lock) { _pendingAddress = value ?? ""; SaveIntent(); } }
         }
 
         /** Txid of the test payment, so its confirmations can be followed. */
         public string ProbeTxid
         {
             get { lock (_lock) { return _probeTxid; } }
-            set { lock (_lock) { _probeTxid = value ?? ""; Save(); } }
+            set { lock (_lock) { _probeTxid = value ?? ""; SaveIntent(); } }
         }
 
         /**
-         * The user pressed "I received it" for the test payment.
-         *
-         * This is the whole safety property of the feature: a valid address that
-         * nobody holds the key to accepts coins silently and burns every future
-         * reward, and `verifymessage` cannot verify a bech32 address in this
-         * fork (common/signmessage.cpp rejects anything that is not P2PKH), so a
-         * signed challenge is not available. A confirmed payment the user can
-         * see in their own wallet is the only proof left. If they never press
-         * it, the app never forwards more than the 1 PCN probe.
+         * The user said they can see the test payment. Kept in the file, but
+         * nothing waits for it and no window offers it any more: forwarding arms
+         * itself on ProbeConfirmed (see ForwardEngine.Evaluate for why, and for
+         * what is lost by not asking).
          */
         public bool ProbeAcked
         {
             get { lock (_lock) { return _probeAcked; } }
-            set { lock (_lock) { _probeAcked = value; Save(); } }
+            set { lock (_lock) { _probeAcked = value; SaveIntent(); } }
         }
 
         /**
          * The probe reached 6 confirmations, as the node reported at the time.
          *
-         * Recorded rather than re-read, so the acknowledge button does not
-         * depend on a live query that could fail: this is a node-confirmed fact
-         * the app then owns. Arming requires BOTH this and ProbeAcked.
+         * Recorded rather than re-read, so arming does not depend on a live query
+         * that could fail: this is a node-confirmed fact the app then owns, and
+         * the only one arming needs.
          */
         public bool ProbeConfirmed
         {
             get { lock (_lock) { return _probeConfirmed; } }
-            set { lock (_lock) { _probeConfirmed = value; Save(); } }
+            set { lock (_lock) { _probeConfirmed = value; SaveIntent(); } }
         }
 
         /** The single sweep record, as one JSON blob. Empty when there is none. */
         public string RecordJson
         {
             get { lock (_lock) { return _recordJson; } }
-            set { lock (_lock) { _recordJson = value ?? ""; Save(); } }
+            set { lock (_lock) { _recordJson = value ?? ""; SaveIntent(); } }
         }
 
         public bool HasRecord
@@ -305,25 +438,25 @@ namespace PCoinTray
         public string LastTxid
         {
             get { lock (_lock) { return _lastTxid; } }
-            set { lock (_lock) { _lastTxid = value ?? ""; Save(); } }
+            set { lock (_lock) { _lastTxid = value ?? ""; SaveIntent(); } }
         }
 
         public long LastAmountSat
         {
             get { lock (_lock) { return _lastAmountSat; } }
-            set { lock (_lock) { _lastAmountSat = value; Save(); } }
+            set { lock (_lock) { _lastAmountSat = value; SaveIntent(); } }
         }
 
         public long LastAtMs
         {
             get { lock (_lock) { return _lastAtMs; } }
-            set { lock (_lock) { _lastAtMs = value; Save(); } }
+            set { lock (_lock) { _lastAtMs = value; SaveIntent(); } }
         }
 
         public string LastAddress
         {
             get { lock (_lock) { return _lastAddress; } }
-            set { lock (_lock) { _lastAddress = value ?? ""; Save(); } }
+            set { lock (_lock) { _lastAddress = value ?? ""; SaveIntent(); } }
         }
 
         // ---------- derived display ----------

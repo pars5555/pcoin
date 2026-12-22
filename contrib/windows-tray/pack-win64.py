@@ -14,6 +14,7 @@ one to run, PCoinTray.exe, was the smallest and least obvious of them.
       bin/bitcoind.exe
       bin/bitcoin-cli.exe
       COPYING
+      LICENSE-RandomX.txt
 
 THE UNINSTALLER MUST BE IN THE ZIP. install.ps1 writes the Settings > Apps
 entry only when uninstall.ps1 is on disk after the copy -- an UninstallString
@@ -34,6 +35,10 @@ import argparse, hashlib, os, re, shutil, sys, tempfile, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
+# RandomX is compiled into bitcoind.exe under a licence of its own, which asks
+# for its text to go along with every copy of the program.
+RANDOMX_LICENSE = os.path.normpath(os.path.join(HERE, "..", "..", "src", "randomx", "LICENSE"))
+
 START_HERE = """PCoin -- what to run
 ====================
 
@@ -44,14 +49,15 @@ tray; everything else is driven from there.
 
   bin\        the node itself (bitcoind) and its command-line tool. You do not
               need to open these -- PCoinTray.exe runs them for you.
-  COPYING     licence.
+  COPYING     licence. RandomX, which the node contains, has its own:
+              LICENSE-RandomX.txt.
 
 Prefer one command instead? In PowerShell:
 
   & ([scriptblock]::Create((irm https://pc.am/dl/mine.ps1)))
 
-That installs, waits for the chain to sync, asks where to pay you, and starts
-mining -- no unzipping and nothing to place by hand.
+That installs, asks whether to mine alone or for a pool and where to pay you, and
+starts mining -- no unzipping and nothing to place by hand.
 """
 
 def main():
@@ -75,6 +81,8 @@ def main():
     # success, and leaves the user no way to remove PCoin from Settings.
     if not os.path.isfile(a.uninstaller):
         sys.exit("no uninstall.ps1 at %s" % a.uninstaller)
+    if not os.path.isfile(RANDOMX_LICENSE):
+        sys.exit("no RandomX licence at %s" % RANDOMX_LICENSE)
 
     # THE VERSION IN THE BINARY MUST BE THE VERSION ON THE BOX.
     #
@@ -151,6 +159,7 @@ def main():
             z.write(bitcoind,   "%s/bin/bitcoind.exe" % top)
             z.write(bitcoincli, "%s/bin/bitcoin-cli.exe" % top)
             z.write(copying,  "%s/COPYING" % top)
+            z.write(RANDOMX_LICENSE, "%s/LICENSE-RandomX.txt" % top)
 
         with zipfile.ZipFile(out) as z:
             names = z.namelist()

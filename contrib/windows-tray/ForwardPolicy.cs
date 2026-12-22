@@ -41,8 +41,10 @@ namespace PCoinTray
      *
      * The default is HOLDING and that is a complete, safe, permanent state: the
      * app's own wallet is phrase-backed, so coins accumulating there are as safe
-     * as coins anywhere. Forwarding is opt-in, and nothing forwards until the
-     * user has both set an address and confirmed a test payment arrived at it.
+     * as coins anywhere. Forwarding is opt-in: the user sets an address, one
+     * 1 PCN test payment goes there, and nothing else is sent before the node
+     * has seen it confirmed. From then on forwarding runs by itself; nobody is
+     * asked again (see ForwardEngine.Evaluate for what that gives up).
      */
     enum ForwardState
     {
@@ -52,10 +54,10 @@ namespace PCoinTray
         /** Address set and validated; a test payment is owed but not yet sent. */
         PROBING_PENDING,
 
-        /** Test payment broadcast. Full forwarding stays off until it is acked. */
+        /** Test payment broadcast. Full forwarding stays off until it confirms. */
         PROBING_SENT,
 
-        /** Test payment acknowledged and confirmed. Sweeps may run. */
+        /** Test payment confirmed. Sweeps may run. */
         ARMED,
     }
 
@@ -114,6 +116,8 @@ namespace PCoinTray
         EMPTY,
         MALFORMED,
         UNSPENDABLE_WITNESS,
+        /** A pc1z address, and the node does not report pqv2 as active. */
+        PQ_NOT_ACTIVE,
         OWN_WALLET,
         CONFIRMATION_MISMATCH,
     }
@@ -390,6 +394,13 @@ namespace PCoinTray
          * against something derived independently of how the address renders.
          */
         public string ScriptPubKey = "";
+        /**
+         * getdeploymentinfo said deployments.pqv2.active = true. Only looked at
+         * for a pc1z address. False covers "no" and "could not be asked" alike:
+         * before activation anyone can spend a pc1z output, so not knowing has
+         * to refuse the address too.
+         */
+        public bool PqV2Active;
     }
 
     /**
@@ -463,6 +474,13 @@ namespace PCoinTray
 
         /** Confirmations at which a record becomes terminal. */
         public const int SETTLED_CONFIRMATIONS = 6;
+
+        /**
+         * The mainnet block from which a pc1z output needs a signature
+         * (consensus.pqWitnessV2Height), as it is shown to people. Text only:
+         * whether it IS active is always the node's answer.
+         */
+        public const string PQ_V2_BLOCK = "24,000";
 
         /**
          * How stale the tip may be before we refuse to send.
@@ -783,7 +801,7 @@ namespace PCoinTray
                 case ForwardBlock.NO_RELAY_PEER: return "No peer that will accept transactions.";
                 case ForwardBlock.WALLET_NOT_LOADED: return "Wallet not loaded.";
                 case ForwardBlock.ADDRESS_PARKED: return "The saved forwarding address no longer validates.";
-                case ForwardBlock.PROBE_AWAITING_ACK: return "Waiting for you to confirm the test payment arrived.";
+                case ForwardBlock.PROBE_AWAITING_ACK: return "Waiting for the test payment to confirm.";
                 case ForwardBlock.NOTHING_MATURE: return "Nothing mature to forward yet.";
             }
             return "";
@@ -799,12 +817,65 @@ namespace PCoinTray
                 case AddressVerdict.UNSPENDABLE_WITNESS:
                     return "That address uses a future address format that nothing on this network can spend yet. " +
                            "Coins sent there would be lost.";
+                case AddressVerdict.PQ_NOT_ACTIVE:
+                    return "Addresses that start with pc1z are protected by the network from block " + PQ_V2_BLOCK +
+                           " on. Before that anyone could take coins sent to one, and this PC's node does not " +
+                           "report them as active yet. Use a pc1q address, or try again after that block.";
                 case AddressVerdict.OWN_WALLET:
                     return "That is this PC's own wallet address. Forwarding there would only pay fees.";
                 case AddressVerdict.CONFIRMATION_MISMATCH:
                     return "The confirmation does not match the last 6 characters of the address.";
             }
             return "";
+        }
+
+        /**
+         * Why forwarding to the saved address is parked.
+         *
+         * @param facts what the node said about it, or null when the node could
+         *   not be asked - which says nothing about the address.
+         */
+        public static string ParkedReason(AddressFacts facts)
+        {
+            if (facts == null)
+                return "The node could not check the saved forwarding address. It is tried again with the next block.";
+            if (facts.IsValid && facts.IsWitness && facts.WitnessVersion == 2 && !facts.PqV2Active &&
+                SeedWallet.IsPqV2ScriptHex(facts.ScriptPubKey))
+                return "pc1z addresses are not active yet (block " + PQ_V2_BLOCK +
+                       "). Until then anyone could take coins sent there.";
+            return Reason(ForwardBlock.ADDRESS_PARKED);
+        }
+
+        /** A reason as a sentence: ends in a full stop unless it already ends in one. */
+        public static string Sentence(string s)
+        {
+            s = (s ?? "").Trim();
+            if (s.Length == 0) return s;
+            char last = s[s.Length - 1];
+            return last == '.' || last == '!' || last == '?' ? s : s + ".";
+        }
+
+        //! The user's own clock, in the format the rest of the window uses.
+        static string On(DateTime local)
+        {
+            return local.ToString("d MMM yyyy", CultureInfo.InvariantCulture) + " at " +
+                   local.ToString("HH:mm", CultureInfo.InvariantCulture);
+        }
+
+        /**
+         * A check that failed, as the window shows it. The time is the point: it
+         * is what tells "failing right now" from "failed once, last week".
+         */
+        public static string FailedCheck(DateTime local, string why)
+        {
+            return "The last check failed on " + On(local) + ": " + Sentence(why) +
+                   " It is tried again with the next block.";
+        }
+
+        /** A payment that was due and was not made. */
+        public static string NothingSent(DateTime local, string why)
+        {
+            return "Nothing was sent on " + On(local) + ": " + Sentence(why);
         }
 
         /** Never the word "sent" before a peer has taken the transaction. */
@@ -909,13 +980,29 @@ namespace PCoinTray
                 if (u.Confirmations < (u.Generated ? COINBASE_SWEEP_DEPTH : MIN_DEPTH)) continue;
                 kept.Add(u);
             }
-            kept.Sort(delegate(Utxo a, Utxo b)
+            if (kept.Count > MAX_INPUTS_PER_SWEEP)
             {
-                int c = string.CompareOrdinal(a.Txid, b.Txid);
-                return c != 0 ? c : a.Vout.CompareTo(b.Vout);
-            });
-            if (kept.Count > MAX_INPUTS_PER_SWEEP) kept.RemoveRange(MAX_INPUTS_PER_SWEEP, kept.Count - MAX_INPUTS_PER_SWEEP);
+                // One payment takes no more than this. The LARGEST go first:
+                // cutting the list off by txid instead picked the same small
+                // pool payouts at every check, and once those were worth less
+                // than a payment needs, "nothing mature" was the answer for
+                // ever, however much lay behind them. Equal amounts go by txid,
+                // so the choice is still the same every time.
+                kept.Sort(delegate(Utxo a, Utxo b)
+                {
+                    int c = b.AmountSat.CompareTo(a.AmountSat);
+                    return c != 0 ? c : ByOutpoint(a, b);
+                });
+                kept.RemoveRange(MAX_INPUTS_PER_SWEEP, kept.Count - MAX_INPUTS_PER_SWEEP);
+            }
+            kept.Sort(ByOutpoint);
             return kept;
+        }
+
+        static int ByOutpoint(Utxo a, Utxo b)
+        {
+            int c = string.CompareOrdinal(a.Txid, b.Txid);
+            return c != 0 ? c : a.Vout.CompareTo(b.Vout);
         }
 
         public static long TotalSat(List<Utxo> utxos)
@@ -1297,6 +1384,9 @@ namespace PCoinTray
          * its base58 versions are 55/56, so a Bitcoin `bc1q...` or `1...` fails
          * validateaddress outright and lands on MALFORMED.
          *
+         * A pc1z address (witness v2, 32 bytes) is accepted only when the node
+         * reports pqv2 as active. Before that block its coins are anyone's.
+         *
          * @param confirmTail what the user retyped, to catch transcription and
          *   clipboard-hijack errors that a checksum cannot. Pass null to skip
          *   (the caller checks it separately when the field is still being
@@ -1316,6 +1406,8 @@ namespace PCoinTray
                 if (facts.WitnessVersion == 2 && !string.IsNullOrEmpty(facts.ScriptPubKey) &&
                     !SeedWallet.IsPqV2ScriptHex(facts.ScriptPubKey))
                     return AddressVerdict.UNSPENDABLE_WITNESS;
+                if (facts.WitnessVersion == 2 && !facts.PqV2Active)
+                    return AddressVerdict.PQ_NOT_ACTIVE;
             }
             if (facts.IsMine) return AddressVerdict.OWN_WALLET;
             if (confirmTail != null && !ConfirmationMatches(normalized, confirmTail))

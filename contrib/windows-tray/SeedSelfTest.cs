@@ -181,6 +181,8 @@ namespace PCoinTray
 
             // --- forwarding -------------------------------------------------
             ok &= RunForward(log);
+            ok &= RunForwardFailures(log);
+            ok &= RunOwnFiles(log);
             ok &= RunWallet(log);
 #if !PCOIN_WALLET   // Cpu lives in PCoinTray.cs; the wallet build (build-wallet.bat) defines PCOIN_WALLET
             ok &= RunSoloAdvice(log);
@@ -300,6 +302,29 @@ namespace PCoinTray
             for (int i = 0; i < 250; i++) many.Add(Utxo("t" + i.ToString("000"), 0, 200000000L, 500, true, true, false));
             ok &= Check(log, "vetCandidates caps at 200 inputs", "200",
                 ForwardPolicy.VetCandidates(many).Count.ToString());
+            // A pool miner's wallet: hundreds of tiny payouts, and the coins worth
+            // sending behind them in txid order.
+            var crowded = new List<Utxo>();
+            for (int i = 0; i < 240; i++) crowded.Add(Utxo("t" + i.ToString("000"), 0, 1000L, 500, true, true, false));
+            for (int i = 0; i < 10; i++) crowded.Add(Utxo("z" + i.ToString("000"), 0, 5000000000L, 500, true, true, true));
+            var chosen = ForwardPolicy.VetCandidates(crowded);
+            ok &= Check(log, "vetCandidates: more than 200 coins, the largest are taken", "50000190000",
+                ForwardPolicy.TotalSat(chosen).ToString());
+            ok &= Check(log, "decide: more than 200 coins, small ones first, are still forwarded", "SWEEP",
+                Action(Conditions(delegate(ForwardConditions c)
+                {
+                    c.ForwardState = ForwardState.ARMED;
+                    c.CandidateCount = chosen.Count;
+                    c.SweepableSat = ForwardPolicy.TotalSat(chosen);
+                })));
+            ok &= Check(log, "decide: ... and can pay for the test payment", "1",
+                ForwardPolicy.SelectProbeInputs(chosen).Count.ToString());
+            crowded.Reverse();
+            string again = Join(ForwardPolicy.VetCandidates(crowded));
+            ok &= Check(log, "vetCandidates: the same coins whatever order the node lists them in", "True",
+                (again == Join(chosen)).ToString());
+            ok &= Check(log, "vetCandidates: still in txid order", "t000:0 z009:0",
+                chosen[0].Txid + ":" + chosen[0].Vout + " " + chosen[199].Txid + ":" + chosen[199].Vout);
 
             // ---- decide(): the whole precedence table ------------------
             ok &= Check(log, "decide: shutting down", "SHUTTING_DOWN",
@@ -602,18 +627,33 @@ namespace PCoinTray
             // Valid to encode, unspendable by anyone: paying one is a silent burn.
             ok &= Check(log, "checkAddress: a witness version nothing can spend (v3)", "UNSPENDABLE_WITNESS",
                 ForwardPolicy.CheckAddress(DEST, Facts(true, true, 3, false), null).ToString());
-            ok &= Check(log, "checkAddress: PQ v2 (v2) is allowed", "OK",
-                ForwardPolicy.CheckAddress("pc1zlrl4kr3u8mnvzg3c9zc9lwgmhtrx9hrwlh6d43re45p94encejks6eh4w9",
-                    new AddressFacts
-                    {
-                        IsValid = true, IsWitness = true, WitnessVersion = 2, IsMine = false,
-                        ScriptPubKey = "5220f8ff5b0e3c3ee6c1223828b05fb91bbac662dc6efdf4dac479ad025ae678ccad"
-                    }, null).ToString());
+            // Before block 24,000 anyone can spend a pc1z output. "The node did not
+            // say" arrives here as PqV2Active = false as well.
+            const string PC1Z = "pc1zlrl4kr3u8mnvzg3c9zc9lwgmhtrx9hrwlh6d43re45p94encejks6eh4w9";
+            var pqFacts = new AddressFacts
+            {
+                IsValid = true, IsWitness = true, WitnessVersion = 2, IsMine = false,
+                ScriptPubKey = "5220f8ff5b0e3c3ee6c1223828b05fb91bbac662dc6efdf4dac479ad025ae678ccad"
+            };
+            AddressVerdict early = ForwardPolicy.CheckAddress(PC1Z, pqFacts, null);
+            ok &= Check(log, "checkAddress: pc1z is refused until the node reports pqv2 active", "PQ_NOT_ACTIVE",
+                early.ToString());
+            ok &= Check(log, "...and the refusal says from which block it works", "True",
+                ForwardPolicy.Message(early).Contains("24,000").ToString());
+            ok &= Check(log, "a saved pc1z address waits, and says for what", "True",
+                ForwardPolicy.ParkedReason(pqFacts).Contains("24,000").ToString());
+            ok &= Check(log, "an unanswered node is not called a bad address", "True",
+                ForwardPolicy.ParkedReason(null).Contains("could not check").ToString());
+            ok &= Check(log, "a bad address still is", "The saved forwarding address no longer validates.",
+                ForwardPolicy.ParkedReason(Facts(false, false, 0, false)));
+            pqFacts.PqV2Active = true;
+            ok &= Check(log, "checkAddress: pc1z is allowed once pqv2 is active", "OK",
+                ForwardPolicy.CheckAddress(PC1Z, pqFacts, null).ToString());
             ok &= Check(log, "checkAddress: PQ v2 wrong program length is unspendable", "UNSPENDABLE_WITNESS",
                 ForwardPolicy.CheckAddress(DEST,
                     new AddressFacts
                     {
-                        IsValid = true, IsWitness = true, WitnessVersion = 2, IsMine = false,
+                        IsValid = true, IsWitness = true, WitnessVersion = 2, IsMine = false, PqV2Active = true,
                         ScriptPubKey = "5214751e76e8199196d454941c45d1b3a323f1433bd6"
                     }, null).ToString());
             ok &= Check(log, "checkAddress: taproot (v1) is allowed", "OK",
@@ -720,6 +760,200 @@ namespace PCoinTray
             ok &= Check(log, "short address", "pc1qw5…5nkfxg", ForwardPolicy.ShortAddress(DEST));
 
             return ok;
+        }
+
+        // =================================================================
+        // A forwarding check that fails, and a file that cannot be written
+        //
+        // The report behind this: "Nothing mature to forward yet" on screen for
+        // weeks while coins did mature. pcoin-forward.json was not writable, so
+        // every check failed, the failure could not be saved, and nobody was
+        // told. Runs the real engine with no node: a missing node is one of the
+        // failures, a write-protected file is the other.
+        //
+        // RunEvaluation is called by reflection. Going through OnTick would take
+        // the machine-wide lock that a tray running on this PC needs.
+        // =================================================================
+
+        static bool RunForwardFailures(List<string> log)
+        {
+            bool ok = true;
+            Log(log, "--- forwarding failures ---");
+            string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(),
+                "pcoin-selftest-" + Guid.NewGuid().ToString("N"));
+            string file = System.IO.Path.Combine(dir, "pcoin-forward.json");
+            try
+            {
+                System.IO.Directory.CreateDirectory(dir);
+                System.IO.File.WriteAllText(file,
+                    "{\"version\":1,\"address\":\"" + DEST + "\",\"state\":\"ARMED\"," +
+                    "\"blockedReason\":\"Nothing mature to forward yet.\"}");
+                System.IO.File.SetAttributes(file, System.IO.FileAttributes.ReadOnly);
+
+                var notes = new List<string>();
+                var engine = new ForwardEngine(new RpcClient(dir), new ForwardStore(dir),
+                    delegate { return "main"; },
+                    delegate(string title, string body, bool important) { notes.Add(title + ": " + body); }, null);
+                CheckOnce(engine);
+                ok &= Check(log, "a failed check takes the old reason off the screen", "", engine.Status.Blocked);
+                ok &= Check(log, "a failed check shows its time", "True",
+                    engine.Status.Error.StartsWith("The last check failed on ", StringComparison.Ordinal).ToString());
+                ok &= Check(log, "a file that cannot be written is named", "True",
+                    engine.Status.Error.Contains(file).ToString());
+                ok &= Check(log, "...without hiding what the check itself ran into", "True",
+                    engine.Status.Error.Contains("the payout wallet is not loaded").ToString());
+                ok &= Check(log, "one failure is not worth a notification", "0", notes.Count.ToString());
+                CheckOnce(engine);
+                CheckOnce(engine);
+                CheckOnce(engine);
+                ok &= Check(log, "three in a row are, once, writable file or not", "1", notes.Count.ToString());
+
+                // The write-ahead rule from the other side: a record that did not
+                // reach the disk must not live on in memory, where it would be
+                // shown, queued behind, and re-sent.
+                var store = new ForwardStore(dir);
+                string thrown = "nothing";
+                try
+                {
+                    store.Batch(delegate
+                    {
+                        store.RecordJson = "{\"txid\":\"aa\",\"hex\":\"00\"}";
+                        store.State = ForwardState.PROBING_SENT;
+                    });
+                }
+                catch (Exception ex) { thrown = ex.Message.Contains(file) ? "names the file" : ex.Message; }
+                ok &= Check(log, "a record that cannot be saved is an error", "names the file", thrown);
+                ok &= Check(log, "...and is not kept in memory", "False", store.HasRecord.ToString());
+                ok &= Check(log, "...nor is the state that went with it", "ARMED", store.State.ToString());
+
+                System.IO.File.SetAttributes(file, System.IO.FileAttributes.Normal);
+                engine.StopForwarding();
+                CheckOnce(engine);
+                ok &= Check(log, "a healthy check clears the failure", "", engine.Status.Error);
+                ok &= Check(log, "...and says what is true now", "Holding coins in this wallet.", engine.Status.Blocked);
+
+                // A file that cannot be parsed may hold the record of a payment
+                // in flight. Display text must not replace it with defaults.
+                const string DAMAGED = "{\"version\":1,\"record\":\"{\\\"txid\\\":";
+                System.IO.File.WriteAllText(file, DAMAGED);
+                var damaged = new ForwardStore(dir);
+                damaged.BlockedReason = "Wallet not loaded.";
+                damaged.LastError = "x";
+                ok &= Check(log, "an unreadable file is not overwritten by display text", DAMAGED,
+                    System.IO.File.ReadAllText(file));
+                damaged.Batch(delegate { damaged.RecordJson = ""; damaged.LastError = ""; });
+                ok &= Check(log, "clearing it by hand does replace it", "False",
+                    new ForwardStore(dir).Unreadable.ToString());
+
+                // Nobody follows a test payment whose record is gone, so waiting
+                // for it to confirm would never end.
+                var probe = new SweepRecord { Txid = "aa", Hex = "00", Kind = SweepKind.PROBE };
+                probe.Inputs.Add(new Outpoint("bb", 0));
+                damaged.Batch(delegate
+                {
+                    damaged.Address = DEST;
+                    damaged.State = ForwardState.PROBING_SENT;
+                    damaged.ProbeTxid = "aa";
+                    damaged.RecordJson = ForwardPolicy.RecordToJson(probe);
+                });
+                engine.Store.Reload();
+                engine.ClearStuckRecord();
+                ok &= Check(log, "clearing a stuck test payment sends a new one", "PROBING_PENDING",
+                    new ForwardStore(dir).State.ToString());
+            }
+            catch (Exception ex)
+            {
+                ok &= Check(log, "forwarding failures ran without throwing", "ok", ex.GetType().Name + ": " + ex.Message);
+            }
+            finally
+            {
+                try { System.IO.File.SetAttributes(file, System.IO.FileAttributes.Normal); } catch { }
+                try { System.IO.Directory.Delete(dir, true); } catch { }
+            }
+            return ok;
+        }
+
+        // =================================================================
+        // The files this program keeps beside the exe
+        // =================================================================
+
+        static bool RunOwnFiles(List<string> log)
+        {
+            bool ok = true;
+            Log(log, "--- files beside the exe ---");
+            string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(),
+                "pcoin-selftest-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                System.IO.Directory.CreateDirectory(dir);
+
+                // What install.ps1 puts there on a new PC.
+                System.IO.File.WriteAllText(System.IO.Path.Combine(dir, "pcoin-forward.json"),
+                    "{\"version\":1,\"state\":\"HOLDING\"}");
+                var fresh = new ForwardStore(dir);
+                ok &= Check(log, "the installer's forwarding file reads as a new install", "HOLDING/False/False",
+                    fresh.State + "/" + fresh.HasRecord + "/" + fresh.Unreadable);
+                System.IO.File.Delete(fresh.Path_);
+
+                // An elevated app creates files that belong to Administrators.
+                // Without a right of its own on the file, the same program
+                // started from the desktop icon could only read it.
+                fresh.Address = DEST;
+                ok &= Check(log, "a new file gives this account the right to change it", "True",
+                    MayChange(fresh.Path_).ToString());
+
+                // One failed read must not cost the whole address book. Here the
+                // kept copy is of an older accident, so the book itself is the
+                // only copy of what is in it.
+                string book = System.IO.Path.Combine(dir, AddressBookStore.FILE);
+                const string DAMAGED = "{\"v\":1,\"entries\":[{\"a\":\"pc1qone\",\"n\":\"One";
+                System.IO.File.WriteAllText(book, DAMAGED);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(dir, AddressBookStore.CORRUPT_FILE), "older");
+                string saved = "saved";
+                try { new AddressBookStore(dir).Put(DEST, "Two", 1L); }
+                catch (Exception) { saved = "refused"; }
+                ok &= Check(log, "a book that cannot be read is not saved over", "refused", saved);
+                ok &= Check(log, "...and stays as it was", DAMAGED, System.IO.File.ReadAllText(book));
+
+                System.IO.File.WriteAllText(book, "{\"v\":1,\"entries\":[]}");
+                ok &= Check(log, "the installer's empty book takes a first entry", "1",
+                    new AddressBookStore(dir).Put(DEST, "Two", 1L).Count.ToString());
+            }
+            catch (Exception ex)
+            {
+                ok &= Check(log, "files beside the exe ran without throwing", "ok", ex.GetType().Name + ": " + ex.Message);
+            }
+            finally
+            {
+                try { System.IO.Directory.Delete(dir, true); } catch { }
+            }
+            return ok;
+        }
+
+        //! A rule of its own for this account. Inherited rights and ownership do
+        //! not count: they are what differs between an elevated start and a normal one.
+        static bool MayChange(string file)
+        {
+            var me = System.Security.Principal.WindowsIdentity.GetCurrent().User;
+            const System.Security.AccessControl.FileSystemRights MODIFY =
+                System.Security.AccessControl.FileSystemRights.Modify;
+            foreach (System.Security.AccessControl.FileSystemAccessRule r in System.IO.File.GetAccessControl(file)
+                         .GetAccessRules(true, false, typeof(System.Security.Principal.SecurityIdentifier)))
+            {
+                if (r.AccessControlType == System.Security.AccessControl.AccessControlType.Allow &&
+                    me.Equals(r.IdentityReference) && (r.FileSystemRights & MODIFY) == MODIFY) return true;
+            }
+            return false;
+        }
+
+        //! One check, the way OnTick runs it: nothing it throws reaches the caller.
+        static void CheckOnce(ForwardEngine engine)
+        {
+            var run = typeof(ForwardEngine).GetMethod("RunEvaluation",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var stats = new NodeStats { Height = 3000, Headers = 3000 };
+            try { run.Invoke(engine, new object[] { stats, new HashSet<string>(), true }); }
+            catch (System.Reflection.TargetInvocationException) { }
         }
 
         static readonly System.Globalization.CultureInfo CI = System.Globalization.CultureInfo.InvariantCulture;
@@ -1028,6 +1262,11 @@ namespace PCoinTray
                             bad.LastLoadUnreadable.ToString());
                 ok &= Check(log, "unreadable file is left on disk untouched", keep,
                             System.IO.File.ReadAllText(System.IO.Path.Combine(dir, WalletSettings.FILE)));
+
+                System.IO.File.WriteAllText(System.IO.Path.Combine(dir, WalletSettings.FILE), "{}");
+                var empty = new WalletSettings(dir);
+                ok &= Check(log, "the installer's empty settings file reads as a new install", "NORMAL/False",
+                            empty.DefaultFeeTier().Name + "/" + empty.LastLoadUnreadable);
 
                 // Unknown keys survive a write, so a downgrade cannot silently
                 // drop a setting a later version added.
@@ -2306,7 +2545,74 @@ namespace PCoinTray
             ok &= Check(log, "pool endpoint rejects out-of-range port", "False",
                 TrayApp.IsValidPoolEndpoint("pool.pc.am:70000").ToString());
 
+            // Our own two pools take nobody new, and up to v1.5.0 the first of
+            // them was what somebody new was offered.
+            foreach (string p in PoolTalk.KNOWN)
+            {
+                ok &= Check(log, "a pool on the list is an address this app takes: " + p, "True", TrayApp.IsValidPoolEndpoint(p).ToString());
+                ok &= Check(log, "a pool on the list is not one of our two closed ones: " + p, "False", p.EndsWith("pc.am:3333").ToString());
+            }
+
+            // ---- what a pool really gives -------------------------------
+            // "mining" is true in all of these: it only means the threads exist.
+            var refused = Miner("\"pool\":true,\"poolstate\":\"refused\",\"poolstatus\":\"pool refused this address: closed to new miners\"");
+            var gone = Miner("\"pool\":true,\"poolstate\":\"disconnected\",\"poolstatus\":\"cannot connect to pool.example.com:3333\"");
+            var works = Miner("\"pool\":true,\"poolstate\":\"mining\",\"poolstatus\":\"\",\"sharesaccepted\":7,\"sharesrejected\":1");
+            var alone = Miner("\"pool\":false");
+            ok &= Check(log, "a refused miner reads as hashing for a pool", "True True 4", refused.Hashing + " " + refused.PoolMining + " " + refused.Threads);
+            ok &= Check(log, "but the pool gives it no work", "False False True", PoolTalk.Working(refused.PoolStatus) + " " + PoolTalk.Working(gone.PoolStatus) + " " + PoolTalk.Working(works.PoolStatus));
+            ok &= Check(log, "a no is told apart from no answer", "True False", PoolTalk.Refused(refused.PoolState) + " " + PoolTalk.Refused(gone.PoolState));
+            ok &= Check(log, "both are called not mining", "True True", PoolTalk.Headline("refused").StartsWith("Not mining") + " " + PoolTalk.Headline("connecting").StartsWith("Not mining"));
+            ok &= Check(log, "shares are counted", "7 1", works.SharesAccepted + " " + works.SharesRejected);
+            ok &= Check(log, "solo has no pool state", "False True", alone.PoolMining + " " + (alone.PoolStatus == null));
+            ok &= Check(log, "nothing to measure: at once after a no", "True", TrayApp.TuneIsPointless(refused, false).ToString());
+            ok &= Check(log, "nothing to measure: later without an answer", "False True", TrayApp.TuneIsPointless(gone, false) + " " + TrayApp.TuneIsPointless(gone, true));
+            ok &= Check(log, "a pool that gives work, and solo, are measured", "False False", TrayApp.TuneIsPointless(works, true) + " " + TrayApp.TuneIsPointless(alone, true));
+            ok &= Check(log, "the pool's words are one line", "a b c d", PoolTalk.Reason(" a\nb\u202ec\u0007d "));
+            ok &= Check(log, "and a short one", "203", PoolTalk.Reason(new string('x', 5000)).Length.ToString());
+
+            // ---- and the window says the same ---------------------------
+            const string GREEN = "#FF34D399", RED = "#FFF87171", AMBER = "#FFFBBF24";
+            var w = new MinerWindow(new RateHistory(), x => { }, () => { }, () => { }, () => { }, () => { }, x => { }, x => { });
+            ok &= Check(log, "window: refused", "Not mining: the pool refuses this PC | " + RED + " | \u25cf pool.example.com:3333  \u00b7  pool refused this address: closed to new miners | 8 cores available",
+                        Shown(w, refused));
+            ok &= Check(log, "window: no answer", "Not mining: waiting for the pool | " + AMBER + " | \u25cf pool.example.com:3333  \u00b7  cannot connect to pool.example.com:3333 | 8 cores available",
+                        Shown(w, gone));
+            ok &= Check(log, "window: work and shares", "Mining | " + GREEN + " | \u25cf pool.example.com:3333  \u00b7  7 shares accepted \u00b7 1 rejected | 4 of 8 cores  \u00b7  50% effort",
+                        Shown(w, works));
+            ok &= Check(log, "window: solo", "Mining | " + GREEN + " |  | 4 of 8 cores  \u00b7  50% effort", Shown(w, alone));
+            w.Close();
+
             return ok;
+        }
+
+        //! State, its colour, the pool line and the line on the cores, as somebody
+        //! looking at the window reads them.
+        static string Shown(MinerWindow w, TrayApp.Reading r)
+        {
+            w.Apply(new MinerSnapshot
+            {
+                NodeUp = true, WantMining = true, Percent = 50, Cores = 8, Peers = 8, Height = 22000, Headers = 22000,
+                Hashing = r.Hashing, Threads = r.Threads, PoolMining = r.PoolMining, PoolUrl = r.PoolMining ? "pool.example.com:3333" : "",
+                PoolState = r.PoolState ?? "", PoolStatus = r.PoolStatus ?? "", SharesAccepted = r.SharesAccepted, SharesRejected = r.SharesRejected
+            });
+            var parts = new List<string>();
+            foreach (string name in new[] { "_state", "_statePip", "_poolLine", "_effortLine" })
+            {
+                object o = typeof(MinerWindow).GetField(name, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).GetValue(w);
+                var pip = o as System.Windows.Shapes.Shape;
+                var line = o as System.Windows.Controls.TextBlock;
+                parts.Add(pip != null ? pip.Fill.ToString() : line.Visibility == System.Windows.Visibility.Visible ? line.Text : "");
+            }
+            return string.Join(" | ", parts.ToArray());
+        }
+
+        //! A reading as the node gives it, with 4 threads.
+        static TrayApp.Reading Miner(string more)
+        {
+            var r = new TrayApp.Reading { NodeUp = true };
+            TrayApp.ReadMiner(Json.Parse("{\"mining\":true,\"threads\":4,\"hashespersec\":0," + more + "}"), r);
+            return r;
         }
 #endif
 
@@ -2331,6 +2637,25 @@ namespace PCoinTray
             const string REGTEST_PQ_0 = "pcrt1zhprxdv8wzhh3r4ggvg2ytrk7kfwl9aygzfq6r5h4w8n52n4d65yqqy8mlw";
             const string REGTEST_PQ_1 = "pcrt1zz4lsmtu5epmt79x63vnjwk9v6azzgx4qj6krh9ndf0ktf7kkg2usjq0rlw";
             const string REGTEST_PQ_CHG0 = "pcrt1ztxn2hua502tveyypd226gjwz0j89td7xgr4qmah77wxk9fvr5naqc6wxlg";
+
+            // ---- the time the pc1z keys are imported with ----
+            // "now" makes the node skip every older block, and coins that were
+            // paid to these words on another device would never show up here.
+            ok &= Check(log, "pc1z import time: before activation there is no history to look for", "\"now\"",
+                SeedWallet.PqImportTime(true, false, 0L));
+            ok &= Check(log, "pc1z import time: once active, two hours before the activation block", "1799992800",
+                SeedWallet.PqImportTime(true, true, 1800000000L));
+            ok &= Check(log, "pc1z import time: that block could not be read, so scan everything",
+                SeedWallet.GENESIS_TIME.ToString(CI), SeedWallet.PqImportTime(true, true, 0L));
+            ok &= Check(log, "pc1z import time: the node did not say, so scan everything",
+                SeedWallet.GENESIS_TIME.ToString(CI), SeedWallet.PqImportTime(false, false, 0L));
+
+            // A restore whose pc1z keys failed used to end in plain success.
+            var restored = new SetupOutcome { Ok = true, PqNote = "PQ v2 import failed: timeout" };
+            ok &= Check(log, "a restore without the pc1z keys says so, with the reason", "True",
+                (restored.PqMissing().Contains("not shown yet") && restored.PqMissing().Contains("timeout")).ToString());
+            restored.PqReady = true;
+            ok &= Check(log, "a complete restore has nothing to add", "", restored.PqMissing());
 
             // ---- Account derivation & descriptors (mainnet 9444') ----
             using (var pc = SeedAccount.FromMnemonic(TEST_MNEMONIC, PCoinNetwork.Main))
@@ -2521,7 +2846,7 @@ namespace PCoinTray
                 ok &= Check(log, "ForwardPolicy.CheckAddress accepts pc1z with confirmation", "OK",
                     ForwardPolicy.CheckAddress(MAIN_PQ_0, new AddressFacts
                     {
-                        IsValid = true, IsWitness = true, WitnessVersion = 2, IsMine = false,
+                        IsValid = true, IsWitness = true, WitnessVersion = 2, IsMine = false, PqV2Active = true,
                         ScriptPubKey = "5220f8ff5b0e3c3ee6c1223828b05fb91bbac662dc6efdf4dac479ad025ae678ccad"
                     }, "6eh4w9").ToString());
 

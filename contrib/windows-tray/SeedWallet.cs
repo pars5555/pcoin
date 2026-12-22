@@ -93,7 +93,7 @@ namespace PCoinTray
 
         public static void Save(string dir, PhraseInfo info)
         {
-            File.WriteAllText(PathFor(dir), info.Serialize());
+            StateFile.Write(PathFor(dir), info.Serialize());
         }
     }
 
@@ -104,7 +104,7 @@ namespace PCoinTray
         public string Address;          // m/84'/coin'/0'/0/0
         public string PqAddress = "";   // m/860'/coin'/0'/0/0 + m/861'/coin'/0'/0'/0' (pc1z...)
         public bool PqReady;            // true when pqv2 descriptors are installed and verified
-        public string PqNote = "";      // non-fatal note (e.g. older pcoind without pqv2)
+        public string PqNote = "";      // why the pqv2 descriptors are missing (e.g. older pcoind); not fatal
         public string Wallet;
         public string Network;          // the chain the node reported
         public string Fingerprint;      // master key fingerprint, hex
@@ -122,6 +122,20 @@ namespace PCoinTray
          */
         public int TxCount = -1;
         public double Balance = -1;
+
+        /**
+         * What somebody who has just restored a wallet must be told when the
+         * pc1z keys are missing, or "" when there is nothing to say. The coins on
+         * those addresses are simply absent from the balance, and a balance that
+         * is too small looks like lost coins.
+         */
+        public string PqMissing()
+        {
+            if (PqReady || string.IsNullOrEmpty(PqNote)) return "";
+            return "The keys for quantum-resistant (pc1z) addresses could not be installed. If these words " +
+                   "have coins on such addresses, they are not shown yet. The app tries again each time it " +
+                   "starts.\r\nReason: " + RpcClient.Sanitize(PqNote);
+        }
     }
 
     class SeedWallet
@@ -137,6 +151,10 @@ namespace PCoinTray
 
         public const int IMPORT_RANGE = 999;      // 1000 BIP-84 addresses per chain
         public const int PQ_IMPORT_RANGE = 15;    // 16 PQ v2 addresses per chain (fast SLH-DSA keygen; pcoind auto-tops up)
+
+        //! Block timestamps are not in order, so the scan for pc1z coins starts
+        //! two hours before the activation block.
+        const long PQ_IMPORT_MARGIN_SEC = 2 * 3600;
 
         readonly RpcClient _rpc;
 
@@ -286,6 +304,48 @@ namespace PCoinTray
                 activationHeight = -1L;
                 return false;
             }
+        }
+
+        /**
+         * The time the pc1z keys are imported with, as importdescriptors takes it.
+         *
+         * "now" tells the node that these keys have no history, and then it never
+         * looks for any. That holds while pqv2 is not active, because nobody is
+         * given a pc1z address before that. Once it is active the same words may
+         * already have been paid on another device, and those coins would stay
+         * invisible here: the scan has to start just before the activation block.
+         * Anything that could not be read means scanning everything, never "now".
+         *
+         * @param known      the node said whether pqv2 is active
+         * @param active     what it said
+         * @param blockTime  nTime of the activation block, 0 if it could not be read
+         */
+        internal static string PqImportTime(bool known, bool active, long blockTime)
+        {
+            if (known && !active) return "\"now\"";
+            long from = blockTime > PQ_IMPORT_MARGIN_SEC ? blockTime - PQ_IMPORT_MARGIN_SEC : GENESIS_TIME;
+            return from.ToString(CultureInfo.InvariantCulture);
+        }
+
+        string PqImportTime()
+        {
+            bool active;
+            long height;
+            bool known = GetPqV2DeploymentInfo(out active, out height);
+            return PqImportTime(known, active, known && active ? BlockTime(height) : 0L);
+        }
+
+        /** nTime of the block at @p height, 0 when the node did not say. */
+        long BlockTime(long height)
+        {
+            if (height < 0) return 0L;
+            var hash = _rpc.Call(null, "getblockhash",
+                                 "[" + height.ToString(CultureInfo.InvariantCulture) + "]", 15000);
+            string h = hash.Ok ? hash.Result as string : null;
+            if (string.IsNullOrEmpty(h)) return 0L;
+            var header = _rpc.Call(null, "getblockheader", "[" + Json.Quote(h) + "]", 15000);
+            double? t = header.Ok ? Json.Number(header.Result, "time") : null;
+            return t.HasValue ? (long)t.Value : 0L;
         }
 
         /**
@@ -631,7 +691,7 @@ namespace PCoinTray
                 }
                 else
                 {
-                    string ts = restore ? GENESIS_TIME.ToString(CultureInfo.InvariantCulture) : "\"now\"";
+                    string ts = restore ? GENESIS_TIME.ToString(CultureInfo.InvariantCulture) : PqImportTime();
                     bool pqUnsupported;
                     string pqErr = TryImportPqDescriptors(acct, ts, out pqUnsupported);
                     if (pqUnsupported)

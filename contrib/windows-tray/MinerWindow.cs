@@ -142,6 +142,8 @@ namespace PCoinTray
         public double MeasuredHashrate; // what auto-tuning last measured, 0 = never
         public bool PoolMining;         // is the node hashing for a pool right now
         public string PoolUrl = "";     // configured pool, empty = solo
+        public string PoolState = "";   // the node's own word: mining, refused, connecting, ...
+        public string PoolStatus = "";  // why the pool gives no work, empty while it does
         public long SharesAccepted;     // pool: work units the pool has credited this PC
         public long SharesRejected;
         public int LastShareAgeSec = -1;// seconds since the accepted count last rose; -1 = none yet
@@ -172,6 +174,64 @@ namespace PCoinTray
          * node as though they were still being updated.
          */
         public ForwardStatus Forward = new ForwardStatus();
+    }
+
+    /**
+     * What a pool is really giving this PC.
+     *
+     * The node says "mining" as soon as its threads exist, also while the pool
+     * refuses this address or cannot be reached. Then nothing is computed and
+     * nobody is paid, and up to v1.5.0 this window showed exactly that as a green
+     * "connected, waiting for first share", for as long as it stayed so.
+     */
+    static class PoolTalk
+    {
+        //! Offered in the drop-down, the first one when Pool is chosen and the box
+        //! is empty. Anything typed instead is used as it is.
+        //!
+        //! ONLY LIST A POOL THAT TAKES NEW MINERS, and keep pc.am/mining the same.
+        //! Our own two are not here: they have taken nobody new since 2026-12-05,
+        //! because together they found half of all blocks (doc/DECENTRALIZATION.md).
+        //! Whoever is on them already keeps the address saved on their PC.
+        internal static readonly string[] KNOWN =
+        {
+            "pcoin.chatlab.rocks:3333",
+            "pcn.rabidmining.com:6333",
+        };
+
+        //! The node clears its status only when the pool has given it work.
+        internal static bool Working(string status) { return string.IsNullOrEmpty(status); }
+
+        internal static bool Refused(string state) { return state == "refused"; }
+
+        //! One line for the state of the whole PC.
+        internal static string Headline(string state)
+        {
+            return Refused(state) ? "Not mining: the pool refuses this PC" : "Not mining: waiting for the pool";
+        }
+
+        //! The reason, in the pool's own words where it gave any. They come from
+        //! somebody else's server, so they are cut to one short line of text.
+        internal static string Reason(string status)
+        {
+            var sb = new System.Text.StringBuilder();
+            foreach (char c in status ?? "")
+            {
+                if (sb.Length >= 200) { sb.Append("..."); break; }
+                sb.Append(char.IsControl(c) || char.IsSurrogate(c) || char.GetUnicodeCategory(c) == UnicodeCategory.Format ? ' ' : c);
+            }
+            return sb.ToString().Trim();
+        }
+
+        //! What to do about it.
+        internal static string Advice(string state)
+        {
+            return Refused(state)
+                ? "Nothing is computed and nothing is paid. Under Mining mode below, choose another pool or Solo. "
+                  + "Pools that take new miners are listed on pc.am/mining."
+                : "Nothing is computed until the pool answers. This PC keeps trying. If it stays like this, choose "
+                  + "another pool or Solo under Mining mode below.";
+        }
     }
 
     /**
@@ -253,22 +313,6 @@ namespace PCoinTray
         // INTO the radios, so their Checked handlers do not fire back as a click.
         bool _modeEcho;
         string _lastShownPool;   // null so the first render echoes the mode in
-        const string DEFAULT_POOL = "pool.pc.am:3333";
-
-        //! The pools offered in the drop-down, first one being the default.
-        //! Add a host here and it appears in the box; nothing else needs to
-        //! change. Anything the user types instead is used verbatim.
-        //!
-        //! ONLY LIST A POOL THAT IS ACTUALLY ACCEPTING CONNECTIONS. A name that
-        //! resolves is not enough -- a suggestion the miner cannot reach is
-        //! worse than no suggestion, because the person who picks it has no way
-        //! to tell "this pool is down" from "I typed it wrong".
-        static readonly string[] KNOWN_POOLS =
-        {
-            "pool.pc.am:3333",
-            "pool2.pc.am:3333",
-        };
-
         readonly TextBlock _syncLine = new TextBlock();
         readonly ProgressBar _syncBar = new ProgressBar();
         readonly Border _syncCard = new Border();
@@ -321,6 +365,11 @@ namespace PCoinTray
             _openFolder = openFolder;
             _openForward = openForward;
             _ackProbe = ackProbe;
+
+            // Without this the WinForms message loop never hands typed characters
+            // to a WPF window: the pool box had the focus, Ctrl+V worked, and every
+            // key that was typed was lost (reported by users up to v1.5.0).
+            System.Windows.Forms.Integration.ElementHost.EnableModelessKeyboardInterop(this);
 
             Title = "PCoin Miner";
             // Arrow keys must reach the slider, not move focus.
@@ -820,7 +869,7 @@ namespace PCoinTray
             {
                 if (_modeEcho) return;
                 _poolBox.IsEnabled = true;
-                if (string.IsNullOrWhiteSpace(_poolBox.Text)) _poolBox.Text = DEFAULT_POOL;
+                if (string.IsNullOrWhiteSpace(_poolBox.Text)) _poolBox.Text = PoolTalk.KNOWN[0];
             };
             stack.Children.Add(_rbSolo);
             stack.Children.Add(_rbPool);
@@ -829,16 +878,24 @@ namespace PCoinTray
             _poolBox.FontSize = 12;
             _poolBox.FontFamily = new FontFamily("Consolas, Courier New");
             _poolBox.Padding = new Thickness(6, 4, 6, 4);
-            // Editable: the drop-down offers the pools we run, and the text is
-            // still free. IsTextSearchEnabled is OFF deliberately -- with it on,
+            // Editable: the drop-down offers a few pools, and the text is still
+            // free. IsTextSearchEnabled is OFF deliberately -- with it on,
             // WPF rewrites what you are typing to the nearest item, so typing a
-            // custom host whose first letters match one of ours would silently
-            // become ours. The suggestions are worth less than being able to
+            // custom host whose first letters match one of them would silently
+            // become that one. The suggestions are worth less than being able to
             // trust what you typed.
             _poolBox.IsEditable = true;
             _poolBox.IsTextSearchEnabled = false;
-            foreach (var pool in KNOWN_POOLS) _poolBox.Items.Add(pool);
+            foreach (var pool in PoolTalk.KNOWN) _poolBox.Items.Add(pool);
             stack.Children.Add(_poolBox);
+            stack.Children.Add(new TextBlock
+            {
+                Text = "Any pool can be typed here. The pools on the list belong to other people; "
+                     + "pc.am/mining shows which ones take new miners.",
+                Foreground = Muted, FontSize = 11,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(20, 0, 0, 6)
+            });
 
             _modeAdvice.Foreground = Muted; _modeAdvice.FontSize = 11.5;
             _modeAdvice.TextWrapping = TextWrapping.Wrap;
@@ -1039,19 +1096,21 @@ namespace PCoinTray
                 // characters a mistyped address differs by.
                 _fwdState.Text = "Forwarding to:\n" + f.Address +
                                  "\n\nA test payment will be sent once coins mature - about a day " +
-                                 "after this PC finds its next block.";
+                                 "after this PC finds its next block. Forwarding starts by itself " +
+                                 "once it is confirmed.";
             }
             else if (f.State == ForwardState.PROBING_SENT && f.ProbeConfirmed)
             {
                 _fwdState.Text = "Test payment of " + ForwardPolicy.CoinsSat(ForwardPolicy.PROBE_SAT) +
                                  " has arrived at " + ForwardPolicy.ShortAddress(f.Address) +
-                                 ". Check that wallet, then confirm below.";
+                                 ". Forwarding starts now. If you cannot see it in that wallet, stop " +
+                                 "forwarding.";
             }
             else if (f.State == ForwardState.PROBING_SENT)
             {
                 _fwdState.Text = "Test payment of " + ForwardPolicy.CoinsSat(ForwardPolicy.PROBE_SAT) +
                                  " sent to " + ForwardPolicy.ShortAddress(f.Address) +
-                                 " - waiting for it to confirm.";
+                                 " - waiting for it to confirm. Forwarding then starts by itself.";
             }
             else
             {
@@ -1154,12 +1213,18 @@ namespace PCoinTray
             UpdateFastMode(s.FastMode, s.AvailableMib);
 
             bool starting = s.NodeUp && s.WantMining && !s.Hashing;
+            bool idleAtPool = s.NodeUp && s.Hashing && s.PoolMining && !PoolTalk.Working(s.PoolStatus);
             if (!s.NodeUp)
             {
                 _statePip.Fill = Bad;
                 // Name the actual cause. "Node not running" told nobody
                 // anything they could act on.
                 _state.Text = string.IsNullOrEmpty(s.Problem) ? "Node not running" : s.Problem;
+            }
+            else if (idleAtPool)
+            {
+                _statePip.Fill = PoolTalk.Refused(s.PoolState) ? Bad : Warn;
+                _state.Text = PoolTalk.Headline(s.PoolState);
             }
             else if (s.Hashing)
             {
@@ -1194,7 +1259,7 @@ namespace PCoinTray
                 _rate.Foreground = Muted;
             }
 
-            _effortLine.Text = s.NodeUp && s.Hashing
+            _effortLine.Text = s.NodeUp && s.Hashing && !idleAtPool
                 ? string.Format(CultureInfo.InvariantCulture, "{0} of {1} cores  ·  {2}% effort", s.Threads, s.Cores, s.Percent)
                 : string.Format(CultureInfo.InvariantCulture, "{0} cores available", s.Cores);
 
@@ -1203,7 +1268,15 @@ namespace PCoinTray
             // as broken. The accepted-share counter -- climbing, with a "last
             // share N ago" pulse -- is the visible proof the pool is taking this
             // PC's work and crediting it.
-            if (s.NodeUp && s.Hashing && s.PoolMining)
+            if (idleAtPool)
+            {
+                _poolLine.Text = "● " + (string.IsNullOrEmpty(s.PoolUrl) ? "pool" : s.PoolUrl) + "  ·  " + PoolTalk.Reason(s.PoolStatus);
+                _poolLine.Foreground = PoolTalk.Refused(s.PoolState) ? Bad : Warn;
+                _poolLine.Visibility = Visibility.Visible;
+                _poolNote.Text = PoolTalk.Advice(s.PoolState);
+                _poolNote.Visibility = Visibility.Visible;
+            }
+            else if (s.NodeUp && s.Hashing && s.PoolMining)
             {
                 string host = string.IsNullOrEmpty(s.PoolUrl) ? "pool" : s.PoolUrl;
                 string body;
@@ -1337,7 +1410,7 @@ namespace PCoinTray
                 _modeEcho = true;
                 _rbPool.IsChecked = poolNow;
                 _rbSolo.IsChecked = !poolNow;
-                _poolBox.Text = poolNow ? poolUrl : DEFAULT_POOL;
+                _poolBox.Text = poolNow ? poolUrl : PoolTalk.KNOWN[0];
                 _poolBox.IsEnabled = poolNow;
                 _modeEcho = false;
             }

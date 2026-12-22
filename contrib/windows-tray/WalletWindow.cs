@@ -110,6 +110,7 @@ namespace PCoinTray
         readonly TextBlock _addrCaption = new TextBlock();
         readonly TextBox _addr = new TextBox();
         readonly TextBlock _addrWarn = new TextBlock();
+        readonly TextBlock _addrNote = new TextBlock();
         readonly Border _pqCard = new Border();
         readonly TextBlock _pqStatus = new TextBlock();
         readonly Button _migratePq = new Button();
@@ -372,15 +373,11 @@ namespace PCoinTray
             row.Children.Add(_copy);
             stack.Children.Add(row);
 
-            stack.Children.Add(new TextBlock
-            {
-                Text = "This address belongs to your twelve words and never changes. Anyone can pay you " +
-                       "at it as often as they like.",
-                Foreground = Muted,
-                FontSize = 11,
-                TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(0, 8, 0, 0)
-            });
+            _addrNote.Foreground = Muted;
+            _addrNote.FontSize = 11;
+            _addrNote.TextWrapping = TextWrapping.Wrap;
+            _addrNote.Margin = new Thickness(0, 8, 0, 0);
+            stack.Children.Add(_addrNote);
 
             _receiveCard.Child = stack;
             _receiveCard.Background = Card;
@@ -573,6 +570,13 @@ namespace PCoinTray
                     ? "Your quantum-resistant PCoin address (pc1z)"
                     : "Your PCoin address";
                 _addr.Text = shownAddr;
+                _addrNote.Text = "This address belongs to your twelve words. Anyone can pay you at it as " +
+                                 "often as they like. " +
+                                 (showPqReceive
+                                     ? "Your earlier pc1q address keeps working."
+                                     : "Once quantum-resistant addresses are active (block " +
+                                       ForwardPolicy.PQ_V2_BLOCK + "), this window can show a pc1z address " +
+                                       "from the same words instead; this one keeps working.");
                 if (!string.Equals(_qrFor, shownAddr, StringComparison.Ordinal))
                 {
                     _qrFor = shownAddr;

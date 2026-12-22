@@ -21,6 +21,10 @@
 # public data that re-downloads in minutes, so keeping it would just leave a
 # large folder behind on a machine whose owner asked for the program to go.
 # -KeepData leaves it.
+#
+# ONLY WHAT PCOIN MADE IS DELETED, by name. Up to v1.5.0 both folders went as a
+# whole, with every wallet under data\wallets that the rescue had missed and with
+# whatever else lay in a folder that was not PCoin's alone.
 param(
     # Where PCoin is installed. Found from the uninstall registry entry when not
     # given, so the Apps-list button and the tray menu both work with no
@@ -41,6 +45,147 @@ $ErrorActionPreference = 'Stop'
 $script:IsAdmin = ([Security.Principal.WindowsPrincipal] `
     [Security.Principal.WindowsIdentity]::GetCurrent()
   ).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+# Empty when this runs from a pipe (irm ... | iex) and not from a file.
+$script:Self = $MyInvocation.MyCommand.Path
+
+# --- helpers -------------------------------------------------------------
+# The first four are the same as in install.ps1.
+
+function Get-FullPath([string]$Path) {
+    $full = [IO.Path]::GetFullPath([IO.Path]::Combine((Get-Location -PSProvider FileSystem).ProviderPath, $Path))
+    if ($full.Length -gt 3) { $full = $full.TrimEnd('\') }
+    return $full
+}
+
+function Get-DataDirArg([string]$CommandLine) {
+    if ($CommandLine -match '"--?datadir=([^"]+)"' -or
+        $CommandLine -match '--?datadir="([^"]+)"' -or
+        $CommandLine -match '--?datadir=(\S+)') { return $Matches[1] }
+    return ''
+}
+
+# The bitcoind and bitcoin-cli processes that run from one of these program
+# folders or on one of these data folders. Never by name alone: PCoin Wallet
+# and Bitcoin Core each run a bitcoind.exe of their own.
+function Get-OurNode([string[]]$Folders, [string[]]$DataFolders) {
+    foreach ($p in @(Get-CimInstance Win32_Process -Filter "Name = 'bitcoind.exe' OR Name = 'bitcoin-cli.exe'" -ErrorAction SilentlyContinue)) {
+        $from = @()
+        if ($p.ExecutablePath) {
+            $from += Split-Path $p.ExecutablePath -Parent
+            if ((Split-Path $from[0] -Leaf) -eq 'bin') { $from += Split-Path $from[0] -Parent }
+        }
+        $on = Get-DataDirArg $p.CommandLine
+        if ($on) { try { $on = Get-FullPath $on } catch { } }
+        if (@($from | Where-Object { $Folders -contains $_ }).Count -gt 0 -or ($on -and $DataFolders -contains $on)) { $p }
+    }
+}
+
+# Ask first, then insist. A killed node can leave its chain state damaged.
+function Stop-OurNode([string[]]$Folders, [string[]]$DataFolders) {
+    for ($i = 0; $i -lt 90; $i++) {
+        $live = @(Get-OurNode $Folders $DataFolders)
+        if ($live.Count -eq 0) { return }
+        if ($i % 10 -eq 0) {
+            foreach ($p in $live) {
+                if ($p.Name -ne 'bitcoind.exe' -or -not $p.ExecutablePath) { continue }
+                # Through that node's own data folder, which also selects its port.
+                $on = Get-DataDirArg $p.CommandLine
+                $words = @($(if ($on) { "-datadir=$on" }), '-rpcclienttimeout=20', 'stop') | Where-Object { $_ }
+                try { & (Join-Path (Split-Path $p.ExecutablePath -Parent) 'bitcoin-cli.exe') @words 2>&1 | Out-Null } catch { }
+            }
+        }
+        Start-Sleep -Seconds 1
+    }
+    Write-Host '  the node did not stop when asked; ending it'
+    foreach ($p in @(Get-OurNode $Folders $DataFolders)) { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue }
+    for ($i = 0; $i -lt 30 -and @(Get-OurNode $Folders $DataFolders).Count -gt 0; $i++) { Start-Sleep -Seconds 1 }
+}
+
+# True while a node has this data folder open, also one that this window is not
+# allowed to look into.
+function Test-InUse([string]$Dir) {
+    $lock = Join-Path $Dir '.lock'
+    if (-not (Test-Path -LiteralPath $lock)) { return $false }
+    try { [IO.File]::Open($lock, 'Open', 'ReadWrite', 'None').Close(); return $false } catch { return $true }
+}
+
+# True for $Dir itself and for everything in it.
+function Test-Under([string]$Path, [string]$Dir) {
+    return ($Path.TrimEnd('\') + '\').StartsWith($Dir.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)
+}
+
+# Every file of every wallet of the node on this data folder: the node uses
+# data\wallets only when that folder was there at its first start, and puts each
+# wallet directly under the data folder otherwise. Throws when a part of the
+# folder cannot be searched, because "none seen" is then not "none there".
+function Find-WalletFiles([string]$Dir) {
+    foreach ($d in @(Get-ChildItem -LiteralPath $Dir -Filter 'wallet.dat' -File -Recurse -Force -ErrorAction Stop | ForEach-Object { $_.DirectoryName })) {
+        # Blocks beside or above it: that is the data folder of another node,
+        # somewhere in this one. It stays, and its wallet with it.
+        for ($up = $d; $up.Length -gt $Dir.Length; $up = Split-Path $up -Parent) { if (Test-Path -LiteralPath (Join-Path $up 'blocks')) { break } }
+        if ($up.Length -gt $Dir.Length) { continue }
+        # A very old wallet lies beside our own blocks, which are not saved.
+        if ($d.Length -le $Dir.Length) { Get-ChildItem -LiteralPath $d -Filter 'wallet.dat*' -File -Force -ErrorAction Stop | ForEach-Object { $_.FullName } }
+        else { Get-ChildItem -LiteralPath $d -File -Recurse -Force -ErrorAction Stop | ForEach-Object { $_.FullName } }
+    }
+}
+
+# Copy files that lie under $Base to the same place under $To, and read each
+# copy back. Throws at the first one that is not the same.
+function Save-Files([string[]]$Files, [string]$Base, [string]$To) {
+    foreach ($f in $Files) {
+        $at = Join-Path $To $f.Substring($Base.Length).TrimStart('\')
+        if (Test-Path -LiteralPath $at) { throw "$at is there already" }
+        New-Item -ItemType Directory -Path (Split-Path $at -Parent) -Force -ErrorAction Stop | Out-Null
+        Copy-Item -LiteralPath $f -Destination $at -Force -ErrorAction Stop
+        $a = (Get-FileHash -LiteralPath $f -ErrorAction Stop).Hash
+        if (-not $a -or $a -ne (Get-FileHash -LiteralPath $at -ErrorAction Stop).Hash) { throw "the copy of $f is not the same as the original" }
+    }
+}
+
+# Leave time to read. The window that was opened for administrator rights, or by
+# the app's own menu, closes together with this script, and so does the one that
+# the irm ... | iex line was pasted into.
+function Stop-Here([int]$Code) {
+    if ($NoElevate -or -not $script:Self) {
+        if ($Yes) { Start-Sleep -Seconds 15 }
+        else { [void](Read-Host 'Press Enter to close') }
+    }
+    exit $Code
+}
+
+function Test-SafeDeleteTree {
+    param([string]$TargetPath)
+    if (-not $TargetPath) { return $false }
+    $full = [IO.Path]::GetFullPath($TargetPath).TrimEnd('\')
+    if ($full.Length -le 3 -or $full -match '^[A-Za-z]:$') { return $false }
+    $forbid = @(
+        $env:SystemDrive, $env:SystemRoot, $env:ProgramFiles, ${env:ProgramFiles(x86)},
+        $env:ProgramData, $env:USERPROFILE, $env:APPDATA, $env:LOCALAPPDATA, $env:TEMP,
+        [Environment]::GetFolderPath('Desktop'),
+        [Environment]::GetFolderPath('MyDocuments'),
+        [Environment]::GetFolderPath('Startup'),
+        [Environment]::GetFolderPath('Programs'),
+        [Environment]::GetFolderPath('StartMenu')
+    )
+    if ($env:USERPROFILE) {
+        $forbid += (Join-Path $env:USERPROFILE 'Downloads')
+        $forbid += (Join-Path $env:SystemDrive 'Users')
+    }
+    foreach ($p in $forbid) {
+        if ($p -and $full.Equals([IO.Path]::GetFullPath($p).TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) {
+            return $false
+        }
+    }
+    return $true
+}
+
+# Remove what has one of these names. Gives back what could not be removed.
+function Remove-Named([string]$Dir, [string]$Names) {
+    foreach ($f in @(Get-ChildItem -LiteralPath $Dir -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -match $Names })) {
+        try { Remove-Item -LiteralPath $f.FullName -Recurse -Force -ErrorAction Stop } catch { $f.FullName }
+    }
+}
 
 function Find-InstallDir {
     foreach ($root in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PCoinMiner',
@@ -60,18 +205,40 @@ if (-not $InstallDir) { $InstallDir = Find-InstallDir }
 if (-not $InstallDir -or -not (Test-Path $InstallDir)) {
     Write-Output 'PCoin does not appear to be installed (no install folder found).'
     Write-Output 'Nothing to do.'
-    exit 0
+    Stop-Here 0
 }
+$InstallDir = Get-FullPath $InstallDir
+# Step out of the folder. While it is the working folder of any process, this
+# window waiting for the administrator's one included, it cannot be deleted even
+# when every file in it is gone.
+Set-Location $env:TEMP
+[Environment]::CurrentDirectory = $env:TEMP
 
 # Read the data directory out of the tray config rather than assuming
-# <install>\data: an install can be pointed elsewhere with -DataDir, and
-# deleting the wrong folder -- or missing the right one -- is exactly the
-# mistake this script must not make.
+# <install>\data: an install can be pointed elsewhere, and deleting the wrong
+# folder - or missing the right one - is exactly the mistake this script must
+# not make.
 $DataDir = Join-Path $InstallDir 'data'
+$keepWhy = $(if ($KeepData) { 'as asked' } else { '' })      # not empty: the data folder stays
 $cfg = Join-Path $InstallDir 'pcoin-tray.cfg'
-if (Test-Path $cfg) {
-    foreach ($line in (Get-Content $cfg -ErrorAction SilentlyContinue)) {
-        if ($line -match '^\s*datadir\s*=\s*(.+?)\s*$' -and $Matches[1]) { $DataDir = $Matches[1] }
+if (Test-Path -LiteralPath $cfg) {
+    $set = ''
+    foreach ($line in (Get-Content -LiteralPath $cfg -Encoding UTF8)) {
+        if ($line -match '^\s*datadir\s*=\s*(.+?)\s*$') { $set = $Matches[1] }
+    }
+    if ($set.Contains('?')) {
+        # Installers up to v1.5.0 wrote this file as ASCII: a letter they could
+        # not write is a question mark in it.
+        $m = @(Resolve-Path -Path $set -ErrorAction SilentlyContinue)
+        $set = $(if ($m.Count -eq 1) { $m[0].ProviderPath } else { '' })
+    }
+    if ($set) { $DataDir = Get-FullPath $set }
+    elseif (-not (Test-Path -LiteralPath $DataDir)) {
+        # A copy from the plain zip has no folder in its settings: its node runs
+        # on the node's own default, which was never this script's to delete.
+        $DataDir = Join-Path $env:LOCALAPPDATA 'PCoin'
+        if ($env:APPDATA -and (Test-Path -LiteralPath (Join-Path $env:APPDATA 'PCoin'))) { $DataDir = Join-Path $env:APPDATA 'PCoin' }
+        if (-not $keepWhy) { $keepWhy = 'it is the usual folder of the node, not part of this install' }
     }
 }
 
@@ -92,24 +259,29 @@ if (-not $script:IsAdmin -and -not $NoElevate) {
     if ($Purge)    { $extra = $extra + ' -Purge' }
     if ($KeepData) { $extra = $extra + ' -KeepData' }
     if ($Yes)      { $extra = $extra + ' -Yes' }
-    # $MyInvocation.MyCommand.Path is EMPTY when this script is running from a
+    # There is no file to start again when this script is running from a
     # pipe -- which is exactly how pc.am advertises the standalone recovery
     # form, `irm https://pc.am/dl/uninstall.ps1 | iex`. Building the relaunch
     # around an empty path produced "& '' -InstallDir ...", so the elevated
     # window opened and did nothing. Fall back to re-fetching the same script
     # in the child, the way install.ps1 already does.
-    $self = $MyInvocation.MyCommand.Path
-    if ($self -and (Test-Path $self)) {
-        $inner = "try { & '$self' -InstallDir '$InstallDir' -NoElevate$extra } catch { Write-Host `$_.Exception.Message -ForegroundColor Red; Start-Sleep 10 }"
-    } else {
-        $inner = "try { & ([scriptblock]::Create((irm https://pc.am/dl/uninstall.ps1))) -InstallDir '$InstallDir' -NoElevate$extra } catch { Write-Host `$_.Exception.Message -ForegroundColor Red; Start-Sleep 10 }"
-    }
+    $quote = { param($s) "'" + ($s -replace "['\u2018\u2019\u201A\u201B]", '$0$0') + "'" }
+    if ($script:Self -and (Test-Path -LiteralPath $script:Self)) { $run = & $quote $script:Self }
+    else { $run = '([scriptblock]::Create((irm https://pc.am/dl/uninstall.ps1)))' }
+    $inner = "try { & $run -InstallDir $(& $quote $InstallDir) -NoElevate$extra; exit `$LASTEXITCODE } catch { Write-Host `$_.Exception.Message -ForegroundColor Red; Start-Sleep 10; exit 1 }"
     try {
-        Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-Command',$inner -Wait
-        Write-Output '  Elevated uninstall finished.'
-        exit 0
+        $p = Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-Command',"`"$inner`"" -Wait -PassThru
     } catch {
+        $p = $null
+        $NoElevate = $true
         Write-Output '  Elevation declined; continuing without it.'
+    }
+    if ($p) {
+        $code = 0
+        try { $code = [int]$p.ExitCode } catch { }
+        if ($code -eq 0) { Write-Output '  Elevated uninstall finished.' }
+        else { Write-Output '  Not uninstalled. The other window said why.' }
+        Stop-Here $code
     }
 }
 
@@ -118,7 +290,7 @@ if (-not $script:IsAdmin -and -not $NoElevate) {
 # being told no, which reads as the script losing the answer.
 if ($Purge -and -not $Yes) {
     Write-Output 'Refusing -Purge without -Yes: that combination deletes the wallet.'
-    exit 1
+    Stop-Here 1
 }
 if (-not $Yes) {
     Write-Output 'This will stop mining, shut the node down and remove PCoin from this PC.'
@@ -131,98 +303,85 @@ if (-not $Yes) {
     }
     Write-Output ''
     $a = Read-Host 'Type YES to continue'
-    if ($a -ne 'YES') { Write-Output 'Cancelled. Nothing was changed.'; exit 1 }
+    if ($a -ne 'YES') { Write-Output 'Cancelled. Nothing was changed.'; Stop-Here 1 }
     Write-Output ''
 }
 
-# --- stop everything -----------------------------------------------------
-# Ask the node to stop rather than killing it: a killed bitcoind can leave the
-# chainstate needing a reindex, and on an uninstall that keeps its data
-# (-KeepData) the next install would silently pay for that with a long resync.
+# --- stop our own copy ---------------------------------------------------
+# The tray first: it would start the node again. Then the node, and only the one
+# that runs from this folder or on this data folder.
 Write-Output 'Stopping PCoin...'
-$cli = Join-Path $InstallDir 'bitcoin-cli.exe'
-if (Test-Path $cli) {
-    try { & $cli -datadir="$DataDir" stopmining 2>&1 | Out-Null } catch { }
-    try { & $cli -datadir="$DataDir" stop 2>&1 | Out-Null } catch { }
-}
 Get-Process PCoinTray -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-for ($i = 0; $i -lt 30; $i++) {
-    if (-not (Get-Process bitcoind -ErrorAction SilentlyContinue)) { break }
-    Start-Sleep -Seconds 1
+for ($i = 0; $i -lt 20 -and (Get-Process PCoinTray -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Seconds 1 }
+if (Get-Process PCoinTray -ErrorAction SilentlyContinue) {
+    Write-Output '  PCoin Miner is running with administrator rights, so this window cannot close it. Right-click its icon'
+    Write-Output '  near the clock, choose "Stop mining and exit", and run this again. Nothing was removed.'
+    Stop-Here 1
 }
-$still = Get-Process bitcoind -ErrorAction SilentlyContinue
-if ($still) {
-    Write-Output '  node did not stop on request; forcing it'
-    $still | Stop-Process -Force -ErrorAction SilentlyContinue
-    Start-Sleep -Seconds 2
+Stop-OurNode @($InstallDir) @($DataDir)
+if (Test-InUse $DataDir) {
+    Write-Output "  A node is still using $DataDir, so its wallet cannot be copied safely. Nothing was removed."
+    Write-Output ('  Restart Windows and run this again' + $(if ($script:IsAdmin) { '.' } else { ', and approve the administrator prompt.' }))
+    Stop-Here 1
 }
 Write-Output '  stopped'
 
 # --- rescue the wallet ---------------------------------------------------
-# Copied, not moved, and the copy is checked before any delete runs. A move
-# that half-completed would leave the only copy of a key in a folder this
-# script is about to remove.
+# Copied, not moved, and every copy is compared with its original before any
+# delete runs. A move that half-completed would leave the only copy of a key in a
+# folder this script is about to remove.
+#
+# Only KEY MATERIAL counts as a wallet - the phrase file and the node's
+# wallet.dat - so that the message below can never say "saved" over a folder that
+# holds settings.
 $rescued = ''
-if (-not $Purge) {
-    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-    $dest = Join-Path $env:USERPROFILE "PCoin-wallet-backup-$stamp"
-    $items = @()
-    foreach ($f in @('pcoin-seed.dat', 'pcoin-tray.cfg')) {
-        $p = Join-Path $InstallDir $f
-        if (Test-Path $p) { $items += $p }
+$wallets = @(); $older = @()
+# An earlier data folder that a later installation left in the program folder.
+$olderDir = Join-Path $InstallDir 'data'
+if ($olderDir -eq $DataDir -or (Test-Under $DataDir $olderDir) -or -not (Test-Path -LiteralPath (Join-Path $olderDir 'blocks'))) { $olderDir = '' }
+if ($Purge) {
+    foreach ($d in @($DataDir, $olderDir)) {
+        if (-not $d -or -not (Test-Path -LiteralPath $d)) { continue }
+        try { $f = @(Find-WalletFiles $d | Sort-Object -Unique); if ($d -eq $DataDir) { $wallets = $f } else { $older = $f } }
+        catch { Write-Output "  $d could not be searched, so a wallet in it stays: $($_.Exception.Message)" }
     }
-    # WHERE THE NODE KEEPS THE WALLET IS NOT FIXED, AND GUESSING COST THIS
-    # SCRIPT ITS WHOLE PURPOSE. Core uses `<datadir>\wallets\` only when that
-    # folder already exists at first start; on a fresh install it does not, so
-    # each wallet goes directly under the data folder as `data\<name>\wallet.dat`.
-    # Measured on this machine: the wallet was at data\main\wallet.dat, neither
-    # of the two paths above existed, and the rescue copied the config file
-    # alone -- then printed "WALLET SAVED TO ..." and deleted the data folder.
-    # For a miner whose owner never set up a recovery phrase, and that is the
-    # default state, that file IS the coins. uninstall-wallet.ps1 already
-    # carries this fix; the miner never got it. Take every wallet wherever it is.
-    foreach ($d in (Get-ChildItem $DataDir -Directory -ErrorAction SilentlyContinue)) {
-        if ($d.Name -eq 'wallets') { continue }
-        if (Test-Path (Join-Path $d.FullName 'wallet.dat')) { $items += $d.FullName }
+} else {
+    $dest = Join-Path $env:USERPROFILE ("PCoin-wallet-backup-" + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+    $phrase = @('pcoin-seed.dat', 'pcoin-seed.info' | ForEach-Object { Join-Path $InstallDir $_ } | Where-Object { Test-Path -LiteralPath $_ })
+    $other = @('pcoin-tray.cfg', 'pcoin-addressbook.json', 'pcoin-addressbook.corrupt.json' | ForEach-Object { Join-Path $InstallDir $_ } | Where-Object { Test-Path -LiteralPath $_ })
+    try {
+        if (Test-Path -LiteralPath $DataDir) { $wallets = @(Find-WalletFiles $DataDir | Sort-Object -Unique) }
+        if ($olderDir) { $older = @(Find-WalletFiles $olderDir | Sort-Object -Unique) }
+        Save-Files ($phrase + $other) $InstallDir $dest
+        Save-Files $wallets $DataDir $dest
+        Save-Files $older $InstallDir (Join-Path $dest 'older')
+    } catch {
+        # Never proceed to delete when the rescue failed. Stopping here leaves a
+        # working install, which is always recoverable; carrying on would not be.
+        Write-Output ''
+        Write-Output ('COULD NOT SAVE THE WALLET: ' + $_.Exception.Message)
+        Write-Output 'Stopping now and changing nothing else, so the coins stay reachable.'
+        if (-not $script:IsAdmin) { Write-Output 'With administrator rights it may work: run this again and approve the prompt.' }
+        Write-Output "Copy $DataDir somewhere safe by hand, then re-run with -Purge -Yes if"
+        Write-Output 'you really do want it gone.'
+        Stop-Here 1
     }
-    # Count what was found BEFORE copying, so the message below can only claim
-    # a wallet was saved when one actually was.
-    $walletItems = @($items | Where-Object {
-        $_ -like "$DataDir*" -or (Split-Path $_ -Leaf) -eq 'pcoin-seed.dat' }).Count
-    if ($items.Count -gt 0) {
-        try {
-            New-Item -ItemType Directory -Path $dest -Force -ErrorAction Stop | Out-Null
-            foreach ($p in $items) { Copy-Item $p -Destination $dest -Recurse -Force -ErrorAction Stop }
-            $n = @(Get-ChildItem $dest -Recurse -File -ErrorAction SilentlyContinue).Count
-            if ($n -lt 1) { throw 'the copy is empty' }
-            $rescued = $dest
-            Write-Output ''
-            if ($walletItems -gt 0) {
-                Write-Output "WALLET SAVED TO: $dest"
-                Write-Output "  ($n file(s)). Keep this folder -- it is the only copy of the key"
-                Write-Output '  material that was on this PC.'
-            } else {
-                # Settings only. Saying "wallet saved" here would be the lie the
-                # scan above exists to stop: a reassuring line over a delete.
-                $rescued = ''
-                Write-Output "SETTINGS SAVED TO: $dest"
-                Write-Output '  No wallet file was found on this PC, so there was no key material'
-                Write-Output '  to save -- only your settings. If you expected a wallet here, stop'
-                Write-Output '  and look for it before deleting anything.'
-            }
-        } catch {
-            # Never proceed to delete when the rescue failed. Stopping here
-            # leaves a working install, which is always recoverable; carrying
-            # on would not be.
-            Write-Output ''
-            Write-Output ('COULD NOT SAVE THE WALLET: ' + $_.Exception.Message)
-            Write-Output 'Stopping now and changing nothing else, so the coins stay reachable.'
-            Write-Output 'Copy that folder somewhere safe by hand, then re-run with -Purge if'
-            Write-Output 'you really do want it gone.'
-            exit 1
-        }
+    Write-Output ''
+    $keys = $phrase.Count + $wallets.Count + $older.Count
+    if ($keys -gt 0) {
+        $rescued = $dest
+        Write-Output "WALLET SAVED TO: $dest"
+        Write-Output "  ($($keys + $other.Count) file(s)). Keep this folder -- it is the only copy of the key"
+        Write-Output '  material that was on this PC.'
+    } elseif ($other.Count -gt 0) {
+        Write-Output "SETTINGS SAVED TO: $dest"
+        Write-Output '  No wallet file and no recovery phrase was found on this PC, so there was'
+        Write-Output '  no key material to save - only your settings.'
     } else {
-        Write-Output '  no wallet files found to save'
+        Write-Output '  nothing was found to save'
+    }
+    if ($wallets.Count -eq 0 -and (Test-Path -LiteralPath $DataDir)) {
+        Write-Output "  No wallet was found in $DataDir."
     }
 }
 
@@ -288,81 +447,58 @@ foreach ($root in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\P
 }
 
 # --- files ---------------------------------------------------------------
+# By name, and only names that PCoin itself writes. A folder can hold more than
+# that: a backup somebody made of this very wallet, or another program's files
+# in a folder that was chosen at the installation. Those stay, and are named
+# below.
 Write-Output ''
 Write-Output 'Removing files...'
-# Step out of the folder first: this script lives inside it, and a process whose
-# working directory is the folder makes the folder undeletable even when every
-# file in it is gone.
-Set-Location $env:TEMP
 
-function Test-SafeDeleteTree {
-    param([string]$TargetPath)
-    if (-not $TargetPath) { return $false }
-    $full = [IO.Path]::GetFullPath($TargetPath).TrimEnd('\')
-    if ($full.Length -le 3 -or $full -match '^[A-Za-z]:$') { return $false }
-    $forbid = @(
-        $env:SystemDrive, $env:SystemRoot, $env:ProgramFiles, ${env:ProgramFiles(x86)},
-        $env:ProgramData, $env:USERPROFILE, $env:APPDATA, $env:LOCALAPPDATA, $env:TEMP,
-        [Environment]::GetFolderPath('Desktop'),
-        [Environment]::GetFolderPath('MyDocuments'),
-        [Environment]::GetFolderPath('Startup'),
-        [Environment]::GetFolderPath('Programs'),
-        [Environment]::GetFolderPath('StartMenu')
-    )
-    if ($env:USERPROFILE) {
-        $forbid += (Join-Path $env:USERPROFILE 'Downloads')
-        $forbid += (Join-Path $env:SystemDrive 'Users')
+$program = '^(PCoinTray\.exe|bitcoin(d|-cli|-tx|-util|-wallet)\.exe|uninstall\.ps1|\.pcoin_version|\.stage-[0-9a-f]{32}|pcoin\.ico|' +
+           'COPYING|LICENSE-RandomX\.txt|START HERE\.txt|pcoin-(tray\.(cfg|log)|selftest\.txt|seed\.(dat|info)|forward\.json|' +
+           'addressbook(\.corrupt)?\.json)(\.tmp|\.prev)?)$'
+$node = '^(blocks|chainstate(_snapshot)?|indexes|pcoin\.conf|debug\.log|bitcoind\.pid|settings\.json(\.tmp)?|\.lock|\.cookie(\.tmp)?|' +
+        '(peers|anchors|banlist)\.(dat|json|dat\.bak|[0-9a-f]{4})|mempool\.dat(\.new)?|fee_estimates\.dat|(onion_v3|i2p)_private_key)$'
+$stuck = @()
+$folders = @((Join-Path $InstallDir 'bin'), $InstallDir)
+foreach ($d in @($DataDir, $olderDir)) {
+    if (-not $d -or $KeepData -or ($keepWhy -and $d -eq $DataDir)) { continue }
+    # Of the wallets that were saved above, the files that make up a wallet.
+    foreach ($f in $(if ($d -eq $DataDir) { $wallets } else { $older })) {
+        if ((Split-Path $f -Leaf) -notmatch '^(wallet\.dat.*|\.walletlock|db\.log|log\.\d+)$') { continue }
+        try { Remove-Item -LiteralPath $f -Force -ErrorAction Stop } catch { $stuck += $f }
+        for ($in = Split-Path $f -Parent; $in.Length -gt $d.Length; $in = Split-Path $in -Parent) { $folders += $in }
     }
-    foreach ($p in $forbid) {
-        if ($p -and $full.Equals([IO.Path]::GetFullPath($p).TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) {
-            return $false
-        }
-    }
-    return $true
+    $stuck += @(Remove-Named $d $node)
+    $folders += @((Join-Path $d 'wallets'), $d)
+}
+$stuck += @(Remove-Named $InstallDir $program) + @(Remove-Named (Join-Path $InstallDir 'bin') $program)
+# Now the folders, the deepest first. One that is not empty makes this call fail.
+foreach ($d in @($folders | Sort-Object -Unique | Sort-Object Length -Descending)) {
+    if (Test-SafeDeleteTree $d) { try { [IO.Directory]::Delete($d) } catch { } }
 }
 
-if (-not (Test-SafeDeleteTree $InstallDir)) {
-    Write-Output "  safety check: $InstallDir is a shared or system folder; removing only known PCoin files"
-    $knownFiles = @('PCoinTray.exe', 'bitcoind.exe', 'bitcoin-cli.exe', 'bitcoin-tx.exe',
-                    'bitcoin-util.exe', 'bitcoin-wallet.exe', 'uninstall.ps1', '.pcoin_version',
-                    'COPYING', 'START HERE.txt', 'pcoin-tray.cfg', 'pcoin-tray.log', 'pcoin-selftest.txt',
-                    'pcoin-seed.dat', 'pcoin-seed.info', 'pcoin-forward.json',
-                    'pcoin-addressbook.json', 'pcoin-addressbook.corrupt.json')
-    foreach ($kf in $knownFiles) {
-        $kp = Join-Path $InstallDir $kf
-        if (Test-Path $kp) { try { Remove-Item $kp -Force -ErrorAction Stop } catch { } }
-    }
-    if (-not $KeepData -and $DataDir -and (Test-Path $DataDir) -and (Test-SafeDeleteTree $DataDir)) {
-        try { Remove-Item $DataDir -Recurse -Force -ErrorAction Stop } catch { }
-    }
-} elseif ($KeepData) {
-    foreach ($f in (Get-ChildItem $InstallDir -Force -ErrorAction SilentlyContinue)) {
-        if ($f.FullName -eq $DataDir) { continue }
-        try { Remove-Item $f.FullName -Recurse -Force -ErrorAction Stop } catch { }
-    }
-    Write-Output "  program files removed; chain data kept at $DataDir"
-} else {
-    try { Remove-Item $InstallDir -Recurse -Force -ErrorAction Stop } catch { }
-    if ($DataDir -and (Test-Path $DataDir) -and -not $DataDir.StartsWith($InstallDir, 'OrdinalIgnoreCase') -and (Test-SafeDeleteTree $DataDir)) {
-        try { Remove-Item $DataDir -Recurse -Force -ErrorAction Stop } catch { }
-    }
-}
-
-# Report what is actually gone rather than what was attempted. A folder still
-# holding a locked file is the normal partial case and the person needs to be
+# Report what is actually gone rather than what was attempted. A file that
+# something still has open is the normal partial case and the person needs to be
 # told, not congratulated.
 Write-Output ''
-if (Test-Path $InstallDir) {
-    $left = @(Get-ChildItem $InstallDir -Recurse -Force -ErrorAction SilentlyContinue).Count
-    if ($KeepData) {
-        Write-Output 'PCoin has been uninstalled (chain data kept, as asked).'
-    } else {
-        Write-Output "PCoin has been uninstalled, but $left file(s) could not be removed:"
-        Write-Output "  $InstallDir"
-        Write-Output '  Something still had them open. Reboot and delete that folder by hand.'
-    }
+if ($stuck.Count -gt 0) {
+    Write-Output 'PCoin has been uninstalled, but this could not be removed:'
+    $stuck | Select-Object -First 5 | ForEach-Object { Write-Output "  $_" }
+    Write-Output '  Something still has it open. Restart Windows and delete it by hand.'
 } else {
     Write-Output 'PCoin has been uninstalled.'
+}
+$kept = @($(if ($keepWhy) { $DataDir }), $(if ($KeepData) { $olderDir })) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+foreach ($d in $kept) { Write-Output "The data folder is still there ($keepWhy): $d" }
+foreach ($d in @(@($InstallDir, $DataDir) | Sort-Object -Unique)) {
+    if ($kept -contains $d -or -not (Test-SafeDeleteTree $d)) { continue }
+    $more = @(Get-ChildItem -LiteralPath $d -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName } | Where-Object {
+        $at = $_; @(@($stuck) + @($kept) + $DataDir | Where-Object { $_ -and (Test-Under $_ $at) }).Count -eq 0 })
+    if ($more.Count -eq 0) { continue }
+    Write-Output "$d is still there, because PCoin did not make everything in it:"
+    $more | Select-Object -First 5 | ForEach-Object { Write-Output ('  ' + (Split-Path $_ -Leaf)) }
+    if ($more.Count -gt 5) { Write-Output "  and $($more.Count - 5) more" }
 }
 if ($rescued) {
     Write-Output ''
@@ -370,3 +506,4 @@ if ($rescued) {
     Write-Output 'Without it, any coins this PC alone could spend are unrecoverable.'
 }
 Write-Output 'PCOIN_UNINSTALL_DONE'
+Stop-Here 0

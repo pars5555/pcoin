@@ -215,6 +215,27 @@ namespace PCoinTray
             return best;
         }
 
+        //! What the update button hands to powershell.exe: the installer pc.am
+        //! tells everyone to run, pointed at THIS copy. Without folder names it
+        //! installs into C:\PCoin, whatever folder this copy and its wallet are in.
+        //! An error stays readable; the window used to close together with it.
+        public static string InstallerArguments(string dir, string dataDir)
+        {
+            string where = " -InstallDir " + Quote(dir);
+            if (!string.IsNullOrEmpty(dataDir)) where += " -DataDir " + Quote(dataDir);
+            return "-NoProfile -ExecutionPolicy Bypass -Command " +
+                   "\"try { & ([scriptblock]::Create((irm https://pc.am/dl/install.ps1)))" + where + " -NoCleanup } " +
+                   "catch { Write-Host $_.Exception.Message -ForegroundColor Red; " +
+                   "Write-Host 'PCoin was not updated. This window closes in 30 seconds.'; Start-Sleep 30 }\"";
+        }
+
+        //! PowerShell reads each of these characters as a single quote, and
+        //! Windows allows every one of them in a folder name.
+        static string Quote(string s)
+        {
+            return "'" + Regex.Replace(s, "['\u2018\u2019\u201A\u201B]", "$0$0") + "'";
+        }
+
         //! Offline, pure checks of ParseLatest and Compare against samples in the
         //! published SHA256SUMS.txt shape (provenance comment ABOVE the checksum,
         //! release-note prose in between). Called from --selftest, because a
@@ -253,6 +274,12 @@ namespace PCoinTray
 
             ok &= Expect(log, "version compare 1.4.9 < 1.4.10", "-1", Compare("1.4.9", "1.4.10").ToString());
             ok &= Expect(log, "version compare 1.4 == 1.4.0", "0", Compare("1.4", "1.4.0").ToString());
+
+            string args = InstallerArguments(@"D:\Jo's PCoin", @"E:\chain\data");
+            ok &= Expect(log, "the update goes to this copy's own folders", "True",
+                         args.Contains(@" -InstallDir 'D:\Jo''s PCoin' -DataDir 'E:\chain\data' -NoCleanup").ToString());
+            ok &= Expect(log, "a data folder nobody knows is left to the installer", "False",
+                         InstallerArguments(@"D:\PCoin", null).Contains("-DataDir").ToString());
             return ok;
         }
 

@@ -1200,8 +1200,11 @@ namespace PCoinTray
             _bookWarned = true;
             MessageBox.Show(
                 "Your address book file could not be read (" + _book.LastLoadWhy + ").\r\n\r\n" +
-                "It has NOT been deleted: a copy was kept as\r\n" + _book.CorruptPath + "\r\n\r\n" +
-                "The address book starts empty. If you have an exported copy, import it.",
+                (_book.LastLoadNotKept
+                    ? "It was left as it is:\r\n" + _book.Path_ + "\r\n\r\n" +
+                      "Names cannot be saved until it can be read. Try again in a moment."
+                    : "It has NOT been deleted: a copy was kept as\r\n" + _book.CorruptPath + "\r\n\r\n" +
+                      "The address book starts empty. If you have an exported copy, import it."),
                 "PCoin Wallet", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
 
@@ -1405,6 +1408,12 @@ namespace PCoinTray
                     else if (outcome.TxCount > 0)
                         msg.Append("The scan found ").Append(outcome.TxCount).Append(" transaction(s)")
                            .Append(synced ? "" : " so far; more may appear as the node catches up").Append(".\r\n\r\n");
+                    string pqMissing = outcome.PqMissing();
+                    if (pqMissing.Length > 0)
+                    {
+                        WalletProgram.Note("setup: pc1z keys not installed: " + RpcClient.Sanitize(outcome.PqNote));
+                        msg.Append(pqMissing).Append("\r\n\r\n");
+                    }
                 }
                 msg.Append("The same words open this wallet in the PCoin Wallet app on Android.");
                 MessageBox.Show(msg.ToString(), "PCoin Wallet", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -1469,7 +1478,10 @@ namespace PCoinTray
                                 "PCoin Wallet", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
-            string pqLine = !string.IsNullOrEmpty(rec.PqAddress0)
+            // Only once the node reports pqv2 as active: before that anyone can
+            // take coins sent to a pc1z address, and an address on screen is an
+            // address somebody pays.
+            string pqLine = _last.PqV2Active && !string.IsNullOrEmpty(rec.PqAddress0)
                 ? "First PQ v2 address: " + rec.PqAddress0 + "\r\n"
                 : "";
             using (var show = new PhraseShowForm(rec.Mnemonic.Split(' '),

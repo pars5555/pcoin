@@ -1198,7 +1198,9 @@ namespace PCoinTray
                 _list.Items.Add(item);
             }
             _list.EndUpdate();
-            _status.Text = _book.LastLoadUnreadable
+            _status.Text = _book.LastLoadNotKept
+                ? "The address book file could not be read (" + _book.LastLoadWhy + "). It was left as it is; names cannot be saved until it can be read."
+                : _book.LastLoadUnreadable
                 ? "The address book file could not be read; a copy was kept as " + AddressBookStore.CORRUPT_FILE + "."
                 : (_entries.Count == 0 ? "No saved addresses yet. A name is a note this PC keeps; it is shown next to an address, never instead of it."
                                        : _entries.Count + " of " + AddressBook.MAX_ENTRIES + " entries.");
@@ -1306,6 +1308,12 @@ namespace PCoinTray
                 if (d.ShowDialog(this) != DialogResult.OK) return;
                 AddressBookImportResult r;
                 try { r = _book.ImportFile(d.FileName); }
+                catch (AddressBookNotSaved ex)
+                {
+                    MessageBox.Show("Nothing was imported: " + ex.Message, "PCoin Wallet",
+                                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    return;
+                }
                 catch (Exception ex)
                 {
                     MessageBox.Show("That file could not be read as an address book: " + ex.Message +

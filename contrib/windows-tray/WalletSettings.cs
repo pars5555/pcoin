@@ -144,18 +144,7 @@ namespace PCoinTray
                 }
                 sb.Append("\n}\n");
 
-                string tmp = _path + ".tmp";
-                File.WriteAllText(tmp, sb.ToString(), new UTF8Encoding(false));
-                try
-                {
-                    if (File.Exists(_path)) File.Replace(tmp, _path, null);
-                    else File.Move(tmp, _path);
-                }
-                catch
-                {
-                    try { File.Delete(tmp); } catch { }
-                    throw;
-                }
+                StateFile.Write(_path, sb.ToString());
             }
         }
     }

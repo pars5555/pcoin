@@ -751,7 +751,7 @@ namespace PCoinTray
         string _addressWallet = "";    // which wallet the payout address belongs to
         //! Pool to mine for, as host:port. EMPTY MEANS SOLO -- that is the
         //! default and the behaviour every existing install keeps. Set
-        //! `poolurl=pool.pc.am:3333` in pcoin-tray.cfg to switch this machine.
+        //! `poolurl=pool.example.com:3333` in pcoin-tray.cfg to switch this machine.
         string _poolUrl = "";
         string _datadir = "";          // empty = bitcoind's default location
         int _percent = DEFAULT_PERCENT;
@@ -764,6 +764,7 @@ namespace PCoinTray
         // _calibStatus is non-null while a benchmark is running.
         volatile bool _calibrating;
         volatile bool _cancelCalibrate;
+        volatile bool _tuneOwed;       // the last sweep ended because the pool gave no work
         int _optimalThreads;
         //! What the last auto-tune actually MEASURED this machine at, in H/s
         //! (0 = never measured). Persisted because that benchmark is the one
@@ -1221,7 +1222,9 @@ namespace PCoinTray
         bool _poolMining;              // observed from the node, not from _poolUrl
         long _sharesAccepted;
         long _sharesRejected;
+        string _poolState = "";        // the node's own word: mining, refused, connecting, ...
         string _poolStatus = "";       // empty means the pool connection is fine
+        string _refusalTold = "";      // the pool whose refusal the user has been told about
         // Share heartbeat: the clock time at which sharesAccepted last rose, so
         // the window can show "last share N s ago" -- a live pulse a bare
         // counter lacks. -1 until the first accepted share of this pool session.
@@ -1295,6 +1298,7 @@ namespace PCoinTray
         ToolStripMenuItem _miOff;
         ToolStripMenuItem _miAutostart;
         ToolStripMenuItem _miUpdate;
+        Process _updater;             // the installer's window, once the update button was used
         bool _pqV2Active;
         bool _hasPqDescriptors;
         bool _pqUpgradeAttempted;
@@ -1494,7 +1498,10 @@ namespace PCoinTray
         {
             try
             {
-                File.WriteAllText(_cfgPath,
+                // Whole or not at all: this file holds the payout address and
+                // the data folder, and a half-written one starts a second,
+                // empty node somewhere else.
+                StateFile.Write(_cfgPath,
                     "address=" + _address + "\r\n" +
                     "addresswallet=" + _addressWallet + "\r\n" +
                     "poolurl=" + _poolUrl + "\r\n" +
@@ -1745,23 +1752,25 @@ namespace PCoinTray
         //! The window stays visible on purpose. This stops the tray and starts
         //! a new one, and doing that behind a silent background process is
         //! indistinguishable from a crash.
+        //!
+        //! THIS APP KEEPS MINING MEANWHILE. install.ps1 closes it, and only once
+        //! the new version is downloaded and verified. It used to quit here, so
+        //! an update that failed for any reason left a PC that had stopped
+        //! earning. Being closed from outside is safe: every state file is
+        //! replaced in one step (StateFile.Write).
         void RunUpdater()
         {
             try
             {
+                if (_updater != null && !_updater.HasExited) return;    // its window is still open
+                string data = _rpc.DataDir;
                 var psi = new ProcessStartInfo("powershell.exe",
-                    "-NoProfile -ExecutionPolicy Bypass -Command " +
-                    "\"& ([scriptblock]::Create((irm https://pc.am/dl/install.ps1)))\"")
+                    Updates.InstallerArguments(_dir, Directory.Exists(data) ? Path.GetFullPath(data) : null))
                 {
                     UseShellExecute = true,
                     WindowStyle = ProcessWindowStyle.Normal
                 };
-                Process.Start(psi);
-                // install.ps1 stops any running PCoinTray itself, then starts
-                // the new one. Leaving quietly here means it does not have to
-                // kill us, which is the difference between a clean handover and
-                // a process disappearing mid-write.
-                Quit();
+                _updater = Process.Start(psi);
             }
             catch (Exception ex)
             {
@@ -2459,7 +2468,7 @@ namespace PCoinTray
             url = CleanPoolEndpoint(url);
             if (!string.IsNullOrEmpty(url) && !IsValidPoolEndpoint(url))
             {
-                MessageBox.Show("Pool address must be host:port (for example pool.pc.am:3333).",
+                MessageBox.Show("Pool address must be host:port (for example pool.example.com:3333).",
                     "PCoin Miner", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
@@ -2475,7 +2484,9 @@ namespace PCoinTray
                     if (string.IsNullOrEmpty(_address)) _address = EnsureAddress();
                     Cli("stopmining");                // drop the old session cleanly first
                     Thread.Sleep(500);
-                    StartMining(threads);             // restarts solo or pool per _poolUrl
+                    // Restarts solo or pool, per _poolUrl.
+                    if (_tuneOwed && !_calibrating) { _tuneOwed = false; BeginCalibrationOrMine(); }
+                    else StartMining(threads);
                 })
                 { IsBackground = true };
                 t.Start();
@@ -2636,6 +2647,7 @@ namespace PCoinTray
                 for (int i = 0; i < 120 && !_cancelCalibrate; i++)
                 {
                     var r = Poll(false);
+                    if (StopTuneAtPool(r, i > 20)) return;
                     if (r.NodeUp && (r.Mode == "fast" || r.Mode == "mixed") && r.DatasetProgress >= 100) break;
                     if (i > 40 && r.NodeUp && r.Mode == "light" && r.DatasetProgress == 0)
                     {
@@ -2659,6 +2671,7 @@ namespace PCoinTray
                     {
                         Thread.Sleep(1500);
                         var r = Poll(false);
+                        if (StopTuneAtPool(r, k == 7 && samples.Count == 0)) return;
                         if (r.Hashrate > 0) samples.Add(r.Hashrate);
                     }
                     if (_cancelCalibrate) return;
@@ -2758,6 +2771,27 @@ namespace PCoinTray
                 SetCalibStatus(null);
             }
             finally { _calibrating = false; }
+        }
+
+        //! Ends the sweep while the pool gives no work: every sample would be zero,
+        //! and each thread count that is tried is one more login. At once when the
+        //! pool said no, after a while when it only does not answer.
+        //! The level stays as it was. The next pool that is chosen, or the next
+        //! start, measures again.
+        bool StopTuneAtPool(Reading r, bool waitedLongEnough)
+        {
+            if (!TuneIsPointless(r, waitedLongEnough) || _cancelCalibrate) return false;
+            Program.Note("auto-tune stopped, nothing to measure: " + _poolUrl + " - " + PoolTalk.Reason(r.PoolStatus));
+            _tuneOwed = true;
+            StartMining(ThreadsFor(_percent));
+            SetCalibStatus(null);
+            return true;
+        }
+
+        internal static bool TuneIsPointless(Reading r, bool waitedLongEnough)
+        {
+            return r.NodeUp && r.PoolMining && !PoolTalk.Working(r.PoolStatus)
+                   && (PoolTalk.Refused(r.PoolState) || waitedLongEnough);
         }
 
         void ResetToOptimal()
@@ -3009,6 +3043,8 @@ namespace PCoinTray
                        .Append(outcome.Balance.ToString("0.########", CultureInfo.InvariantCulture))
                        .Append(" PC.\r\n\r\nIf that is not what you expected, check the words " +
                                "against your paper.\r\n\r\n");
+                string pqMissing = outcome.PqMissing();
+                if (pqMissing.Length > 0) msg.Append(pqMissing).Append("\r\n\r\n");
             }
 
             if (hasOldWallet)
@@ -3078,7 +3114,10 @@ namespace PCoinTray
                 return;
             }
 
-            string pqLine = !string.IsNullOrEmpty(rec.PqAddress0)
+            // Only once the node reports pqv2 as active: before that anyone can
+            // take coins sent to a pc1z address, and an address on screen is an
+            // address somebody pays.
+            string pqLine = _pqV2Active && !string.IsNullOrEmpty(rec.PqAddress0)
                 ? "First PQ v2 address: " + rec.PqAddress0 + "\r\n"
                 : "";
             using (var show = new PhraseShowForm(rec.Mnemonic.Split(' '),
@@ -3286,6 +3325,7 @@ namespace PCoinTray
 
         /**
          * The three notifications forwarding is allowed to raise, and no others.
+         * (The one about a pool that refuses this PC is NotePoolRefusal.)
          *
          * Settled, the test payment arriving, and being stuck after three
          * consecutive failures. "No peers", "syncing" and "nothing mature yet"
@@ -3342,7 +3382,7 @@ namespace PCoinTray
             else if (f.State == ForwardState.PROBING_SENT)
             {
                 line = f.ProbeConfirmed
-                    ? "Test payment arrived - confirm you can see it"
+                    ? "Test payment arrived - forwarding starts now"
                     : "Test payment sent - waiting for it to confirm";
             }
             else
@@ -3460,7 +3500,7 @@ namespace PCoinTray
         }
 
         //! What one poll of the node returns. Null fields mean "not answered".
-        class Reading
+        internal class Reading
         {
             public bool Full;               // chain fields were refreshed too
             //! getblockchaininfo ANSWERED. Distinct from Full, which only says a
@@ -3484,6 +3524,7 @@ namespace PCoinTray
             public bool PoolMining;
             public long SharesAccepted;
             public long SharesRejected;
+            public string PoolState;
             public string PoolStatus;
             public long Height;
             public long Headers;
@@ -3602,28 +3643,10 @@ namespace PCoinTray
         Reading Poll(bool full)
         {
             var r = new Reading { Full = full };
-            var mi = _rpc.Call("getcpuminerinfo", "[]");
-            if (mi.Ok && mi.Result != null)
-            {
-                r.NodeUp = true;
-                bool? m = Json.Bool(mi.Result, "mining");
-                r.Hashing = m.HasValue && m.Value;
-                r.Threads = (int)(Json.Number(mi.Result, "threads") ?? 0);
-                r.Hashrate = Json.Number(mi.Result, "hashespersec") ?? 0;
-                r.Mode = Json.Str(mi.Result, "mode");
-                r.DatasetProgress = (int)(Json.Number(mi.Result, "datasetprogress") ?? 0);
-                r.BlocksFound = (long)(Json.Number(mi.Result, "blocksfound") ?? 0);
-                r.Cores = (int)(Json.Number(mi.Result, "cores") ?? 0);
-                bool? p = Json.Bool(mi.Result, "pool");
-                r.PoolMining = p.HasValue && p.Value;
-                if (r.PoolMining)
-                {
-                    r.SharesAccepted = (long)(Json.Number(mi.Result, "sharesaccepted") ?? 0);
-                    r.SharesRejected = (long)(Json.Number(mi.Result, "sharesrejected") ?? 0);
-                    r.PoolStatus = Json.Str(mi.Result, "poolstatus");
-                }
-            }
-            else
+            object mi = null;
+            var http = _rpc.Call("getcpuminerinfo", "[]");
+            if (http.Ok) mi = http.Result;
+            if (mi == null)
             {
                 string info = Cli("getcpuminerinfo");
                 if (info == null)
@@ -3635,15 +3658,10 @@ namespace PCoinTray
                     catch (Exception ex) { r.Problem = "The node is not answering: " + ex.Message; }
                     return r;                                // NodeUp stays false
                 }
-                r.NodeUp = true;
-                r.Hashing = Num(info, "mining") > 0 || info.Contains("\"mining\": true");
-                r.Threads = (int)Num(info, "threads");
-                r.Hashrate = Num(info, "hashespersec");
-                r.DatasetProgress = (int)Num(info, "datasetprogress");
-                r.Mode = info.Contains("\"fast\"") ? "fast" : (info.Contains("\"mixed\"") ? "mixed" : "light");
-                r.BlocksFound = (long)Num(info, "blocksfound");
-                r.Cores = (int)Num(info, "cores");
+                try { mi = Json.Parse(info); } catch { }
             }
+            r.NodeUp = true;
+            ReadMiner(mi, r);
 
             if (!full) return r;
 
@@ -3716,6 +3734,28 @@ namespace PCoinTray
             return r;
         }
 
+        //! What getcpuminerinfo says.
+        internal static void ReadMiner(object mi, Reading r)
+        {
+            bool? m = Json.Bool(mi, "mining");
+            r.Hashing = m.HasValue && m.Value;
+            r.Threads = (int)(Json.Number(mi, "threads") ?? 0);
+            r.Hashrate = Json.Number(mi, "hashespersec") ?? 0;
+            r.Mode = Json.Str(mi, "mode");
+            r.DatasetProgress = (int)(Json.Number(mi, "datasetprogress") ?? 0);
+            r.BlocksFound = (long)(Json.Number(mi, "blocksfound") ?? 0);
+            r.Cores = (int)(Json.Number(mi, "cores") ?? 0);
+            bool? p = Json.Bool(mi, "pool");
+            r.PoolMining = p.HasValue && p.Value;
+            if (r.PoolMining)
+            {
+                r.SharesAccepted = (long)(Json.Number(mi, "sharesaccepted") ?? 0);
+                r.SharesRejected = (long)(Json.Number(mi, "sharesrejected") ?? 0);
+                r.PoolState = Json.Str(mi, "poolstate");
+                r.PoolStatus = Json.Str(mi, "poolstatus");
+            }
+        }
+
         /** Fold a reading into the display. UI thread only. */
         void ApplyReading(Reading r)
         {
@@ -3762,7 +3802,9 @@ namespace PCoinTray
             else _lastShareMs = -1;
             _sharesAccepted = r.SharesAccepted;
             _sharesRejected = r.SharesRejected;
+            _poolState = r.PoolState ?? "";
             _poolStatus = r.PoolStatus ?? "";
+            NotePoolRefusal();
             if (r.Cores > 0) _cores = r.Cores;
             // Chain fields are only present on a full poll; on a rate-only tick
             // the previous values stand rather than being zeroed.
@@ -3845,18 +3887,24 @@ namespace PCoinTray
                     var st = new Thread(() => Cli("stopmining")) { IsBackground = true };
                     st.Start();
                 }
-                _icon.Icon = _iconMining;
-                // A pool problem while the node is still hashing is the quiet
-                // failure worth surfacing: the miner is busy, and none of it is
-                // reaching anyone. Say so here rather than only in a log.
-                string poolNote = _poolMining && _poolStatus.Length > 0 ? " - " + _poolStatus : "";
-                _miStatus.Text = string.Format(CultureInfo.InvariantCulture,
-                    "{0} at {1}% - {2} of {3} cores - {4:0.0} H/s{5}",
-                    _poolMining ? "Pool mining" : "Mining",
-                    _percent, _threads, _cores, _hashrate, poolNote);
-                _icon.Text = Truncate(string.Format(CultureInfo.InvariantCulture,
-                    "PCoin {0} - {1}%, {2:0.0} H/s",
-                    _poolMining ? "Pool Miner" : "Miner", _percent, _hashrate));
+                if (_poolMining && !PoolTalk.Working(_poolStatus))
+                {
+                    // The threads are there and the pool gives them nothing to do.
+                    _icon.Icon = _iconIdle;
+                    _miStatus.Text = "Not mining: " + PoolTalk.Reason(_poolStatus);
+                    _icon.Text = Truncate("PCoin Miner - " + PoolTalk.Headline(_poolState));
+                }
+                else
+                {
+                    _icon.Icon = _iconMining;
+                    _miStatus.Text = string.Format(CultureInfo.InvariantCulture,
+                        "{0} at {1}% - {2} of {3} cores - {4:0.0} H/s",
+                        _poolMining ? "Pool mining" : "Mining",
+                        _percent, _threads, _cores, _hashrate);
+                    _icon.Text = Truncate(string.Format(CultureInfo.InvariantCulture,
+                        "PCoin {0} - {1}%, {2:0.0} H/s",
+                        _poolMining ? "Pool Miner" : "Miner", _percent, _hashrate));
+                }
             }
             else if (_mining)
             {
@@ -4306,6 +4354,8 @@ namespace PCoinTray
                     MeasuredHashrate = _measuredHps,
                     PoolMining = _poolMining,
                     PoolUrl = _poolUrl,
+                    PoolState = _poolState,
+                    PoolStatus = _poolStatus,
                     SharesAccepted = _sharesAccepted,
                     SharesRejected = _sharesRejected,
                     LastShareAgeSec = (_poolMining && _lastShareMs >= 0)
@@ -4404,6 +4454,19 @@ namespace PCoinTray
         static string Maturing(double immature)
         {
             return immature > 0 ? "  (+" + Coins(immature) + " still maturing)" : "";
+        }
+
+        //! Once for each pool and each start of the app: nobody looks into the
+        //! tray menu of a miner that has been set up, and a pool that says no goes
+        //! on saying no.
+        void NotePoolRefusal()
+        {
+            if (!_poolMining || PoolTalk.Working(_poolStatus)) { if (_poolMining) _refusalTold = ""; return; }
+            if (!PoolTalk.Refused(_poolState) || _refusalTold == _poolUrl) return;
+            _refusalTold = _poolUrl;
+            Program.Note("not mining: " + _poolUrl + " - " + PoolTalk.Reason(_poolStatus));
+            Balloon("PCoin is not mining", _poolUrl + " refuses this PC, so nothing is mined and nothing is paid. "
+                    + "Open PCoin Miner and choose another pool or Solo.", true);
         }
 
         void ShowStatusBalloon()

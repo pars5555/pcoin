@@ -17,9 +17,10 @@
 // WHAT IT DELIBERATELY DOES NOT DO.
 //
 //   * It does not arm forwarding. It writes PROBING_PENDING, exactly as the
-//     dialog does, so the 1 PCN test payment and the human "I received it" are
-//     still required before a full sweep can ever run. Provisioning a fleet must
-//     not be a way to skip the gate that proves the address is reachable.
+//     dialog does, so the 1 PCN test payment still has to confirm before a full
+//     sweep can run. Provisioning a fleet must not be a way to skip that.
+//     Nobody is asked whether the payment arrived: once it has confirmed,
+//     forwarding starts by itself (see ForwardEngine.Evaluate).
 //
 //   * It writes NOTHING unless the node answered. A validateaddress that timed
 //     out resolves nothing -- it is not a reason to store an address, and it is
@@ -149,14 +150,16 @@ namespace PCoinTray
                 return 7;
             }
 
+            int witnessVersion = version.HasValue ? (int)version.Value : 0;
             var facts = new AddressFacts
             {
                 IsValid = valid.HasValue && valid.Value,
                 IsWitness = witness.HasValue && witness.Value,
-                WitnessVersion = version.HasValue ? (int)version.Value : 0,
+                WitnessVersion = witnessVersion,
                 IsMine = mine,
                 NodeError = Json.Str(v, "error") ?? "",
                 ScriptPubKey = Json.Str(v, "scriptPubKey") ?? "",
+                PqV2Active = witnessVersion == 2 && new SeedWallet(rpc).IsPqV2Active(),
             };
 
             var verdict = ForwardPolicy.CheckAddress(canonical, facts, confirm);
@@ -205,8 +208,10 @@ namespace PCoinTray
             Console.WriteLine("  wallet  : " + payoutWallet);
             Console.WriteLine("  file    : " + store.Path_);
             Console.WriteLine();
-            Console.WriteLine("A 1 PCN test payment will be sent once coins are spendable. Nothing else");
-            Console.WriteLine("is forwarded until someone confirms that payment arrived.");
+            Console.WriteLine("A test payment of 1 PCN is sent once coins are spendable. When it has "
+                              + ForwardPolicy.SETTLED_CONFIRMATIONS + " confirmations,");
+            Console.WriteLine("forwarding starts by itself. Check that it arrived in the other wallet: the app");
+            Console.WriteLine("cannot tell whether anyone can open that wallet.");
             return 0;
         }
 

@@ -16,10 +16,14 @@ rate, and stopping mining takes two clicks.
 - Shows live status: hash rate, blockchain height, blocks mined by this PC
 - Shows what is backed up by the phrase and what is still in the old wallet
 - Lets the user pick a mining effort from 10% to 100% of the machine, or none
-- Lets the user mine **solo or for the pool** (`pool.pc.am:3333`), and advises
-  which of the two suits this machine's hash rate
+- Lets the user mine **solo or for any pool** (`host:port`), and advises which of
+  the two suits this machine's hash rate. PCoin's own pools take no new miners,
+  so the list offers other people's. When a pool refuses this PC or does not
+  answer, the window and the menu say so in the pool's own words
 - Can **forward** what this PC mines to another wallet — set from "Forward my
-  coins…", and armed only after a 1 PCN test payment the operator confirms
+  coins…". A 1 PCN test payment goes first, and forwarding starts by itself once
+  that has 6 confirmations. No key press is needed, so the operator checks that
+  the 1 PCN arrived and stops forwarding if it did not
 - Remembers the chosen mode and resumes it on next launch
 - "What is this?" explains in plain language what the machine is doing
 
@@ -136,7 +140,7 @@ Settings live in `pcoin-tray.cfg` next to the executable, written automatically:
 ```
 address=pc1q...        payout address (created on first run if empty)
 addresswallet=pcoin-hd which wallet that address belongs to
-poolurl=pool.pc.am:3333 mine for this pool; blank means solo
+poolurl=host:port      mine for this pool; blank means solo
 datadir=               optional; blank means bitcoind's default location
 percent=50             0 = not mining
 optimal=4              thread count the calibration measured as fastest (0 = not measured)
@@ -149,7 +153,8 @@ fastmode=1             RandomX fast mode; cleared automatically if the node will
 `install.ps1` rewrites this file wholesale on every upgrade, so it carries every
 key it does not own across by hand. `hashrate` and `soloprompt` are in that list:
 losing the first costs a re-tune, and losing the second re-asks a question whose
-answer the owner already gave.
+answer the owner already gave. An upgrade stays on the `datadir` named here, and
+in that folder's `pcoin.conf` it only adds settings that are missing.
 
 ## Solo or pool
 
@@ -344,7 +349,11 @@ UI Automation on a fleet PC that also runs the miner.
 Settings > Apps > PCoin Wallet > Uninstall runs `uninstall-wallet.ps1`. It
 stops only the wallet's own node (through its own data folder, never
 `Stop-Process bitcoind`), copies `pcoin-seed.dat`, `pcoin-seed.info`,
-`pcoin-addressbook.json`, `pcoin-wallet.cfg` and the node's `wallets\` to
-`%USERPROFILE%\PCoinWallet-backup-<stamp>` and verifies the copy before
-deleting anything. `-Purge` deletes the wallet files too and refuses without
-`-Yes`.
+`pcoin-addressbook.json`, `pcoin-wallet.cfg` and every wallet in the data folder
+to `%USERPROFILE%\PCoinWallet-backup-<stamp>` and compares each copy with its
+original before deleting anything. If one of them cannot be saved it removes
+nothing and ends with exit code 1. What it deletes, it deletes **by name**: the
+files of the program and of its node, and a folder only when nothing is left in
+it. Anything else that was put there stays and is named, and so does another
+node's data folder inside this one. `-Purge` deletes the wallet files too and
+refuses without `-Yes`. The miner's `uninstall.ps1` follows the same rules.

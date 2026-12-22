@@ -146,22 +146,10 @@ namespace PCoinTray
             // of a superseded phrase indefinitely.
             //
             // File.Replace is atomic and needs no second step. On the create
-            // path (no existing file) a plain Move is the equivalent.
-            string tmp = path + ".tmp";
-            File.WriteAllText(tmp, Convert.ToBase64String(blob));
-            try
-            {
-                if (File.Exists(path)) File.Replace(tmp, path, null);
-                else File.Move(tmp, path);
-            }
-            catch
-            {
-                // The live file is still whatever it was. Clean up the scratch
-                // copy rather than leaving a plaintext-adjacent blob lying
-                // around, and let the caller see the failure.
-                try { File.Delete(tmp); } catch { }
-                throw;
-            }
+            // path (no existing file) a plain Move is the equivalent. When it
+            // fails the caller sees the exception, and the live file is still
+            // whatever it was.
+            StateFile.Write(path, Convert.ToBase64String(blob));
 
             // Any ".prev" from a previous version of this code is a DPAPI blob
             // of a phrase that is no longer in use. Nothing reads it and it is
