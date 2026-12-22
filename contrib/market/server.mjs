@@ -1069,6 +1069,10 @@ function schemaAlert(missing) {
 }
 
 // ── server ─────────────────────────────────────────────────────────────────
+// What the page on this site posts for a customer. Not /ipn and not /api/ops/*:
+// those come from machines, with a signature or a token of their own.
+const CUSTOMER_POST = /^\/api\/(?:register|login|password\/|email\/|buy|sell|order\/)/;
+
 createServer(async (req, res) => {
   // A request target is INPUT. Node throws on one it cannot parse, and this is
   // the first statement in the handler: left unguarded the throw escaped before
@@ -1104,6 +1108,21 @@ createServer(async (req, res) => {
       console.error('[admin]', e.stack || e.message);
       res.writeHead(500, { 'Content-Type': 'text/plain' });
       return res.end('admin error');
+    }
+  }
+
+  // ---- a form on another website is not the customer ----
+  // Any page on the web can make a visitor's browser post here. It cannot use the
+  // visitor's own session (the cookies are SameSite=Lax), but it can sign the
+  // visitor in as SOMEBODY ELSE -- whoever filled in that form -- and the exchange
+  // then takes it for a fresh sign-in. This site's own page always sends
+  // application/json, which another site may not do without asking us first, and
+  // a browser says where a request came from.
+  if (req.method === 'POST' && CUSTOMER_POST.test(p)) {
+    const from = req.headers['sec-fetch-site'];
+    if ((from && from !== 'same-origin')
+        || !/^application\/json\s*(?:;|$)/i.test(String(req.headers['content-type'] || ''))) {
+      return json(res, 403, { error: 'this did not come from the page on this site. Open the page again and retry' });
     }
   }
 
@@ -1510,12 +1529,24 @@ createServer(async (req, res) => {
     //    refuses any other, so a wrap-desk token can never be replayed there.
     // 3. The return URL must match EXACTLY, never by prefix.
     // The exchange also makes each token single-use and asks its own 2FA.
+    //
+    // `state` is the exchange's random word for the browser in which "Sign in"
+    // was pressed. It is carried through the sign-in form and handed back
+    // untouched; the exchange opens a session only where the same word is in a
+    // cookie. Without it a stranger could sign in here as themselves, keep the
+    // link that comes back and have somebody else open it: that person would then
+    // be inside the stranger's account, and pay their deposit into it.
     if (p === '/sso/exchange') {
       if (!cfg.ssoExchangeSecret) return json(res, 503, { error: 'exchange sign-on is not configured' });
       const back = String(u.searchParams.get('return') || '');
       if (back !== 'https://exchange.pc.am/sso') {
         return json(res, 400, { error: 'return url is not an allowed destination' });
       }
+      const state = String(u.searchParams.get('state') || '');
+      if (state && !/^[A-Za-z0-9_-]{16,64}$/.test(state)) {
+        return json(res, 400, { error: 'state is not valid' });
+      }
+      const withState = state ? '&state=' + state : '';
       // ALWAYS re-prompt for email+password on an exchange sign-in (owner,
       // 2026-10-10). A live market session is NOT enough -- the hand-off only
       // happens on a FRESH password sign-in (mkt_fresh, set within the last two
@@ -1525,7 +1556,8 @@ createServer(async (req, res) => {
       // form is shown instead.
       const fresh = freshOf(req);
       if (!email || !fresh || fresh !== email) {
-        res.writeHead(302, { Location: '/?next=' + encodeURIComponent('/sso/exchange?return=' + encodeURIComponent(back)) });
+        res.writeHead(302, { Location: '/?next='
+          + encodeURIComponent('/sso/exchange?return=' + encodeURIComponent(back) + withState) });
         return res.end();
       }
       const payload = SSO_V2
@@ -1534,7 +1566,7 @@ createServer(async (req, res) => {
       const tok = `${payload}.${createHmac('sha256', cfg.ssoExchangeSecret).update(payload).digest('hex')}`;
       // One-time: consume the fresh marker so the NEXT exchange sign-in prompts
       // again rather than re-using this one.
-      res.writeHead(302, { Location: back + '?sso=' + encodeURIComponent(tok),
+      res.writeHead(302, { Location: back + '?sso=' + encodeURIComponent(tok) + withState,
         'Set-Cookie': clearFresh });
       return res.end();
     }
