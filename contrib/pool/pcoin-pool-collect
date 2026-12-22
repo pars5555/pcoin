@@ -104,10 +104,19 @@ PY
 
 # The token goes in on standard input and the payload in a file. Arguments are
 # readable by every local user, and one argument may not exceed 128 KiB.
+#
+# ITS OWN USER AGENT, AND A REFUSAL IS SAID OUT LOUD. Cloudflare stands before
+# the dashboard and began to refuse the main pool's report when it came as plain
+# "curl": the pool page stood still from 2026-12-14 to 2026-12-22, and curl -sf
+# into a cron job that threw its output away told nobody.
 printf '%s' "$PAYLOAD" > "$TMP/payload.json"
-printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" \
-  | curl -sf --max-time 25 -X POST "$ENDPOINT" --config - \
-         -H "Content-Type: application/json" \
-         --data-binary "@$TMP/payload.json" >/dev/null
+CODE="$(printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" \
+  | curl -s -o /dev/null -w '%{http_code}' --max-time 25 -X POST "$ENDPOINT" --config - \
+         -A "pcoin-pool-collect" -H "Content-Type: application/json" \
+         --data-binary "@$TMP/payload.json")" || true
+case "$CODE" in
+  2*) ;;
+  *) echo "the dashboard did not take the report: HTTP ${CODE:-none} from $ENDPOINT" >&2; exit 1 ;;
+esac
 
 echo "posted $POOL_NAME: $(printf '%s' "$PAYLOAD" | python3 -c 'import json,sys;d=json.load(sys.stdin)["pool"];print(len(d["miners"]),"miners,",d["blocks"]["mature"],"mature blocks,",d["connectedMiners"],"connected")')"

@@ -154,9 +154,9 @@ case "${UNIT%.service}" in
     pcoin-service-watch)
         NAME="Website check"; KIND=check
         WHAT="opens every public PCoin site and API (pc.am, explorer, market, price, wrap desk, pool, the payment rails)"
-        FOUND_TITLE="a PCoin site is not answering"
-        IMPACT="yes -- anyone using the site named above gets an error."
-        TODO="open the site named above. If it is still down after 15 minutes, restart that service on its server." ;;
+        FOUND_TITLE="a PCoin site or report is not answering"
+        IMPACT="yes, if a site is named above -- anyone using it gets an error. No, if only a report: is named -- then the network or pool page of the admin shows old figures."
+        TODO="open the site named above. If it is still down after 15 minutes, restart that service on its server. For a report: look at the collector on the server that sends it (journalctl -t pcoin-pool-collect or -t pcoin-ops-collect)." ;;
     pcoin-explorer-watch)
         NAME="Explorer check"; KIND=check
         WHAT="checks that explorer.pc.am answers; every payment rail reads deposits through it"

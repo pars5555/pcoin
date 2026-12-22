@@ -134,6 +134,21 @@ SERVICES = [
     ("tls:electrum2",  "tls://electrum2.pc.am",   {"tls_warn_days": 21}),
 ]
 
+# THE REPORTS OTHER SERVERS SEND IN are a service too: every figure on the
+# operator's network and pool pages comes from them, and a page fed by a report
+# that stopped looks exactly like a page where nothing changed. The main pool's
+# report was refused for eight days in December 2026 and nothing said so.
+#
+# report://<path in the dashboard's state file, "/" between the steps>. Checked on
+# the one host that has that file, which its unit says with SERVICE_REPORTS. When
+# it is set and the file cannot be read, that is a failure like any other.
+REPORTS_FILE = os.environ.get("SERVICE_REPORTS", "")
+REPORTS = [
+    ("report:network", "report://peers/at",             {"fresh_minutes": 60}),
+    ("report:pool",    "report://pools/pool.pc.am/at",  {"fresh_minutes": 60}),
+    ("report:pool2",   "report://pools/pool2.pc.am/at", {"fresh_minutes": 60}),
+]
+
 TIMEOUT = float(os.environ.get("SERVICE_TIMEOUT", "20"))
 # Consecutive bad rounds before escalating. At a 5-minute timer, 2 means a
 # service has to be bad for ~10 minutes. Caddy on 178.105.3.51 is bounced ~11
@@ -176,8 +191,34 @@ def tls_expiry(target, warn_days):
     return True, "certificate valid for %d more days" % days
 
 
+def report_age(path, limit):
+    """(ok, detail) for a report another server sends in: when did it last come?"""
+    try:
+        with open(REPORTS_FILE, encoding="utf-8") as fh:
+            v = json.load(fh)
+        for step in path.split("/"):
+            v = v[step]
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        return False, "no such report in %s (%s)" % (REPORTS_FILE, type(e).__name__)
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        then = v / 1000.0 if v > 1e11 else float(v)
+    else:
+        try:
+            when = datetime.datetime.fromisoformat(str(v).replace(" UTC", "+00:00").replace("Z", "+00:00"))
+        except ValueError:
+            return False, "its time %r is not a date I can read" % str(v)[:24]
+        then = when.timestamp()
+    age = (time.time() - then) / 60.0
+    if age > limit:
+        return False, ("no new report for %d minutes (limit %d) -- the job that sends it has "
+                       "stopped, or it is refused on the way" % (age, limit))
+    return True, "reported %d minutes ago" % age
+
+
 def probe(url, want):
     """(ok, detail). ok=False means this service is bad, and detail says how."""
+    if url.startswith("report://"):
+        return report_age(url[len("report://"):], want["fresh_minutes"])
     if url.startswith("tls://"):
         return tls_expiry(url[len("tls://"):], want.get("tls_warn_days", 21))
     req = urllib.request.Request(url, headers={"User-Agent": "pcoin-service-watch"})
@@ -347,7 +388,7 @@ def main():
     st = load_state()
     bad, good, planned = [], [], []
 
-    for name, url, want in SERVICES:
+    for name, url, want in SERVICES + (REPORTS if REPORTS_FILE else []):
         if ONLY and name not in ONLY:
             continue
         ok, detail = probe(url, want)
