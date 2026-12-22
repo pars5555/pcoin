@@ -18,6 +18,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import org.pcoin.miner.wallet.Bech32
 import org.pcoin.miner.wallet.Redact
 import java.io.IOException
 import kotlin.concurrent.thread
@@ -83,6 +84,9 @@ class MinerService : Service() {
      */
     @Volatile
     private var payoutAddressChanged = false
+
+    /** Latched: once the node has said pc1z addresses are active, they stay so. */
+    private var pqV2Active = false
 
     /**
      * Temperature hysteresis latch. Once we pause for heat we stay paused until
@@ -219,12 +223,13 @@ class MinerService : Service() {
                 Log.i(TAG, "preparing node for wallet setup")
             }
             else -> {
-                // ACTION_START, or a null intent from a START_STICKY restart.
+                // ACTION_START, or a null intent when Android restarts the
+                // service by itself. Only the first is the user asking to mine:
+                // a restart also follows ACTION_PREPARE, with mining switched
+                // off, and must leave the switch as the user left it.
                 // MINING=false means this build has no mining UI to have sent
-                // ACTION_START, but a START_STICKY restart delivers a null
-                // intent and lands here too -- so it is guarded rather than
-                // trusted.
-                if (BuildConfig.MINING) prefs.miningEnabled = true
+                // ACTION_START, so it is guarded rather than trusted.
+                if (BuildConfig.MINING && switchesMiningOn(intent?.action)) prefs.miningEnabled = true
             }
         }
 
@@ -626,7 +631,7 @@ class MinerService : Service() {
         val cores = stats.miner?.cores?.takeIf { it > 0 } ?: Prefs.cpuCores()
         val threads = Prefs.threadsFor(percent, cores)
 
-        val gate = decideGate(battery, syncing = isSyncing(stats))
+        val gate = decideGate(battery, syncing = isSyncing(stats), payoutWaits = payoutWaitsForPq())
         val justStarted = reconcileMiner(gate, threads, stats.miner)
         updateWakeLock(battery.charging)
         if (!alive) return
@@ -763,7 +768,18 @@ class MinerService : Service() {
         return false
     }
 
-    private fun decideGate(battery: Battery, syncing: Boolean): Gate {
+    /**
+     * True while the payout address is a pc1z address the node does not report
+     * as active yet. Setup refuses one, but an older version stored it, and
+     * until then anyone can take the coins mined to it.
+     */
+    private fun payoutWaitsForPq(): Boolean {
+        if (pqV2Active || !Bech32.isPqV2Address(address)) return false
+        pqV2Active = node.rpc.isPqV2Active()
+        return !pqV2Active
+    }
+
+    private fun decideGate(battery: Battery, syncing: Boolean, payoutWaits: Boolean = false): Gate {
         val gate = when {
             // Checked first, before even the user's own switch: with no payout
             // address there is nothing to mine TO. startmining only validates
@@ -781,6 +797,7 @@ class MinerService : Service() {
             prefs.thermalLimit < Prefs.THERMAL_NEVER && battery.tempC.isNaN() -> Gate.PAUSED_NO_TEMP
             prefs.thermalLimit < Prefs.THERMAL_NEVER && isTooHot(battery.tempC) -> Gate.PAUSED_TOO_HOT
             syncing -> Gate.WAITING_SYNC
+            payoutWaits -> Gate.WAITING_PQ
             else -> Gate.MINING
         }
         Log.i(
@@ -1236,6 +1253,9 @@ class MinerService : Service() {
         const val ACTION_SET_PERCENT = "org.pcoin.miner.action.SET_PERCENT"
         const val ACTION_PREPARE = "org.pcoin.miner.action.PREPARE"
         const val EXTRA_PERCENT = "percent"
+
+        /** Only an explicit start may write "mining on" over the user's switch. */
+        internal fun switchesMiningOn(action: String?): Boolean = action == ACTION_START
 
         private const val CHANNEL_ID = "pcoin_mining"
         private const val NOTIF_ID = 1001

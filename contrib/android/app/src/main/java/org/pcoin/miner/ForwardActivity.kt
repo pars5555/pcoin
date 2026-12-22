@@ -35,13 +35,13 @@ import kotlin.concurrent.thread
  *     clipboard-hijack errors a checksum cannot see.
  *  3. A device unlock, bound to a Keystore key, gates the change itself.
  *
- * And then nothing is forwarded anyway until a 1 PCN test payment has confirmed
- * AND the user has said they can see it. A valid address nobody holds the key
- * to accepts coins silently and burns every future reward; a signed-message
- * challenge cannot help, because `verifymessage` in this fork rejects anything
- * that is not P2PKH (common/signmessage.cpp:36) and every modern wallet hands
- * out bech32. A confirmed payment the user can actually see is the only proof
- * available, so it is the one used.
+ * And then nothing is forwarded anyway until a 1 PCN test payment has settled.
+ * That proves the address accepts coins, NOT that anyone holds its key: a valid
+ * address nobody holds the key to accepts coins silently and burns every future
+ * reward. A signed-message challenge cannot help, because `verifymessage` in
+ * this fork rejects anything that is not P2PKH (common/signmessage.cpp:36) and
+ * every modern wallet hands out bech32. So the texts here ask the user to look
+ * for the test payment, and say that forwarding starts without asking again.
  */
 class ForwardActivity : AppCompatActivity() {
 
@@ -296,15 +296,7 @@ class ForwardActivity : AppCompatActivity() {
             return Outcome(null, getString(R.string.forward_node_unreachable, Redact.text(e.message)))
         }
 
-        val facts = ForwardPolicy.AddressFacts(
-            isValid = true,
-            isWitness = v.optBoolean("iswitness", false),
-            witnessVersion = v.optInt("witness_version", 0),
-            isMine = isMine,
-            nodeError = v.optString("error"),
-            scriptPubKey = v.optString("scriptPubKey"),
-        )
-        val verdict = ForwardPolicy.checkAddress(address, facts, confirmTail = null)
+        val verdict = ForwardPolicy.checkAddress(address, rpc.addressFacts(v, isMine), confirmTail = null)
         // Fall back to what was typed only if the node returned no address
         // field at all; it always does for a valid one.
         val canonical = v.optString("address").ifBlank { address }
@@ -376,7 +368,7 @@ class ForwardActivity : AppCompatActivity() {
                 prefs.forwardPendingAddress = null
                 // Every change re-probes, including a change made by someone who
                 // picked up an unlocked phone: a swapped address cannot receive a
-                // full sweep until a test payment has been acknowledged.
+                // full sweep until a test payment to it has settled.
                 prefs.forwardProbeTxid = null
                 prefs.forwardProbeConfirmed = false
                 prefs.forwardState = ForwardState.PROBING_PENDING
@@ -437,6 +429,9 @@ class ForwardActivity : AppCompatActivity() {
         }
         val act = {
             synchronized(ForwardEngine.INTENT_LOCK) {
+                // The record's coins are locked in the wallet. The engine unlocks
+                // them at the next check; without this they stay locked for ever.
+                prefs.forwardLockReleasePending = true
                 prefs.forwardSweepRecordJson = null
                 prefs.forwardLastError = null
             }

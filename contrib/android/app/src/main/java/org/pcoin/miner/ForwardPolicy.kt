@@ -1,5 +1,6 @@
 package org.pcoin.miner
 
+import org.pcoin.miner.wallet.Bech32
 import kotlin.math.ceil
 import kotlin.math.max
 
@@ -26,13 +27,13 @@ import kotlin.math.max
  */
 
 /**
- * The user's persisted intent about forwarding. Written only by a user action,
- * never by anything derived from a node read.
+ * The user's persisted intent about forwarding. Written by a user action, with
+ * one exception: [ARMED] is written by the engine once the test payment settles.
  *
  * The default is [HOLDING] and that is a complete, safe, permanent state: the
  * app's own wallet is phrase-backed, so coins accumulating there are as safe as
  * coins anywhere. Forwarding is opt-in, and nothing forwards until the user has
- * both set an address and confirmed a test payment arrived at it.
+ * set an address and a test payment to it has settled.
  */
 enum class ForwardState {
     /** No address set. Accumulate in this wallet forever. The default. */
@@ -41,10 +42,10 @@ enum class ForwardState {
     /** Address set and validated; a test payment is owed but not yet sent. */
     PROBING_PENDING,
 
-    /** Test payment broadcast. Full forwarding stays off until it is acked. */
+    /** Test payment broadcast. Full forwarding stays off until it settles. */
     PROBING_SENT,
 
-    /** Test payment acknowledged and confirmed. Sweeps may run. */
+    /** Test payment settled. Sweeps may run; nobody is asked first. */
     ARMED,
 }
 
@@ -162,8 +163,16 @@ enum class ForwardBlock(val reason: String) {
     NO_RELAY_PEER("No peer that will accept transactions."),
     WALLET_NOT_LOADED("Wallet not loaded."),
     ADDRESS_PARKED("The saved forwarding address no longer validates."),
-    PROBE_AWAITING_ACK("Waiting for you to confirm the test payment arrived."),
+    PQ_NOT_ACTIVE(
+        "The saved address starts with pc1z. Such addresses are only safe from block 24,000 on, " +
+            "and the node does not report that block as reached yet. Forwarding starts by itself then."
+    ),
+    PROBE_AWAITING_ACK(
+        "Waiting for the test payment to confirm. If you cleared its record, stop forwarding " +
+            "and save the address again."
+    ),
     NOTHING_MATURE("Nothing mature to forward yet."),
+    CHECK_FAILED("The last check failed. The app tries again by itself."),
 }
 
 data class ForwardDecision(val action: ForwardAction, val block: ForwardBlock) {
@@ -196,6 +205,8 @@ data class ForwardConditions(
     val payoutWalletLoaded: Boolean,
     /** Re-derived every evaluation by validateaddress. Never cached. */
     val destinationValid: Boolean,
+    /** The destination is a pc1z address and the node has not said that type is active. */
+    val destinationPqNotActive: Boolean = false,
     /** Sum of the VETTED candidate set -- not getbalances.trusted. */
     val sweepableSat: Long,
     val candidateCount: Int,
@@ -492,12 +503,17 @@ object ForwardPolicy {
      * Deterministic ordering is not cosmetic: it is what guarantees that two
      * attempts at the same moment select the same inputs and therefore CONFLICT
      * rather than both pay.
+     *
+     * When there are more than one sweep can take, the LARGEST go first (equal
+     * amounts in txid order). Taking them by txid alone picked an arbitrary 200,
+     * and a wallet full of small pool payouts then never reached the minimum.
      */
     fun vetCandidates(all: List<Utxo>): List<Utxo> = all
         .filter { it.spendable && it.safe }
         .filter { it.confirmations >= if (it.generated) COINBASE_SWEEP_DEPTH else MIN_DEPTH }
-        .sortedWith(compareBy({ it.txid }, { it.vout }))
+        .sortedWith(compareByDescending<Utxo> { it.amountSat }.thenBy { it.txid }.thenBy { it.vout })
         .take(MAX_INPUTS_PER_SWEEP)
+        .sortedWith(compareBy({ it.txid }, { it.vout }))
 
     fun totalSat(utxos: List<Utxo>): Long = utxos.sumOf { it.amountSat }
 
@@ -566,7 +582,8 @@ object ForwardPolicy {
         // only those can "successfully" broadcast to an audience of nobody.
         if (c.relayPeers < 1) return blocked(ForwardBlock.NO_RELAY_PEER)
         if (!c.payoutWalletLoaded) return blocked(ForwardBlock.WALLET_NOT_LOADED)
-        // Parks forwarding; never rewrites or clears the stored address.
+        // Both park forwarding; neither rewrites or clears the stored address.
+        if (c.destinationPqNotActive) return blocked(ForwardBlock.PQ_NOT_ACTIVE)
         if (!c.destinationValid) return blocked(ForwardBlock.ADDRESS_PARKED)
 
         return when (c.forwardState) {
@@ -833,7 +850,10 @@ object ForwardPolicy {
     data class AddressFacts(
         val isValid: Boolean,
         val isWitness: Boolean = false,
-        val witnessVersion: Int = 0,
+        /** -1 when the node did not name one. Unknown is refused, never read as v0. */
+        val witnessVersion: Int = -1,
+        /** True only when the node definitely said `pqv2` is active. */
+        val pqV2Active: Boolean = false,
         /** getaddressinfo.ismine on the PAYOUT wallet specifically. */
         val isMine: Boolean = false,
         val nodeError: String = "",
@@ -852,6 +872,11 @@ object ForwardPolicy {
         UNSPENDABLE_WITNESS(
             "That address uses a future address format that nothing on this network can spend yet. " +
                 "Coins sent there would be lost."
+        ),
+        PQ_NOT_ACTIVE(
+            "Addresses that start with pc1z are only safe from block 24,000 on. Before that block, " +
+                "anyone can take coins sent to one. This phone's node does not report that block " +
+                "as reached yet, so the address is refused. Use a pc1q address for now."
         ),
         OWN_WALLET(
             "That is this phone's own wallet address. Forwarding there would only pay fees."
@@ -877,12 +902,21 @@ object ForwardPolicy {
         return if (isUppercaseBech32(s)) s.lowercase() else s
     }
 
-    /** Highest witness version PCoin nodes can spend: v0 (SegWit), v1 (Taproot), v2 (PQ v2). */
-    const val MAX_SPENDABLE_WITNESS_VERSION = 2
-
-    /** True when the address is non-witness or uses a spendable witness version (v0, v1, v2). */
-    fun isSpendableWitnessVersion(isWitness: Boolean, witnessVersion: Int): Boolean =
-        !isWitness || witnessVersion in 0..MAX_SPENDABLE_WITNESS_VERSION
+    /**
+     * Why this kind of address must not be paid, or null when it may be.
+     *
+     * The one rule for every path that pays or stores an address. v0 (`pc1q`)
+     * and v1 (`pc1p`) are always fine. v2 (`pc1z`) is fine only once the node
+     * has definitely said the `pqv2` rules are active: before that, ANYONE can
+     * take the coins. A later version, or an answer that names no version, is
+     * refused.
+     */
+    fun witnessRefusal(facts: AddressFacts): AddressVerdict? = when {
+        !facts.isWitness || facts.witnessVersion in 0..1 -> null
+        facts.witnessVersion != Bech32.WITNESS_VERSION_PQ_V2 -> AddressVerdict.UNSPENDABLE_WITNESS
+        facts.pqV2Active -> null
+        else -> AddressVerdict.PQ_NOT_ACTIVE
+    }
 
     /** The bech32 data charset, which deliberately excludes b, i, o and 1. */
     private const val BECH32_CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
@@ -932,10 +966,8 @@ object ForwardPolicy {
         if (normalized.isEmpty()) return AddressVerdict.EMPTY
         if (normalized.any { it.isWhitespace() }) return AddressVerdict.MALFORMED
         if (!facts.isValid) return AddressVerdict.MALFORMED
-        // Valid to encode, unspendable by anyone: paying one is a silent burn.
-        if (!isSpendableWitnessVersion(facts.isWitness, facts.witnessVersion)) {
-            return AddressVerdict.UNSPENDABLE_WITNESS
-        }
+        // Valid to encode is not the same as safe to pay.
+        witnessRefusal(facts)?.let { return it }
         if (facts.isMine) return AddressVerdict.OWN_WALLET
         if (confirmTail != null && !confirmationMatches(normalized, confirmTail)) {
             return AddressVerdict.CONFIRMATION_MISMATCH

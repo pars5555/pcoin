@@ -91,6 +91,18 @@ class Prefs(context: Context) {
         }
 
     /**
+     * Height from which the wallet still has to be scanned for coins on its
+     * pc1z addresses, or -1. Set before the scan starts and cleared when it has
+     * ended, so that one cut short by a kill is run again.
+     */
+    var pqScanFromHeight: Long
+        get() = sp.getLong(KEY_PQ_SCAN_FROM, -1L)
+        @Suppress("ApplySharedPref")
+        set(value) {
+            sp.edit().putLong(KEY_PQ_SCAN_FROM, value).commit()
+        }
+
+    /**
      * WHICH wallet [payoutAddress] belongs to.
      *
      * This exists because getaddressinfo is wallet-scoped. With two wallets
@@ -341,7 +353,7 @@ class Prefs(context: Context) {
      * Null is the default and a complete, safe state: this app IS a wallet, and
      * "pcoin-hd" is backed by the twelve words, so coins accumulating here are
      * exactly as recoverable as coins anywhere else. Nothing forwards until the
-     * user sets this AND confirms a test payment arrived.
+     * user sets this AND a test payment to it has settled.
      *
      * commit(), and never written from a node read: this is the string every
      * future block reward gets sent to. A failed validateaddress PARKS
@@ -435,6 +447,18 @@ class Prefs(context: Context) {
             sp.edit().putString(KEY_FORWARD_RECORD, value).commit()
         }
 
+    /**
+     * The user cleared a stuck record, and the coins it locked in the wallet
+     * still have to be released. Kept until the node has done it: the node may
+     * be busy or down at the moment the button is pressed.
+     */
+    var forwardLockReleasePending: Boolean
+        get() = sp.getBoolean(KEY_FORWARD_LOCK_RELEASE, false)
+        @Suppress("ApplySharedPref")
+        set(value) {
+            sp.edit().putBoolean(KEY_FORWARD_LOCK_RELEASE, value).commit()
+        }
+
     // Authoritative history: derived from a node-confirmed fact, then owned by
     // the app. The user relies on this being stable across restarts, so it must
     // not vanish because a later read failed. commit(), on SETTLED only.
@@ -493,6 +517,7 @@ class Prefs(context: Context) {
         private const val KEY_PERCENT = "performance_percent"
         private const val KEY_ADDRESS = "payout_address"
         private const val KEY_PQ_ADDRESS = "pq_address"
+        private const val KEY_PQ_SCAN_FROM = "pq_scan_from_height"
         private const val KEY_ENABLED = "mining_enabled"
         private const val KEY_NODE_PID = "node_pid"
         private const val KEY_THERMAL = "thermal_limit"
@@ -519,6 +544,7 @@ class Prefs(context: Context) {
         private const val KEY_FORWARD_PROBE_TXID = "forward_probe_txid"
         private const val KEY_FORWARD_PROBE_CONFIRMED = "forward_probe_confirmed"
         private const val KEY_FORWARD_RECORD = "forward_sweep_record"
+        private const val KEY_FORWARD_LOCK_RELEASE = "forward_lock_release_pending"
         private const val KEY_FORWARD_LAST_TXID = "forward_last_txid"
         private const val KEY_FORWARD_LAST_AMOUNT = "forward_last_amount_sat"
         private const val KEY_FORWARD_LAST_AT = "forward_last_at_ms"

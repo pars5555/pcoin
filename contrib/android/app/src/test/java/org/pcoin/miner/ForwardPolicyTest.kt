@@ -242,6 +242,24 @@ class ForwardPolicyTest {
         assertEquals("%064x".format(0), ForwardPolicy.vetCandidates(many).first().txid)
     }
 
+    @Test
+    fun manyTinyPayoutsDoNotHideTheLargerOnes() {
+        // 250 tiny pool payouts whose txids sort first, then 60 of 0.02 PCN. The
+        // first 200 by txid are worth 0.002 PCN, so taking those waited for ever.
+        val tiny = (0 until 250).map { utxo("00%062x".format(it), sat = 1_000L, generated = false) }
+        val larger = (0 until 60).map { utxo("ff%062x".format(it), sat = 2_000_000L, generated = false) }
+
+        val vetted = ForwardPolicy.vetCandidates(tiny + larger)
+        assertEquals(ForwardPolicy.MAX_INPUTS_PER_SWEEP, vetted.size)
+        assertEquals(60, vetted.count { it.amountSat == 2_000_000L })
+        assertEquals(
+            ForwardAction.SWEEP,
+            ForwardPolicy.decide(healthy(sweepableSat = ForwardPolicy.totalSat(vetted))).action,
+        )
+        // The order the node lists them in changes nothing.
+        assertEquals(vetted, ForwardPolicy.vetCandidates((larger + tiny).reversed()))
+    }
+
     // ------------------------------------------------------------- scheduling
 
     @Test
@@ -602,7 +620,21 @@ class ForwardPolicyTest {
             ForwardPolicy.AddressVerdict.UNSPENDABLE_WITNESS,
             ForwardPolicy.checkAddress(destination, facts, null),
         )
-        // v1 (taproot) and v2 (SegWit v2 PQ, pc1z...) are spendable formats and allowed.
+        // Active pc1z rules do not cover a later version.
+        assertEquals(
+            ForwardPolicy.AddressVerdict.UNSPENDABLE_WITNESS,
+            ForwardPolicy.checkAddress(destination, facts.copy(pqV2Active = true), null),
+        )
+        // A witness address whose version the node did not name is not v0.
+        assertEquals(
+            ForwardPolicy.AddressVerdict.UNSPENDABLE_WITNESS,
+            ForwardPolicy.checkAddress(
+                destination,
+                ForwardPolicy.AddressFacts(isValid = true, isWitness = true),
+                null,
+            ),
+        )
+        // v1 (taproot) is a spendable format and allowed.
         assertEquals(
             ForwardPolicy.AddressVerdict.OK,
             ForwardPolicy.checkAddress(
@@ -611,14 +643,39 @@ class ForwardPolicyTest {
                 null,
             ),
         )
+    }
+
+    private val pqAddress = "pc1zlrl4kr3u8mnvzg3c9zc9lwgmhtrx9hrwlh6d43re45p94encejks6eh4w9"
+
+    @Test
+    fun aPc1zAddressIsRefusedUntilTheNodeSaysItIsActive() {
+        // Before block 24,000 anyone can take coins sent to one. The default is
+        // "not active", so a caller that could not ask the node refuses too.
+        val facts = ForwardPolicy.AddressFacts(isValid = true, isWitness = true, witnessVersion = 2)
+        val verdict = ForwardPolicy.checkAddress(pqAddress, facts, null)
+        assertEquals(ForwardPolicy.AddressVerdict.PQ_NOT_ACTIVE, verdict)
+        assertTrue(verdict.message.contains("pc1z") && verdict.message.contains("24,000"))
+        assertEquals(
+            ForwardPolicy.AddressVerdict.PQ_NOT_ACTIVE,
+            ForwardPolicy.checkAddress(pqAddress, facts, pqAddress.takeLast(6)),
+        )
+
         assertEquals(
             ForwardPolicy.AddressVerdict.OK,
-            ForwardPolicy.checkAddress(
-                "pc1zlrl4kr3u8mnvzg3c9zc9lwgmhtrx9hrwlh6d43re45p94encejks6eh4w9",
-                ForwardPolicy.AddressFacts(isValid = true, isWitness = true, witnessVersion = 2),
-                null,
-            ),
+            ForwardPolicy.checkAddress(pqAddress, facts.copy(pqV2Active = true), null),
         )
+    }
+
+    @Test
+    fun aSavedPc1zAddressParksForwardingUntilItIsActive() {
+        for (state in listOf(ForwardState.PROBING_PENDING, ForwardState.PROBING_SENT, ForwardState.ARMED)) {
+            val d = ForwardPolicy.decide(
+                healthy(state = state).copy(destinationValid = false, destinationPqNotActive = true)
+            )
+            assertEquals(ForwardAction.NONE, d.action)
+            assertEquals(ForwardBlock.PQ_NOT_ACTIVE, d.block)
+        }
+        assertEquals(ForwardAction.SWEEP, ForwardPolicy.decide(healthy()).action)
     }
 
     @Test
@@ -762,9 +819,9 @@ class ForwardPolicyTest {
     }
 
     @Test
-    fun nothingIsSweptUntilTheProbeIsAcknowledged() {
-        // The whole safety property: an unacknowledged probe means the app has
-        // no evidence anyone holds the key at the far end.
+    fun nothingIsSweptUntilTheProbeHasSettled() {
+        // Only the engine moves this state on, once the test payment has its 6
+        // confirmations. Nobody is asked; the texts in the app say so.
         val c = healthy(state = ForwardState.PROBING_SENT)
         assertEquals(ForwardAction.NONE, ForwardPolicy.decide(c).action)
         assertEquals(ForwardBlock.PROBE_AWAITING_ACK, ForwardPolicy.decide(c).block)

@@ -154,13 +154,19 @@ class DescriptorInstaller(private val rpc: RpcClient) {
      * seeded wallet WITHOUT touching or deactivating its existing `wpkh(...)`
      * descriptors.
      *
+     * Once pc1z addresses are active, another device with the same phrase may
+     * already have received coins on them, so the import also scans for those.
+     * A node that is stopped half way does not go on with the scan afterwards.
+     * [onScanFrom] therefore gets the start height BEFORE the import, for the
+     * caller to keep until this returns; see [finishPqScan].
+     *
      * Idempotent: if active `pqv2(...)` descriptors are already present and the
      * wallet owns `keys.pqAddress(0, 0)`, returns immediately with `upgraded = false`.
      */
     fun upgradeWalletToPqV2(
         keys: PcoinDerivation.AccountKeys,
         walletName: String,
-        rescanFromTimeSec: Long? = null,
+        onScanFrom: (Long) -> Unit = {},
         onProgress: (String) -> Unit = {},
     ): UpgradeResult {
         val expectedBip84 = keys.payoutAddress()
@@ -182,6 +188,15 @@ class DescriptorInstaller(private val rpc: RpcClient) {
 
         guardForeignDescriptors(walletName, keys)
 
+        // "Could not read it" must not become "not active": the import would
+        // then skip the scan, and earlier coins would be missing without a word.
+        val deployment = rpc.pqV2Deployment() ?: throw InstallException(
+            "Could not read whether quantum-safe addresses are active yet. Nothing was changed. " +
+                "Make sure the node is running and try again."
+        )
+        val scanFrom = pqScanStart(deployment)
+        val rescanFromTimeSec = scanFrom?.let { blockTime(it) - PQ_SCAN_MARGIN_SEC }
+
         onProgress("preparing quantum-safe descriptors")
         val pqExternal = try {
             checksummed(keys.pqDescriptor(PcoinDerivation.CHAIN_EXTERNAL))
@@ -202,6 +217,7 @@ class DescriptorInstaller(private val rpc: RpcClient) {
             if (rescanFromTimeSec == null) "importing quantum-safe keys"
             else "importing quantum-safe keys and rescanning"
         )
+        if (scanFrom != null) onScanFrom(scanFrom)
         importDescriptors(
             walletName = walletName,
             external = pqExternal,
@@ -221,6 +237,33 @@ class DescriptorInstaller(private val rpc: RpcClient) {
         }
 
         return UpgradeResult(walletName = walletName, pqAddress = expectedPq, upgraded = true)
+    }
+
+    /** Header time of the block at [height]. Throws when the node cannot say. */
+    private fun blockTime(height: Long): Long {
+        val hash = rpc.call("getblockhash", JSONArray().put(height)) as? String
+        val header = rpc.call("getblockheader", JSONArray().put(hash.orEmpty())) as? JSONObject
+        return header?.optLong("time", 0L)?.takeIf { it > 0L }
+            ?: throw InstallException("Could not read the time of block $height. Nothing was changed.")
+    }
+
+    /**
+     * Runs the scan of [upgradeWalletToPqV2] again, after the app or the node
+     * was stopped before it ended.
+     *
+     * @return true when the node scanned up to its tip. False means it did not,
+     *   also when it is still busy with the first scan; try again later.
+     */
+    fun finishPqScan(walletName: String, fromHeight: Long): Boolean = try {
+        rpc.call(
+            "rescanblockchain",
+            JSONArray().put(fromHeight),
+            wallet = walletName,
+            readTimeoutMs = IMPORT_TIMEOUT_MS,
+        ) is JSONObject
+    } catch (e: IOException) {
+        Log.w(TAG, "rescanblockchain: ${Redact.text(e.message)}")
+        false
     }
 
     /**
@@ -776,6 +819,24 @@ class DescriptorInstaller(private val rpc: RpcClient) {
          * staring at a failure for a wallet that was in fact being built.
          */
         private const val IMPORT_TIMEOUT_MS = 600_000
+
+        /** COINBASE_MATURITY in consensus/consensus.h. */
+        private const val COINBASE_MATURITY = 100L
+
+        /** Block times are not exact and can be up to 2 hours off. */
+        private const val PQ_SCAN_MARGIN_SEC = 2 * 60 * 60L
+
+        /**
+         * The block from which a wallet has to look for coins on its pc1z
+         * addresses, or null when they are not active and there is nothing to
+         * find yet.
+         *
+         * 100 blocks before the activation: a mining reward from there on can
+         * only be spent after it, so miners may already be paid to one.
+         */
+        internal fun pqScanStart(d: RpcClient.PqV2Deployment): Long? =
+            if (!d.active) null
+            else (minOf(d.height, d.tipHeight) - COINBASE_MATURITY).coerceAtLeast(0L)
 
         /**
          * All bracketed key origins in a descriptor, normalized to lowercase

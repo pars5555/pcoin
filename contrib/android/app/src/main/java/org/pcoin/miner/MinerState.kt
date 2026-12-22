@@ -47,6 +47,9 @@ enum class Gate {
      */
     WAITING_SYNC,
 
+    /** The payout address is a pc1z address and the node has not said they are active. */
+    WAITING_PQ,
+
     /**
      * The node is up but there is no wallet to pay to yet.
      *
@@ -191,7 +194,7 @@ object MinerState {
         val forwardSweepableSat: Long = -1,
         /** Milliseconds until the next coinbase matures. -1 when unknowable. */
         val forwardEtaMs: Long = -1,
-        /** The test payment reached 6 confirmations; the ack button may open. */
+        /** The test payment reached 6 confirmations; the next check arms forwarding. */
         val forwardProbeConfirmed: Boolean = false,
         val forwardError: String = "",
 
@@ -248,6 +251,7 @@ object MinerState {
             Gate.PAUSED_TOO_HOT -> "Paused: too hot (${Fmt.temp(batteryTempC)})"
             Gate.PAUSED_NO_TEMP -> "Paused: battery temperature unavailable"
             Gate.WAITING_SYNC -> "Waiting: syncing blockchain"
+            Gate.WAITING_PQ -> "Waiting: a pc1z payout address is only safe from block 24,000 on"
             Gate.NEEDS_SETUP -> "Set up your wallet before mining"
             Gate.ERROR -> if (detail.isBlank()) "Error" else "Error: $detail"
         }

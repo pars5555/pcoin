@@ -106,6 +106,7 @@ class MainActivity : AppCompatActivity() {
     private var pqBusy = false
     private var pqProbedWhileCaughtUp = false
     private val pqProbeRunning = AtomicBoolean(false)
+    private val pqScanRunning = AtomicBoolean(false)
 
     /** When a balance was last actually READ, not when the screen last drew. */
     private var lastGoodReadAtMs = 0L
@@ -563,6 +564,27 @@ class MainActivity : AppCompatActivity() {
                 hasClassicConfirmedFunds = classicFunds
                 renderAddress()
                 renderPqCard()
+                if (active && installed) finishPqScan(wallet)
+            }
+        }
+    }
+
+    /**
+     * Finishes the scan for earlier coins on this wallet's pc1z addresses, when
+     * the app or the node was stopped half way through it. Every refresh tries
+     * again until the node has reached its tip.
+     */
+    private fun finishPqScan(wallet: String) {
+        val from = prefs.pqScanFromHeight
+        if (from < 0L || pqBusy || !pqScanRunning.compareAndSet(false, true)) return
+        thread(name = "pcoin-pq-scan", isDaemon = true) {
+            try {
+                val installer = DescriptorInstaller(RpcClient(NativeBinaries.dataDir(this)))
+                if (installer.finishPqScan(wallet, from)) prefs.pqScanFromHeight = -1L
+            } catch (_: Throwable) {
+                // Not finished. The height stays, so the next refresh tries again.
+            } finally {
+                pqScanRunning.set(false)
             }
         }
     }
@@ -730,10 +752,14 @@ class MainActivity : AppCompatActivity() {
                     val res = installer.upgradeWalletToPqV2(
                         keys = keys,
                         walletName = wallet,
+                        onScanFrom = { prefs.pqScanFromHeight = it },
                         onProgress = { phase ->
                             ui.post { if (!isFinishing && !isDestroyed) showPqStatus(phase) }
                         },
                     )
+                    // The scan ended. "Already installed" does not say that, so
+                    // it leaves an unfinished one to finishPqScan.
+                    if (res.upgraded) prefs.pqScanFromHeight = -1L
                     prefs.pqAddress = res.pqAddress
                     ui.post {
                         pqBusy = false

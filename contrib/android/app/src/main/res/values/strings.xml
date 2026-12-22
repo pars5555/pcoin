@@ -199,11 +199,11 @@
     <string name="section_forwarding">FORWARDING</string>
     <string name="forward_destination_label">FORWARDING TO THIS ADDRESS</string>
     <string name="forward_title">Forward my coins</string>
-    <string name="forward_intro">This app is a wallet. Mined coins are paid into it and stay here, recoverable with your twelve words, until you choose otherwise.\n\nIf you set an address below, the app will automatically send coins there once they are spendable. Everything the wallet holds is forwarded, not only mining rewards — so a payment someone sends you here would go on to that address too.\n\nBefore any real forwarding starts, the app sends a 1.00000000 PC test payment and waits for you to confirm you can see it. If you never confirm it, nothing more is ever sent.</string>
+    <string name="forward_intro">This app is a wallet. Mined coins are paid into it and stay here, recoverable with your twelve words, until you choose otherwise.\n\nIf you set an address below, the app will automatically send coins there once they are spendable. Everything the wallet holds is forwarded, not only mining rewards — so a payment someone sends you here would go on to that address too.\n\nBefore any real forwarding starts, the app sends a 1.00000000 PCN test payment. Once that payment has 6 confirmations, forwarding switches on by itself; the app does not ask you first. So check that the test payment arrived in your other wallet, and stop forwarding here if it did not.</string>
 
     <string name="forward_current_holding">Holding coins in this wallet. No forwarding address is set, and that is a perfectly safe place for them to stay.</string>
-    <string name="forward_current_probe_pending">Forwarding to:\n%1$s\n\nA test payment will be sent as soon as coins are spendable.</string>
-    <string name="forward_current_probe_sent">Forwarding to:\n%1$s\n\nA test payment is on its way. Nothing else will be sent until you confirm it arrived.</string>
+    <string name="forward_current_probe_pending">Forwarding to:\n%1$s\n\nA test payment will be sent as soon as coins are spendable. Once it has 6 confirmations, forwarding switches on by itself.</string>
+    <string name="forward_current_probe_sent">Forwarding to:\n%1$s\n\nA test payment is on its way. Once it has 6 confirmations, forwarding switches on by itself, without asking you. If the test payment does not show up in your other wallet, stop forwarding here.</string>
     <string name="forward_current_armed">Forwarding to:\n%1$s</string>
 
     <string name="forward_address_label">FORWARD TO THIS ADDRESS</string>
@@ -218,8 +218,8 @@
     <string name="forward_close">Close</string>
     <string name="forward_checking">Checking that address with the node…</string>
     <string name="forward_unchanged">That is already your forwarding address.</string>
-    <string name="forward_saved">Saved. A 1.00000000 PC test payment will be sent once coins are spendable — about a day after this phone finds its next block.</string>
-    <string name="forward_saved_queued">Saved. A forward is in flight to your previous address right now, so the new one takes effect as soon as that one settles — and then a fresh test payment is sent.</string>
+    <string name="forward_saved">Saved. A 1.00000000 PCN test payment will be sent once coins are spendable — about a day after this phone finds its next block. Once it has 6 confirmations, forwarding switches on by itself.</string>
+    <string name="forward_saved_queued">Saved. A forward is in flight to your previous address right now, so the new one takes effect as soon as that one settles. Then a fresh test payment is sent, and once it has 6 confirmations forwarding switches on by itself.</string>
     <string name="forward_stopped">Forwarding is off. Coins stay in this wallet.</string>
     <string name="forward_record_cleared">The stuck record has been cleared. Check the transaction in a block explorer before assuming it did not go through.</string>
     <string name="forward_node_unreachable">The node could not check that address (%1$s), so nothing has been saved. Try again in a moment.</string>
@@ -239,9 +239,9 @@
     <string name="forward_card_holding">Holding coins in this wallet. They are safe here: your twelve words recover them. Set an address to forward them automatically.</string>
     <string name="forward_card_set">Set forwarding address</string>
     <string name="forward_card_manage">Change or stop forwarding</string>
-    <string name="forward_card_probe_pending">Forwarding to:\n%1$s\n\nA test payment will be sent once coins mature — about a day after this phone finds its next block.</string>
-    <string name="forward_card_probe_sent">Test payment of %1$s sent to %2$s — waiting for it to confirm.</string>
-    <string name="forward_card_probe_ready">Test payment of %1$s has arrived at %2$s. Check that wallet, then confirm below.</string>
+    <string name="forward_card_probe_pending">Forwarding to:\n%1$s\n\nA test payment will be sent once coins mature — about a day after this phone finds its next block. Once it has 6 confirmations, forwarding switches on by itself.</string>
+    <string name="forward_card_probe_sent">Test payment of %1$s sent to %2$s — waiting for it to confirm. After 6 confirmations, forwarding switches on by itself.</string>
+    <string name="forward_card_probe_ready">Test payment of %1$s has arrived at %2$s. Forwarding now switches on by itself. If you do not see the payment in that wallet, stop forwarding below.</string>
     <string name="forward_card_armed">Forwarding to %1$s.</string>
     <string name="forward_card_last">Last forward: %1$s on %2$s\n%3$s</string>
     <string name="forward_card_copy">Copy transaction ID</string>

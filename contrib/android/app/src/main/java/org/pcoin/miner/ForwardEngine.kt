@@ -10,6 +10,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import org.json.JSONArray
 import org.json.JSONObject
+import org.pcoin.miner.wallet.Bech32
 import org.pcoin.miner.wallet.Redact
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -116,6 +117,9 @@ class ForwardEngine(context: Context, private val node: NodeController) {
     private var stuckNotified = false
     private var probeAckNotified = false
 
+    /** The running evaluation has already put its own reason on screen. */
+    private var reasonPublished = false
+
     init {
         createChannel()
     }
@@ -193,12 +197,17 @@ class ForwardEngine(context: Context, private val node: NodeController) {
         loadedWallets: Set<String>,
         alive: Boolean,
     ) {
+        reasonPublished = false
+        // Left by a check that failed. This one replaces it, so it must not stay
+        // on screen as if it were current.
+        if (prefs.forwardConsecutiveFailures > 0) prefs.forwardLastError = null
         try {
             if (!reconciled || reconcileRequested) {
                 reconcileRequested = false
                 reconcile(loadedWallets)
                 reconciled = true
             }
+            releaseClearedLocks(loadedWallets)
             evaluate(stats, loadedWallets, alive)
             prefs.forwardConsecutiveFailures = 0
             stuckNotified = false
@@ -208,6 +217,13 @@ class ForwardEngine(context: Context, private val node: NodeController) {
             val why = Redact.text(t.message ?: t.javaClass.simpleName).take(200)
             Log.w(TAG, "forward evaluation failed: $why")
             prefs.forwardLastError = why
+            // The reason on screen is still the one the last GOOD check found.
+            // Replace it, unless this check gave one before it failed.
+            if (!reasonPublished) {
+                val inFlight = readRecord()?.takeIf { !it.state.terminal }
+                if (inFlight != null) publish(ForwardBlock.PENDING_SWEEP, record = inFlight)
+                else publish(ForwardBlock.CHECK_FAILED)
+            }
             val failures = prefs.forwardConsecutiveFailures + 1
             prefs.forwardConsecutiveFailures = failures
             // Never on the first failure: a phone with one peer on a chain
@@ -367,21 +383,50 @@ class ForwardEngine(context: Context, private val node: NodeController) {
         return null
     }
 
-    private fun releaseStaleLocks(wallet: String) {
+    /** @return true when the wallet holds no lock any more. */
+    private fun releaseStaleLocks(wallet: String): Boolean {
         val locked = rpc.call("listlockunspent", wallet = wallet, readTimeoutMs = RPC_TIMEOUT_MS)
-            as? JSONArray ?: return
-        if (locked.length() == 0) return
+            as? JSONArray ?: return false
+        if (locked.length() == 0) return true
         Log.w(TAG, "releasing ${locked.length()} stale lock(s) left by a record that no longer exists")
-        try {
+        return try {
             rpc.call(
                 "lockunspent",
                 JSONArray().put(true).put(locked),
                 wallet = wallet,
                 readTimeoutMs = RPC_TIMEOUT_MS,
             )
+            true
         } catch (e: IOException) {
             Log.w(TAG, "lock release failed: ${Redact.text(e.message)}")
+            false
         }
+    }
+
+    /**
+     * Releases the coins of a record the user cleared by hand.
+     *
+     * Needed because [reconcile] cannot do it: once forwarding is stopped it
+     * returns before it looks at locks, and a full one would adopt the very
+     * transaction the user has just given up on.
+     */
+    private fun releaseClearedLocks(loadedWallets: Set<String>) {
+        if (!prefs.forwardLockReleasePending) return
+        // There is a record again: an evaluation was writing it at the moment it
+        // was cleared. The locks belong to it, and it releases them itself.
+        if (prefs.forwardSweepRecordJson != null) {
+            prefs.forwardLockReleasePending = false
+            return
+        }
+        val wallet = prefs.payoutWallet
+        if (wallet !in loadedWallets) return
+        val released = try {
+            releaseStaleLocks(wallet)
+        } catch (e: IOException) {
+            Log.w(TAG, "locks not read, trying again at the next check: ${Redact.text(e.message)}")
+            false
+        }
+        if (released) prefs.forwardLockReleasePending = false
     }
 
     // ------------------------------------------------------------- evaluation
@@ -463,8 +508,8 @@ class ForwardEngine(context: Context, private val node: NodeController) {
         // corrupted or truncated pref before it is used as a payment
         // destination. Failure parks forwarding; it never rewrites the address.
         val facts = if (walletLoaded) addressFacts(destination, wallet) else null
-        val destinationValid = facts != null && facts.isValid &&
-            ForwardPolicy.isSpendableWitnessVersion(facts.isWitness, facts.witnessVersion)
+        val refusal = facts?.let { ForwardPolicy.witnessRefusal(it) }
+        val destinationValid = facts != null && facts.isValid && refusal == null
 
         val candidates = if (walletLoaded && destinationValid) vettedCandidates(wallet) else emptyList()
         val probeInputs = ForwardPolicy.selectProbeInputs(candidates)
@@ -482,6 +527,7 @@ class ForwardEngine(context: Context, private val node: NodeController) {
             relayPeers = relayPeers(),
             payoutWalletLoaded = walletLoaded,
             destinationValid = destinationValid,
+            destinationPqNotActive = refusal == ForwardPolicy.AddressVerdict.PQ_NOT_ACTIVE,
             sweepableSat = ForwardPolicy.totalSat(candidates),
             candidateCount = candidates.size,
             probeCandidateSat = ForwardPolicy.totalSat(probeInputs),
@@ -518,7 +564,7 @@ class ForwardEngine(context: Context, private val node: NodeController) {
         prefs.forwardAddress = pending
         prefs.forwardPendingAddress = null
         // Any change re-probes. A swapped address must not be able to receive a
-        // full sweep until someone has confirmed a test payment arrived at it.
+        // full sweep until a test payment to it has settled.
         prefs.forwardProbeTxid = null
         prefs.forwardProbeConfirmed = false
         prefs.forwardState = ForwardState.PROBING_PENDING
@@ -836,6 +882,13 @@ class ForwardEngine(context: Context, private val node: NodeController) {
             }
 
             ForwardPolicy.Resolution.REBROADCAST -> {
+                // Built by an app version that paid pc1z addresses too early.
+                // Sending it again before they are active gives the coins away.
+                // Published without the record, so that the reason is shown.
+                if (Bech32.isPqV2Address(record.address) && !rpc.isPqV2Active()) {
+                    publish(ForwardBlock.PQ_NOT_ACTIVE)
+                    return
+                }
                 var next = record.copy(attempts = record.attempts + 1, lastAttemptMs = now)
                 writeRecord(next)
                 try {
@@ -897,10 +950,10 @@ class ForwardEngine(context: Context, private val node: NodeController) {
                     prefs.forwardState == ForwardState.PROBING_SENT &&
                     prefs.forwardProbeTxid == record.txid
                 ) {
-                    // The test payment was dropped, so it will never confirm and
-                    // never be acknowledged. Without this the state machine
-                    // waits at PROBE_AWAITING_ACK for a transaction that no
-                    // longer exists and forwarding never starts.
+                    // The test payment was dropped, so it will never confirm.
+                    // Without this the state machine waits at PROBE_AWAITING_ACK
+                    // for a transaction that no longer exists and forwarding
+                    // never starts.
                     prefs.forwardProbeTxid = null
                     prefs.forwardProbeConfirmed = false
                     prefs.forwardState = ForwardState.PROBING_PENDING
@@ -952,9 +1005,8 @@ class ForwardEngine(context: Context, private val node: NodeController) {
                 NotificationManager.IMPORTANCE_LOW,
             )
         } else {
-            // The probe landed. Arming still needs the user to say they can see
-            // it -- a confirmed payment proves the address accepted coins, not
-            // that anyone holds the key.
+            // The probe landed. That is all arming needs: the next evaluation
+            // arms by itself, see the arming block in [evaluate].
             //
             // The record is the authority on "a probe was sent", so it also
             // repairs the state machine: an adopted probe, or one killed in the
@@ -1092,17 +1144,13 @@ class ForwardEngine(context: Context, private val node: NodeController) {
         // whether the string is a PCoin address at all.
         val v = rpc.call("validateaddress", JSONArray().put(address), readTimeoutMs = RPC_TIMEOUT_MS)
             as? JSONObject
-        if (v == null) null else ForwardPolicy.AddressFacts(
-            isValid = v.optBoolean("isvalid", false),
-            isWitness = v.optBoolean("iswitness", false),
-            witnessVersion = v.optInt("witness_version", 0),
+        if (v == null) null else rpc.addressFacts(
+            v,
             // Diagnostic only -- it drives a "you are forwarding to this same
             // wallet" warning, never a build decision -- so an unreadable answer
             // may safely fall back to false here. Written explicitly rather than
             // left to a default, so the choice is visible.
             isMine = isMine(wallet, address) == true,
-            nodeError = v.optString("error"),
-            scriptPubKey = v.optString("scriptPubKey"),
         )
     } catch (e: IOException) {
         null
@@ -1333,13 +1381,10 @@ class ForwardEngine(context: Context, private val node: NodeController) {
         if (expectedScript.isBlank()) {
             throw SendRefused("The node did not describe that address; refusing to build blind.")
         }
-        // A witness version this network cannot spend is a silent burn.
-        val isWitness = v.optBoolean("iswitness", false)
-        val witnessVersion = v.optInt("witness_version", 0)
-        if (!ForwardPolicy.isSpendableWitnessVersion(isWitness, witnessVersion)) {
-            throw SendRefused("That address uses a format nothing on this network can spend yet.")
-        }
-        if (!sendMax && Amounts.isDustForWitnessVersion(amountSat, isWitness, witnessVersion)) {
+        // An address type the network does not protect yet is a silent burn.
+        val facts = rpc.addressFacts(v)
+        ForwardPolicy.witnessRefusal(facts)?.let { throw SendRefused(it.message) }
+        if (!sendMax && Amounts.isDustForWitnessVersion(amountSat, facts.isWitness, facts.witnessVersion)) {
             throw SendRefused(
                 "That amount is below the quantum-safe minimum (${Amounts.toPlainString(Amounts.PQ_V2_DUST_SAT)} PCN)."
             )
@@ -1854,6 +1899,7 @@ class ForwardEngine(context: Context, private val node: NodeController) {
         sweepableSat: Long = -1L,
         etaMs: Long = -1L,
     ) {
+        reasonPublished = true
         prefs.forwardBlockedReason = block.reason.ifBlank { null }
         MinerState.update {
             it.copy(

@@ -960,6 +960,7 @@ class SetupActivity : AppCompatActivity() {
         thread(name = "pcoin-address-check", isDaemon = false) {
             val rpc = RpcClient(NativeBinaries.dataDir(this))
             var canonical: String? = null
+            var refusal: String? = null
             var reachable = true
             try {
                 awaitNode(rpc)
@@ -970,9 +971,8 @@ class SetupActivity : AppCompatActivity() {
                     // same as not being able to ask.
                     reachable = false
                 } else if (v.optBoolean("isvalid", false)) {
-                    val isWitness = v.optBoolean("iswitness", false)
-                    val witnessVersion = v.optInt("witness_version", 0)
-                    if (ForwardPolicy.isSpendableWitnessVersion(isWitness, witnessVersion)) {
+                    refusal = ForwardPolicy.witnessRefusal(rpc.addressFacts(v))?.message
+                    if (refusal == null) {
                         // The node re-encodes what it was given; store THAT. Case and
                         // encoding differences are then impossible to carry forward.
                         canonical = v.optString("address", typed).takeIf { it.isNotBlank() } ?: typed
@@ -985,13 +985,14 @@ class SetupActivity : AppCompatActivity() {
             }
 
             val addr = canonical
+            val why = refusal
             ui.post {
                 working = false
                 if (isFinishing || isDestroyed) return@post
                 addressButton.isEnabled = true
                 when {
                     !reachable -> addressStatus.text = getString(R.string.address_unreachable)
-                    addr == null -> addressStatus.text = getString(R.string.address_invalid)
+                    addr == null -> addressStatus.text = why ?: getString(R.string.address_invalid)
                     else -> {
                         // Order matters. payoutIsExternal is written FIRST so no
                         // reader can ever see a payout address without also seeing

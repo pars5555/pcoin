@@ -4,6 +4,7 @@ import android.util.Base64
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
+import org.pcoin.miner.wallet.Bech32
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -79,14 +80,47 @@ class RpcClient(private val dataDir: File, val port: Int = DEFAULT_RPC_PORT) {
      * Fails closed (`false`) on any RPC/IO error or older node that does not
      * expose `deployments.pqv2`.
      */
-    fun isPqV2Active(): Boolean = try {
+    fun isPqV2Active(): Boolean = pqV2Deployment()?.active == true
+
+    /** The `pqv2` soft fork at the tip. A height is -1 when the node did not give it. */
+    data class PqV2Deployment(val active: Boolean, val height: Long, val tipHeight: Long)
+
+    /**
+     * @return null when it is not known: the call failed, or the node is too
+     *   old to list `pqv2`. Never read that as "not active yet".
+     */
+    fun pqV2Deployment(): PqV2Deployment? = try {
         val info = call("getdeploymentinfo", readTimeoutMs = DEFAULT_READ_TIMEOUT_MS) as? JSONObject
-        val pqv2 = info?.optJSONObject("deployments")?.optJSONObject("pqv2")
-        pqv2?.optBoolean("active", false) == true
-    } catch (e: IOException) {
-        false
+        info?.optJSONObject("deployments")?.optJSONObject("pqv2")?.let {
+            PqV2Deployment(
+                active = it.getBoolean("active"),
+                height = it.optLong("height", -1L),
+                tipHeight = info.optLong("height", -1L),
+            )
+        }
     } catch (e: Exception) {
-        false
+        null
+    }
+
+    /**
+     * A `validateaddress` answer in the form [ForwardPolicy] judges.
+     *
+     * Every path that pays or stores an address reads it here, so none of them
+     * can forget to ask whether pc1z addresses are active.
+     */
+    fun addressFacts(v: JSONObject, isMine: Boolean = false): ForwardPolicy.AddressFacts {
+        // The node leaves "isscript" out for a type it has no rules for, such as
+        // a pc1z address of another length. Those are never safe, so no version.
+        val version = if (v.has("isscript")) v.optInt("witness_version", -1) else -1
+        return ForwardPolicy.AddressFacts(
+            isValid = v.optBoolean("isvalid", false),
+            isWitness = v.optBoolean("iswitness", false),
+            witnessVersion = version,
+            pqV2Active = version == Bech32.WITNESS_VERSION_PQ_V2 && isPqV2Active(),
+            isMine = isMine,
+            nodeError = v.optString("error"),
+            scriptPubKey = v.optString("scriptPubKey"),
+        )
     }
 
     /**

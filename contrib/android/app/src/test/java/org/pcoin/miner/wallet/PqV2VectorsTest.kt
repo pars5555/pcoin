@@ -439,7 +439,7 @@ class PqV2VectorsTest {
         assertTrue(Amounts.isDustForWitnessVersion(6_251L, isWitness = true, witnessVersion = 2))
         assertFalse(Amounts.isDustForWitnessVersion(6_252L, isWitness = true, witnessVersion = 2))
 
-        // ForwardPolicy: accepts witness v2, folds uppercase pc1z, allows PQ v2 vsize in verifyUserSend
+        // ForwardPolicy: accepts witness v2 once active, folds uppercase pc1z, allows PQ v2 vsize in verifyUserSend
         assertEquals(mainRecv0, ForwardPolicy.normalizeAddress("  PCOIN:${mainRecv0.uppercase()}?amount=1 "))
         assertEquals(testRecv0, ForwardPolicy.normalizeAddress(testRecv0.uppercase()))
         assertEquals(regRecv0, ForwardPolicy.normalizeAddress(regRecv0.uppercase()))
@@ -447,7 +447,9 @@ class PqV2VectorsTest {
             ForwardPolicy.AddressVerdict.OK,
             ForwardPolicy.checkAddress(
                 mainRecv0,
-                ForwardPolicy.AddressFacts(isValid = true, isWitness = true, witnessVersion = 2),
+                ForwardPolicy.AddressFacts(
+                    isValid = true, isWitness = true, witnessVersion = 2, pqV2Active = true,
+                ),
                 mainRecv0.takeLast(6),
             ),
         )
