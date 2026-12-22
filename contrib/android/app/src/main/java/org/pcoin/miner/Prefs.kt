@@ -74,9 +74,17 @@ class Prefs(context: Context) {
         get() = sp.getString(KEY_ADDRESS, null)?.takeIf { it.isNotBlank() }
         @Suppress("ApplySharedPref")
         set(value) {
+            val edit = sp.edit().putString(KEY_ADDRESS, value)
+            // A new address starts at the default pool, written down here so
+            // that a later change of the default never moves this phone. A pool
+            // the owner has chosen stays, and so does the pool of a phone whose
+            // address is only stored again.
+            if (!sp.contains(KEY_POOL_URL) && !value.isNullOrBlank() && value != payoutAddress) {
+                edit.putString(KEY_POOL_URL, DEFAULT_POOL)
+            }
             // commit(), not apply(): this is the address every block reward is
             // paid to. It must be on disk before anything acts on it.
-            sp.edit().putString(KEY_ADDRESS, value).commit()
+            edit.commit()
         }
 
     /**
@@ -147,22 +155,15 @@ class Prefs(context: Context) {
 
     /**
      * The pool to mine for, as `host:port`. Blank means SOLO, but blank is NOT
-     * the default: [poolUrl] falls back to [DEFAULT_POOL] when the key is
-     * absent, so a fresh install mines to the POOL. Only a value explicitly
-     * written as empty means solo.
+     * the default: a phone doing ~38 H/s averages MONTHS per solo block and
+     * earns nothing in between, while a pool pays it a slice of every block the
+     * pool finds. Only a value explicitly written as empty means solo.
      *
-     * This said blank was the default. That was true before DEFAULT_POOL
-     * existed and wrong after, and the difference is where a phone's work
-     * goes: at ~614 kH/s network a phone doing ~38 H/s averages MONTHS per
-     * solo block and earns nothing in between, while the pool pays it a
-     * proportional slice of every block the pool finds.
-     *
-     * The ONLY writer is the pool picker on the miner's dashboard
-     * (MainActivity, 0.4.6). It stores one of three things: a preset from
-     * [PoolAddress], a custom host:port that has passed [PoolAddress.parse] and
-     * is stored in its canonical form, or blank for solo. Nothing else may
-     * call setPoolUrl. An install that has never touched the picker has no key
-     * at all and is therefore pooled.
+     * Written in two places only: the pool picker on the miner's dashboard
+     * (MainActivity, 0.4.6), which stores a preset from [PoolAddress], a custom
+     * host:port that has passed [PoolAddress.parse], or blank for solo; and
+     * [payoutAddress], which stores [DEFAULT_POOL] with the first address. An
+     * install from before that has no key, see [PoolAddress.unsetMeans].
      *
      * This is authoritative INTENT, not a derived display value, so it is
      * written with commit() like the payout address: it decides where a phone's
@@ -171,12 +172,10 @@ class Prefs(context: Context) {
      * set one -- the getter defaults, the setter is only called by a user
      * action.
      */
-    // DEFAULTS TO POOL. A phone is a tiny fraction of the network, so solo it
-    // would wait months for a 50 PCN block and show 0 the whole time; the pool
-    // pays a steady share instead. This default only applies when the user has
-    // never set it -- an explicit choice (including "" for solo) is stored and
-    // read back verbatim, so switching to solo still sticks.
-    fun poolUrl(): String = sp.getString(KEY_POOL_URL, DEFAULT_POOL)?.trim().orEmpty()
+    // An explicit choice (including "" for solo) is stored and read back
+    // verbatim, so switching to solo sticks.
+    fun poolUrl(): String =
+        (sp.getString(KEY_POOL_URL, null) ?: PoolAddress.unsetMeans(payoutAddress != null)).trim()
 
     @Suppress("ApplySharedPref")
     fun setPoolUrl(value: String) {
@@ -525,9 +524,10 @@ class Prefs(context: Context) {
         private const val KEY_PAYOUT_WALLET = "payout_wallet"
         private const val KEY_PAYOUT_EXTERNAL = "payout_is_external"
         private const val KEY_POOL_URL = "pool_url"
-        // New installs mine to the pool by default (see poolUrl()). The same
-        // constant as the picker's recommended preset, so the two cannot drift.
-        const val DEFAULT_POOL = PoolAddress.PCOIN_POOL
+        // Where a new install starts (see poolUrl()): the smaller of the two
+        // pools that take new miners, because no pool should grow towards half
+        // of the network. The owner of the phone changes it with one tap.
+        const val DEFAULT_POOL = PoolAddress.CHATLAB_POOL
         private const val KEY_SEED_WALLET = "seed_wallet_name"
         private const val KEY_PHRASE_CONFIRMED = "phrase_confirmed"
         private const val KEY_PHRASE_DISMISSED = "phrase_prompt_dismissed"

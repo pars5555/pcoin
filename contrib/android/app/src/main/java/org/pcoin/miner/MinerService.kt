@@ -641,8 +641,9 @@ class MinerService : Service() {
         // lie: the RandomX dataset is still being built and the node has not
         // produced a hash rate sample yet. Say "starting" until it has.
         val minerRunning = !justStarted && miner?.mining == true
-        val shown = if (gate == Gate.MINING && !minerRunning) Gate.STARTING else gate
+        val shown = shownGate(gate, minerRunning, miner)
         val detail = if (shown == Gate.STARTING) "starting miner ($threads threads)" else ""
+        val poolStuck = shown == Gate.WAITING_POOL || shown == Gate.POOL_REFUSED
 
         val total = stats.totalBalance
         MinerState.update {
@@ -656,6 +657,13 @@ class MinerService : Service() {
                 cores = cores,
                 percent = percent,
                 blocksFound = miner?.blocksFound ?: it.blocksFound,
+                poolUrl = miner?.poolUrl.orEmpty(),
+                poolSays = if (poolStuck) PoolTalk.words(miner?.poolStatus.orEmpty()) else "",
+                sharesAccepted = when {
+                    miner == null -> it.sharesAccepted
+                    miner.pool -> miner.sharesAccepted
+                    else -> -1L
+                },
                 height = stats.height,
                 headers = stats.headers,
                 verificationProgress = stats.verificationProgress,
@@ -1090,6 +1098,10 @@ class MinerService : Service() {
         val body = buildString {
             if (s.gate == Gate.MINING) {
                 append("${s.threads} of ${s.cores} cores · ${Fmt.temp(s.batteryTempC)} · block ${Fmt.count(s.height)}")
+            } else if (s.gate == Gate.POOL_REFUSED) {
+                append("${s.poolUrl} · ${s.poolSays}\nOpen the app to choose another pool.")
+            } else if (s.gate == Gate.WAITING_POOL) {
+                append("${s.poolUrl} · ${s.poolSays.ifBlank { "no work yet" }}\nThis phone keeps trying.")
             } else {
                 append("PCoin node running · block ${Fmt.count(s.height)}")
             }
@@ -1256,6 +1268,20 @@ class MinerService : Service() {
 
         /** Only an explicit start may write "mining on" over the user's switch. */
         internal fun switchesMiningOn(action: String?): Boolean = action == ACTION_START
+
+        /**
+         * What the screen says while mining is allowed. The node's "mining"
+         * only means that its threads exist, so the pool has the last word.
+         */
+        internal fun shownGate(gate: Gate, minerRunning: Boolean, miner: NodeController.MinerInfo?): Gate {
+            if (gate != Gate.MINING) return gate
+            if (!minerRunning || miner == null) return Gate.STARTING
+            return when (PoolTalk.work(miner.pool, miner.poolState, miner.poolStatus)) {
+                PoolTalk.Work.FLOWING -> Gate.MINING
+                PoolTalk.Work.WAITING -> Gate.WAITING_POOL
+                PoolTalk.Work.REFUSED -> Gate.POOL_REFUSED
+            }
+        }
 
         private const val CHANNEL_ID = "pcoin_mining"
         private const val NOTIF_ID = 1001

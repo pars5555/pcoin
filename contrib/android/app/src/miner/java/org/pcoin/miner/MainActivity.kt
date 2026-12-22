@@ -85,6 +85,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var forwardManage: Button
     private lateinit var forwardCopyTxid: Button
     private lateinit var poolCurrent: TextView
+    private lateinit var poolTrouble: TextView
+    private lateinit var poolTroubleBtn: Button
     private lateinit var poolChoice: RadioGroup
     private lateinit var poolCustomRow: View
     private lateinit var poolCustomInput: EditText
@@ -167,6 +169,8 @@ class MainActivity : AppCompatActivity() {
         forwardManage = findViewById(R.id.forward_manage)
         forwardCopyTxid = findViewById(R.id.forward_copy_txid)
         poolCurrent = findViewById(R.id.pool_current)
+        poolTrouble = findViewById(R.id.pool_trouble)
+        poolTroubleBtn = findViewById(R.id.pool_trouble_btn)
         poolChoice = findViewById(R.id.pool_choice)
         poolCustomRow = findViewById(R.id.pool_custom_row)
         poolCustomInput = findViewById(R.id.pool_custom_input)
@@ -474,14 +478,23 @@ class MainActivity : AppCompatActivity() {
         forwardDestination.visibility = if (showDest) View.VISIBLE else View.GONE
         forwardDestinationLabel.visibility = if (showDest) View.VISIBLE else View.GONE
 
+        // Only an address was given: no wallet here, so nothing to forward, and
+        // no twelve words that would bring anything back.
+        val keyless = prefs.payoutIsExternal && !s.hasSeedWallet && !s.hasLegacyWallet
+
         forwardState.text = when {
             sweep != null && sweep != SweepState.SETTLED -> getString(
                 R.string.forward_card_pending,
                 Fmt.coinsSat(s.forwardSweepAmountSat),
                 sweepWording(s),
             )
-            address == null || state == ForwardState.HOLDING ->
-                getString(R.string.forward_card_holding)
+            address == null || state == ForwardState.HOLDING -> getString(
+                when {
+                    keyless -> R.string.main_external_payout
+                    hasPhraseWallet() -> R.string.forward_card_holding
+                    else -> R.string.forward_card_holding_no_phrase
+                }
+            )
             // Shows the destination IN FULL, deliberately. This is the state a
             // user sits in for a day after typing an address, and it is the
             // only chance to notice a wrong one before rewards are committed
@@ -546,6 +559,7 @@ class MainActivity : AppCompatActivity() {
         forwardManage.setText(
             if (address == null) R.string.forward_card_set else R.string.forward_card_manage
         )
+        forwardManage.visibility = if (keyless && address == null) View.GONE else View.VISIBLE
     }
 
     /** Never the word "sent" before a peer has taken the transaction. */
@@ -689,11 +703,17 @@ class MainActivity : AppCompatActivity() {
      * simply applies at the next start.
      */
     private fun setUpPoolPicker() {
+        findViewById<RadioButton>(R.id.pool_chatlab).setOnClickListener { choosePool(PoolAddress.CHATLAB_POOL) }
+        findViewById<RadioButton>(R.id.pool_rabid).setOnClickListener { choosePool(PoolAddress.RABID_POOL) }
         findViewById<RadioButton>(R.id.pool_pcoin).setOnClickListener { choosePool(PoolAddress.PCOIN_POOL) }
         findViewById<RadioButton>(R.id.pool_pcoin2).setOnClickListener { choosePool(PoolAddress.PCOIN_POOL_2) }
         findViewById<RadioButton>(R.id.pool_solo).setOnClickListener { choosePool("") }
         findViewById<RadioButton>(R.id.pool_custom).setOnClickListener { openCustomPool() }
         poolCustomSave.setOnClickListener { saveCustomPool() }
+        poolTroubleBtn.setOnClickListener {
+            val section = findViewById<View>(R.id.pool_section)
+            section.requestRectangleOnScreen(Rect(0, 0, section.width, section.height), true)
+        }
         poolCustomInput.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_DONE) {
                 saveCustomPool()
@@ -773,8 +793,15 @@ class MainActivity : AppCompatActivity() {
     private fun syncPoolFromPrefs() {
         val stored = prefs.poolUrl()
         val choice = PoolAddress.choiceFor(stored)
+        // PCoin's own pools take nobody new, so only a phone that is set to one
+        // sees it. The row then stays until the screen is opened again: whoever
+        // tries another pool must be able to go straight back.
+        if (choice == PoolAddress.Choice.PCOIN) findViewById<View>(R.id.pool_pcoin).visibility = View.VISIBLE
+        if (choice == PoolAddress.Choice.PCOIN_2) findViewById<View>(R.id.pool_pcoin2).visibility = View.VISIBLE
         poolChoice.check(
             when (choice) {
+                PoolAddress.Choice.CHATLAB -> R.id.pool_chatlab
+                PoolAddress.Choice.RABID -> R.id.pool_rabid
                 PoolAddress.Choice.PCOIN -> R.id.pool_pcoin
                 PoolAddress.Choice.PCOIN_2 -> R.id.pool_pcoin2
                 PoolAddress.Choice.CUSTOM -> R.id.pool_custom
@@ -842,11 +869,31 @@ class MainActivity : AppCompatActivity() {
 
         notificationBanner.visibility = if (notificationsAllowed) View.GONE else View.VISIBLE
 
+        // Nothing is computed in these two states, and only the pool knows why.
+        poolTrouble.text = when (s.gate) {
+            Gate.POOL_REFUSED -> getString(R.string.pool_refused, s.poolUrl, s.poolSays)
+            Gate.WAITING_POOL -> getString(
+                R.string.pool_waiting,
+                s.poolUrl,
+                s.poolSays.ifBlank { getString(R.string.pool_no_reason) },
+            )
+            else -> ""
+        }
+        poolTrouble.visibility = if (poolTrouble.text.isBlank()) View.GONE else View.VISIBLE
+        poolTroubleBtn.visibility = poolTrouble.visibility
+
         // "Submitted", not "found": this is the miner's own counter of blocks it
         // solved and handed to the node. At this difficulty a good share of them
         // lose a reorg and are never paid, so it runs ahead of the wallet. It is
         // also per bitcoind process, hence "this session".
-        blocksFound.text = "Blocks submitted (this session): ${Fmt.count(s.blocksFound)}"
+        //
+        // For a pool that counter stays 0 for ever, because the pool submits the
+        // blocks. What this phone contributes there is shares.
+        blocksFound.text = if (s.sharesAccepted >= 0) {
+            "Shares accepted by the pool (this session): ${Fmt.count(s.sharesAccepted)}"
+        } else {
+            "Blocks submitted (this session): ${Fmt.count(s.blocksFound)}"
+        }
         threads.text = "Threads: ${if (s.gate == Gate.MINING) s.threads else 0} of ${s.cores} cores (${s.percent}%)"
 
         height.text = "Height: ${Fmt.height(s.height, s.headers, s.verificationProgress)}"

@@ -26,14 +26,37 @@ import org.pcoin.miner.wallet.Bech32
  */
 object PoolAddress {
 
-    /** The recommended pool and the default for a new install ([Prefs.DEFAULT_POOL]). */
-    const val PCOIN_POOL = "pool.pc.am:3333"
+    /**
+     * The two pools the picker offers. Both are run by other people, not by the
+     * PCoin project.
+     *
+     * ONLY OFFER A POOL THAT TAKES NEW MINERS, and keep the list on
+     * pc.am/mining the same.
+     */
+    const val CHATLAB_POOL = "pcoin.chatlab.rocks:3333"
+    const val RABID_POOL = "pcn.rabidmining.com:6333"
 
-    /** The second PCoin pool. */
+    /**
+     * PCoin's own two pools. They have taken nobody new since 2026-12-05,
+     * because together they found half of all blocks (doc/DECENTRALIZATION.md),
+     * so the picker shows one of them only on a phone that is set to it.
+     */
+    const val PCOIN_POOL = "pool.pc.am:3333"
     const val PCOIN_POOL_2 = "pool2.pc.am:3333"
 
+    /**
+     * The pool of an install that has never been told which one to use.
+     *
+     * Up to 0.5.0 that was always [PCOIN_POOL], and nothing was written down.
+     * Such a phone may be one of the miners that pool still pays, so an update
+     * must not move it. An install without a payout address has not mined yet
+     * and starts where new ones do.
+     */
+    fun unsetMeans(hasPayoutAddress: Boolean): String =
+        if (hasPayoutAddress) PCOIN_POOL else Prefs.DEFAULT_POOL
+
     /** What a stored pool setting means to the picker. */
-    enum class Choice { PCOIN, PCOIN_2, CUSTOM, SOLO }
+    enum class Choice { CHATLAB, RABID, PCOIN, PCOIN_2, CUSTOM, SOLO }
 
     /**
      * Blank is SOLO -- the only way [Prefs.poolUrl] says solo. Anything that is
@@ -41,6 +64,8 @@ object PoolAddress {
      */
     fun choiceFor(stored: String): Choice = when (stored.trim()) {
         "" -> Choice.SOLO
+        CHATLAB_POOL -> Choice.CHATLAB
+        RABID_POOL -> Choice.RABID
         PCOIN_POOL -> Choice.PCOIN
         PCOIN_POOL_2 -> Choice.PCOIN_2
         else -> Choice.CUSTOM

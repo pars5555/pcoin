@@ -50,6 +50,12 @@ enum class Gate {
     /** The payout address is a pc1z address and the node has not said they are active. */
     WAITING_PQ,
 
+    /** The miner is up, but the pool has not given it any work. Nothing is computed. */
+    WAITING_POOL,
+
+    /** The pool refuses this phone's address. Nothing is computed and nothing is paid. */
+    POOL_REFUSED,
+
     /**
      * The node is up but there is no wallet to pay to yet.
      *
@@ -84,6 +90,12 @@ object MinerState {
         val cores: Int = Prefs.cpuCores(),
         val percent: Int = Prefs.DEFAULT_PERCENT,
         val blocksFound: Long = 0,
+        /** The pool the node is mining for, as the node reports it. Blank when solo. */
+        val poolUrl: String = "",
+        /** Why the pool gives no work, in its own words. Set with WAITING_POOL and POOL_REFUSED. */
+        val poolSays: String = "",
+        /** Shares the pool has accepted, or -1 when not mining for a pool. */
+        val sharesAccepted: Long = -1,
 
         // --- chain ---
         val height: Long = -1,
@@ -252,6 +264,8 @@ object MinerState {
             Gate.PAUSED_NO_TEMP -> "Paused: battery temperature unavailable"
             Gate.WAITING_SYNC -> "Waiting: syncing blockchain"
             Gate.WAITING_PQ -> "Waiting: a pc1z payout address is only safe from block 24,000 on"
+            Gate.WAITING_POOL -> "Not mining: waiting for the pool"
+            Gate.POOL_REFUSED -> "Not mining: the pool refuses this phone"
             Gate.NEEDS_SETUP -> "Set up your wallet before mining"
             Gate.ERROR -> if (detail.isBlank()) "Error" else "Error: $detail"
         }

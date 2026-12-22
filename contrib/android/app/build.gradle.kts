@@ -105,8 +105,14 @@ android {
             // 1 PCN each previously deadlocked auto-forwarding at PROBING_PENDING.
             // 0.5.0 (vc 12): SegWit v2 post-quantum (pc1z..., ECDSA + NIST FIPS 205
             // SLH-DSA-SHA2-128s) + bundled block-24000 node (libbitcoind.so).
-            versionCode = 12
-            versionName = "0.5.0"
+            // 0.5.1 (vc 13): new installs start at a pool that takes new miners;
+            // pool.pc.am has refused them since 2026-12-05. A phone the pool
+            // refuses says so, with the pool's reason, instead of "Mining" at
+            // 0 H/s. A phone that mined before the update keeps its pool.
+            // pc1z is refused until block 24,000, a restart by Android no longer
+            // switches mining on, and forwarding takes the largest payouts first.
+            versionCode = 13
+            versionName = "0.5.1"
 
             buildConfigField("boolean", "MINING", "true")
             // The miner keeps 9443. This half of the change is a provable no-op
@@ -138,8 +144,8 @@ android {
             // as a downgrade. The three phones report 0.2.0; nothing in that era
             // went past versionCode 2, so 10 clears it with room and stays well
             // clear of the miner flavour's own numbering.
-            versionCode = 19
-            versionName = "0.5.0-legacy"
+            versionCode = 20
+            versionName = "0.5.1-legacy"
 
             buildConfigField("boolean", "MINING", "true")
             buildConfigField("int", "RPC_PORT", "9443")
@@ -296,8 +302,11 @@ android {
             // 0.3.1 (vc 26): Fast pure-P2P initial sync (deduped RandomX PoW checks,
             // parallel header PoW verification, and buried mainnet checkpoints through
             // block 19,500 -- zero central server dependency, full local tx/UTXO verification).
-            versionCode = 26
-            versionName = "0.3.1"
+            // 0.3.2 (vc 27): a pc1z address is refused until the node reports the
+            // block-24000 rule as active. Until then anyone can take coins sent to
+            // one, and 0.3.0 and 0.3.1 send them.
+            versionCode = 27
+            versionName = "0.3.2"
 
             buildConfigField("boolean", "MINING", "false")
             // The ONLY genuine collision between the two apps. bitcoind is

@@ -92,6 +92,28 @@
             android:text="@string/status_stopped"
             android:textSize="16sp" />
 
+        <!--
+          Only while the pool gives this phone no work, with the pool's reason.
+          Up here and not beside the setting: that is several screens down, where
+          nobody who wonders about a missing hash rate would find it.
+        -->
+        <TextView
+            android:id="@+id/pool_trouble"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:background="#33FF4444"
+            android:padding="10dp"
+            android:textSize="13sp"
+            android:visibility="gone" />
+
+        <Button
+            android:id="@+id/pool_trouble_btn"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/pool_choose_another"
+            android:visibility="gone" />
+
         <TextView
             android:id="@+id/hashrate"
             android:layout_width="match_parent"
@@ -344,16 +366,31 @@
                 android:orientation="vertical">
 
                 <RadioButton
+                    android:id="@+id/pool_chatlab"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/pool_choice_chatlab" />
+
+                <RadioButton
+                    android:id="@+id/pool_rabid"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/pool_choice_rabid" />
+
+                <!-- PCoin's own pools: shown only on a phone that is set to one. -->
+                <RadioButton
                     android:id="@+id/pool_pcoin"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="@string/pool_choice_pcoin" />
+                    android:text="@string/pool_choice_pcoin"
+                    android:visibility="gone" />
 
                 <RadioButton
                     android:id="@+id/pool_pcoin2"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="@string/pool_choice_pcoin2" />
+                    android:text="@string/pool_choice_pcoin2"
+                    android:visibility="gone" />
 
                 <RadioButton
                     android:id="@+id/pool_custom"

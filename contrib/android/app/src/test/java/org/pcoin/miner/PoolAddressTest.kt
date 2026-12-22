@@ -2,6 +2,7 @@ package org.pcoin.miner
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -32,6 +33,8 @@ class PoolAddressTest {
 
     @Test
     fun `both presets are valid and already in stored form`() {
+        assertEquals(PoolAddress.CHATLAB_POOL, PoolAddress.normalize(PoolAddress.CHATLAB_POOL))
+        assertEquals(PoolAddress.RABID_POOL, PoolAddress.normalize(PoolAddress.RABID_POOL))
         assertEquals(PoolAddress.PCOIN_POOL, PoolAddress.normalize(PoolAddress.PCOIN_POOL))
         assertEquals(PoolAddress.PCOIN_POOL_2, PoolAddress.normalize(PoolAddress.PCOIN_POOL_2))
     }
@@ -193,13 +196,16 @@ class PoolAddressTest {
     @Test
     fun `the stored setting maps to the right choice`() {
         assertEquals(PoolAddress.Choice.SOLO, PoolAddress.choiceFor(""))
+        assertEquals(PoolAddress.Choice.CHATLAB, PoolAddress.choiceFor("pcoin.chatlab.rocks:3333"))
+        assertEquals(PoolAddress.Choice.RABID, PoolAddress.choiceFor("pcn.rabidmining.com:6333"))
         assertEquals(PoolAddress.Choice.PCOIN, PoolAddress.choiceFor("pool.pc.am:3333"))
         assertEquals(PoolAddress.Choice.PCOIN_2, PoolAddress.choiceFor("pool2.pc.am:3333"))
         assertEquals(PoolAddress.Choice.CUSTOM, PoolAddress.choiceFor("198.244.169.49:3333"))
     }
 
     @Test
-    fun `a new install's default is the recommended pool`() {
-        assertEquals(PoolAddress.Choice.PCOIN, PoolAddress.choiceFor(Prefs.DEFAULT_POOL))
+    fun `a new install does not start at a pool that takes nobody new`() {
+        val start = PoolAddress.choiceFor(Prefs.DEFAULT_POOL)
+        assertTrue("$start", start == PoolAddress.Choice.CHATLAB || start == PoolAddress.Choice.RABID)
     }
 }

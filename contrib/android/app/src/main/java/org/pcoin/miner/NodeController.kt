@@ -545,6 +545,8 @@ class NodeController(context: Context) {
          */
         val pool: Boolean = false,
         val poolUrl: String = "",
+        /** disconnected, connecting, loggingin, mining or refused. See [PoolTalk]. */
+        val poolState: String = "",
         val poolStatus: String = "",
         val sharesAccepted: Long = 0L,
     )
@@ -567,6 +569,7 @@ class NodeController(context: Context) {
             cores = o.optInt("cores", Prefs.cpuCores()),
             pool = o.optBoolean("pool", false),
             poolUrl = o.optString("poolurl", ""),
+            poolState = o.optString("poolstate", ""),
             poolStatus = o.optString("poolstatus", ""),
             sharesAccepted = o.optLong("sharesaccepted", 0L),
         )
