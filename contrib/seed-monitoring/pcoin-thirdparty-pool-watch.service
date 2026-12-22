@@ -2,6 +2,7 @@
 Description=PCoin: say once when an independent (third-party) pool comes alive
 After=network-online.target
 Wants=network-online.target
+OnFailure=pcoin-alert@%n.service
 
 [Service]
 Type=oneshot

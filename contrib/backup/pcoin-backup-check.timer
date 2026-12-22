@@ -1,0 +1,9 @@
+[Unit]
+Description=Hourly pcoin backup staleness check
+
+[Timer]
+OnCalendar=*-*-* *:17:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,6 +1,7 @@
 [Unit]
 Description=PCoin — everything waiting on the owner, as ONE grouped message
 After=network-online.target
+OnFailure=pcoin-alert@%n.service
 
 [Service]
 Type=oneshot
@@ -14,11 +15,9 @@ ExecStart=/usr/bin/node /opt/pcoin-admin/owner-actions.mjs
 # immediately regardless, so this only governs the nag for something that has
 # been sitting untouched.
 Environment=OWNER_ACTIONS_REMIND_HOURS=12
-# ADMIN_URL is deliberately NOT set here: it contains the panel's unguessable
-# path and this repository is public. Set it in a drop-in that stays on the box:
-#   systemctl edit pcoin-owner-actions
+# ADMIN_URL comes from a drop-in on the server (admin-url.conf):
 #   [Service]
-#   Environment=ADMIN_URL=https://explorer.pc.am/<the-path>
+#   Environment=ADMIN_URL=https://admin.pc.am
 # Unset, the message names each page instead of linking it.
 
 # Needs to read /opt/pcoin-admin/upstream.json (0600) and run pcoin-notify,

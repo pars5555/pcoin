@@ -22,7 +22,12 @@ the seven days do not restart each time the figure wobbles.
 It does not act. Closing the pools is a decision for a person; the alert says how
 (contrib/pool/pcoin-pool-close-new). A stale or unreadable file is reported once and
 judged again when it is fresh: the live-charts check in pcoin-service-watch is what
-alarms on a dead chart job. Exits 0 even when it alerts, like every monitor here.
+alarms on a dead chart job. Exits 0 even when it alerts, like every monitor here; exits 1
+only when an alert could not be delivered.
+
+WHAT THE CHANNEL WAS TOLD is kept apart from the level (`told` in the state file) and moves
+on only when pcoin-notify exited 0. An alert Telegram refused is therefore sent by the next
+run, while the level itself keeps its hysteresis.
 
 Usage: pcoin-majority-line-watch [--file F] [--state F] [--near 48] [--line 50]
                                  [--remind-hours 24] [--dry-run]
@@ -40,13 +45,19 @@ UTC = datetime.timezone.utc
 
 
 def notify(subject, body, dry):
-    if dry or not os.path.isfile(NOTIFY):
+    """True only when the message is in the channel (or this is a dry run)."""
+    if dry:
         print("--- would alert ---\n%s\n%s" % (subject, body))
-        return
+        return True
     try:
-        subprocess.run([NOTIFY, subject, body], timeout=60)
+        rc = subprocess.run([NOTIFY, subject, body], timeout=60).returncode
     except Exception as e:
-        print("notify failed: %s" % e, file=sys.stderr)
+        rc = "%s: %s" % (type(e).__name__, e)
+    if rc != 0:
+        # The journal is now the only place this text exists.
+        print("%s\n%s\nalert delivery FAILED (%s), the next run sends it again: %s"
+              % (subject, body, rc, subject), file=sys.stderr)
+    return rc == 0
 
 
 def load(path):
@@ -107,12 +118,13 @@ def main():
             recent.append("%s %.0f%%" % (r["date"][5:], 100.0 * r.get("project", 0) / tot))
     fig = "%.1f%% of the blocks over %d days (95%%: %.1f-%.1f, %d blocks)" % (share, days, lo, hi, blocks)
     prev = st.get("level", "ok")
+    told = st.get("told", prev)
     lvl = level_for(share, prev, a.near, a.line)
     print("project pools: %s | level %s (was %s) | last days: %s" % (fig, lvl, prev, ", ".join(recent)))
 
     if lvl == "LINE" and not st.get("line_since"):
         st["line_since"] = now.isoformat()
-    if lvl != "LINE" and prev != "LINE":
+    if lvl != "LINE" and told != "LINE":
         st.pop("line_since", None)
     due = None
     if st.get("line_since"):
@@ -122,7 +134,7 @@ def main():
              "/opt/pcoin-pool/next` (a dry run), then add --apply. It lists everyone already mining, "
              "so only NEW miners are refused, and it rolls back on its own if the pool does not come back.")
     subject = body = None
-    if lvl != prev:
+    if lvl != told:
         if lvl == "LINE":
             subject = "PCoin: our pools reached the 50%% line - %.1f%% of blocks over %d days" % (share, days)
             body = ("%s. Last days: %s.\n\nThe standing page (%s) commits the project to a public decision in "
@@ -130,30 +142,33 @@ def main():
                     % (fig, ", ".join(recent), PAGE, due, lever))
         elif lvl == "near":
             subject = ("PCoin: our pools at %.1f%% of blocks over %d days - approaching the 50%% line" % (share, days)
-                       if prev == "ok" else
+                       if told == "ok" else
                        "PCoin: our pools back under the 50%% line - %.1f%% of blocks over %d days" % (share, days))
             body = ("%s. Last days: %s.\n\nAt 50%% the standing page (%s) commits the project to a public decision "
                     "within seven days.%s\n\n%s" % (fig, ", ".join(recent), PAGE,
-                    (" The decision first fell due on %s." % due) if prev == "LINE" and due else "", lever))
+                    (" The decision first fell due on %s." % due) if told == "LINE" and due else "", lever))
         else:
             subject = "PCoin: our pools down to %.1f%% of blocks over %d days" % (share, days)
             body = "%s. Below %.0f%% again; nothing is due." % (fig, a.near)
-        if lvl == "ok":
-            st.pop("line_since", None)
     elif lvl == "LINE":
         last = st.get("last_sent")
         if not last or (now - datetime.datetime.fromisoformat(last)).total_seconds() >= a.remind_hours * 3600:
             subject = "PCoin reminder: our pools still at %.1f%% of blocks over %d days - decision due by %s" % (share, days, due)
             body = "%s. Last days: %s. Above the line since %s.\n\n%s" % (fig, ", ".join(recent), st["line_since"][:16], lever)
 
+    delivered = True
     if subject:
-        notify(subject, body, a.dry_run)
+        delivered = notify(subject, body, a.dry_run)
+    if subject and delivered:
         st["last_sent"] = now.isoformat()
-    st["level"] = lvl
+        told = lvl
+        if lvl == "ok":
+            st.pop("line_since", None)
+    st["level"], st["told"] = lvl, told
     st["last_share"] = share
     if not a.dry_run:
         save(a.state, st)
-    return 0
+    return 0 if delivered else 1
 
 
 if __name__ == "__main__":

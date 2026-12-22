@@ -1,0 +1,11 @@
+[Unit]
+Description=Copy pc.am/contact/ messages and the spam count to admin.pc.am every five minutes
+
+# By the clock: a timer that counts from the last run can stall after a reboot.
+[Timer]
+OnCalendar=*:0/5
+AccuracySec=30s
+Unit=pcoin-contact-sync.service
+
+[Install]
+WantedBy=timers.target

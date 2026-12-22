@@ -480,10 +480,14 @@ def main():
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
 
+    # Every way of posting nothing is a failed run, because a gap in the channel is
+    # the only other sign of it. 2 and not 1: pcoin-unit-failed reads 1 as "the
+    # heartbeat found something stuck", and none of these found anything.
     cli = find_cli()
     if not cli:
-        print("no usable bitcoin-cli on this host", file=sys.stderr)
-        return 0
+        print("no usable bitcoin-cli on this host -- heartbeat failed, nothing was checked",
+              file=sys.stderr)
+        return 2
 
     try:
         body = build_report(cli, a.window, a.hours)
@@ -504,13 +508,13 @@ def main():
     if not token or not chat:
         print(f"no TELEGRAM_TOKEN/ALERT_CHAT in {a.conf} -- heartbeat not delivered",
               file=sys.stderr)
-        return 0
+        return 2
 
     try:
         send_telegram(token, chat, text)
     except Exception as e:
         print(f"delivery failed: {e}", file=sys.stderr)
-        return 1
+        return 2
     return 0
 
 

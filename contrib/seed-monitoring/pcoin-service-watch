@@ -88,6 +88,9 @@ SERVICES = [
     # Telegram and has no URL of its own, and asking Telegram about it would
     # test Telegram rather than us.
     ("aicontrol",      "https://aicontrol.pc.am/",              {}),
+    # Its replacement (2026-12-20), on another host. aicontrol stays above for as
+    # long as it runs: it still credits PCN deposits.
+    ("agentcontrol",   "https://agentcontrol.pc.am/health",     {"key": "status"}),
     ("webbuilderbot",  "https://webcrafterai.com/",             {}),
     ("3dmodels",       "https://3dmodels.pc.am/",               {}),
     # NOT A SERVICE -- a PROMISE with a date on it, watched for the same reason

@@ -1,5 +1,6 @@
 [Unit]
 Description=Re-arm PCoin repeating timers that systemd stopped scheduling
+OnFailure=pcoin-alert@%n.service
 
 [Service]
 Type=oneshot

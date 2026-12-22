@@ -2,6 +2,7 @@
 Description=PCoin chain health heartbeat (unconditional, private channel)
 After=network-online.target
 Wants=network-online.target
+OnFailure=pcoin-alert@%n.service
 
 [Service]
 Type=oneshot

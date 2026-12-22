@@ -21,16 +21,19 @@ how a project ends up apologising in public.
 WHAT IT WILL NOT SAY. The prompt tells it not to discuss infrastructure or quote
 live rates. That is necessary and not sufficient -- a prompt is a request, not a
 mechanism -- so every draft is also checked here, and one that mentions a host,
-a path, a credential-shaped string or a PCN rate is held back for a human no
-matter how confident the model was.
+a path, a credential-shaped string, an address or an @handle that is not ours,
+or a PCN price we did not read just now is held back for a human no matter how
+confident the model was.
 """
 import base64
+import html
 import json
 import os
 import re
 import subprocess
 import sys
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -462,6 +465,9 @@ FORBIDDEN = [
 # run. Empty means we could not read them -- and then no rate may be quoted.
 NL = chr(10)
 LIVE_RATES = []
+# Every $ figure the facts of this run printed: fees, minimums, caps. They may be
+# repeated as amounts, but never as the price of a PCN -- see _rate_problem().
+LIVE_AMOUNTS = []
 # The measured age of the chain tip (pcoin-facts --json, derived.last_block),
 # filled in at the start of a run; None when it could not be read.
 LAST_BLOCK = None
@@ -496,42 +502,284 @@ def rate_is_live(found):
 
 
 RATE_RE = re.compile(r"\$\s?0\.0\d*[1-9]\d*")
+# Used only to leave addresses out when guard() counts English prose. Whether an
+# address may be published is decided by _link_problem(), not by this list.
 _DRAFT_URL_RE = re.compile(r"(?:https?://\S+|(?<![/@\w])(?:[a-z0-9-]+\.)+(?:am|com|org|net|io|ai|gg|me|xyz|app|dev|pro|rocks|stream|no|finance)(?:/\S*)?)", re.I)
+
+
+# A PRICE IN ANY SPELLING.
+#
+# RATE_RE sees "$0.05" and nothing else, so "3 cents", "0.05 dollars", "$0.10"
+# and "PCN will hit $5" all went out unread. Two more rules:
+#   * words that PRICE a PCN ("1 PCN = ...", "the price is ...", "... per PCN",
+#     "100 PCN for ...") must agree with a live rate, however large the amount;
+#   * any other amount below one dollar must be a live rate, an amount the facts
+#     of this run printed, or plainly a fee or a limit ("the fee is 1 cent").
+# One dollar and more, with no price around it, is an order size or a minimum
+# ("$20+", "$5 to $1,000") and is left alone.
+_NUM = r"(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:[.,]\d+)?|\.\d+)"
+_NUM_WORDS = {"half a": 0.5, "a": 1, "an": 1, "one": 1, "each": 1, "two": 2, "three": 3, "four": 4,
+              "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10, "twelve": 12, "fifteen": 15,
+              "twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "a hundred": 100}
+_MONEY_RE = re.compile(
+    r"(?i)(?:(?P<sign>[$€£¥₽])|\busd[tc]?\s)\s?(?P<a>" + _NUM + r")"
+    r"|(?<![\w.,])(?P<b>" + _NUM + r")[\s-]?(?:"
+    r"(?P<cents>cents?\b|¢|ct\b|美分|цент\w*|centavos?\b|سنت)"
+    r"|(?P<usd>\$|dollars?\b|bucks?\b|usd[tc]?\b|美元|доллар\w*|d[oó]lar(?:es)?\b|دلار)"
+    r"|(?P<other>[€£¥₽元]|euros?\b|eur\b|gbp\b|rub(?:les?)?\b|руб\w*|yuan\b|cny\b|btc\b|eth\b|bnb\b|xmr\b|sats?\b))"
+    r"|\b(?P<word>half a|a hundred|an?|one|two|three|four|five|six|seven|eight|nine|ten|twelve|fifteen|"
+    r"twenty|thirty|forty|fifty)[\s-]+(?:(?P<wcents>cents?)|dollars?|bucks?)\b"
+    # A bare "0.05" is only looked at where the words around it price a PCN.
+    r"|(?<![\w.,$/-])(?P<bare>0?\.\d+)(?!\w|[.,]\d|\s?%|\s?(?:w?pcn|[kmgt]?h/s)\b)")
+_COIN = r"(?:w?pcn|pcoins?|coins?)"
+# What may stand between "price" or "PCN" and the amount and still leave them
+# one statement. "The price moves after 5 trades totalling $25" does not match.
+_FILLER = (r"(?:\s*(?:[:=~≈–—-]|,\s*(?=about|around|roughly|approximately|or\s|worth)|\b(?:is|are|was|were|be|been|"
+           r"will|would|could|should|may|might|can|the|of|for|one|a|an|per|or|now|right|currently|today|about|around|"
+           r"roughly|approximately|approx|nearly|almost|just|only|exactly|near|at|to|on|in|up|down|hits?|hitting|"
+           r"reach|reaches|reached|reaching|go|goes|going|rises?|rose|falls?|fell|drops?|dropped|trades?|traded|"
+           r"trading|stands?|sits?|sitting|costs?|worth|equals?|valued|priced|sells?|selling|live|current|latest|"
+           r"last|best|spot|never|not|below|above|under|over|between|from|floor|ceiling|cap|capped|price|rate|"
+           r"index|market|exchange|pool|w?pcn|pcoin|1)\b))")
+_PRICE_BEFORE = re.compile(r"(?i)\b(?:price|rate|index|spot|best bid|best ask|last trade)\b" + _FILLER + r"{0,8}\s*$")
+_COIN_BEFORE = re.compile(r"(?i)(?:(?<![\w.,])(?P<n>" + _NUM + r"|one|each|a)\s*)?\b" + _COIN
+                          + r"\b(?P<mid>" + _FILLER + r"{1,8})\s*$")
+_IS_PRICED = re.compile(r"(?i)[=~≈]|\b(?:is|are|was|were|be|at|costs?|equals?|hits?|hitting|reach\w*|go|goes|going|trad\w+|"
+                        r"priced|valued|sells?|selling|stands?|sits?|sitting|rises?|rose|falls?|fell|drops?|dropped)\b")
+_AMOUNT_OF = re.compile(r"(?i)\b(?:for|worth|about|around|roughly|approximately|or)\b")
+_BRACKET_BEFORE = re.compile(r"(?i)(?<![\w.,])(?P<n>" + _NUM + r")\s*" + _COIN
+                             + r"\s*\(\s*(?:≈|~|=|about|around|roughly|approx\.?|worth|or|currently|\s)*$")
+_BRACKET_AFTER = re.compile(r"(?i)^(?:\s*\b(?:usd[tc]?|now|right|today|at|the|current|live|rate|price|index|total|worth)\b)*\s*\)")
+_PER_COIN_AFTER = re.compile(r"(?i)^\s*(?:/|per\b|an?\b|for\s+(?:one|each|every|an?|1)\b)\s*(?:(?P<n>" + _NUM + r"|one)\s*)?"
+                             + _COIN + r"\b(?!\s*(?:purchase|order|withdraw|deposit|transfer|trade|transaction|payment))")
+_COINS_AFTER = re.compile(r"(?i)^\s*(?:will\s+|would\s+)?(?:buys?|gets?|gives?|is|equals?|for|=|~|≈)\s*(?:you\s+)?"
+                          r"(?:about|around|roughly|approximately|exactly|only|just|some|~|≈)?\s*"
+                          r"(?P<n>" + _NUM + r")\s*" + _COIN + r"\b")
+# "a $50 deposit", "$20+ purchases": the size of something, not a price.
+_SIZE_AFTER = re.compile(r"(?i)^\+?\s*(?:min\w*|max\w*|deposit|purchase|order|top|withdraw|fee|bonus|credit|reward|payment)")
+_EACH_AFTER = re.compile(r"(?i)^\s*(?:each|apiece)\b")
+_FEE_RE = re.compile(r"(?i)\b(?:fees?|minimums?|min|maximum|max|limits?|limited|withdraw\w*|deposit\w*|network|gas|tick|commission|"
+                     r"cashback|rounding|dust|kwh|electricity|comisi\w+|m[ií]nim\w+)\b"
+                     r"|комисс|минимал|手续费|最低|کارمزد|حداقل")
+_SENTENCE_END = r"[.!?](?=\s|$)|[;\n]"
+_CLAUSE_END = _SENTENCE_END + r"|,|\s(?:and|but|while|so)\s"
+
+
+def _number(s):
+    """'1,000.50', '0,03' (a decimal comma) and 'three' as numbers."""
+    s = " ".join(s.lower().split())
+    if s in _NUM_WORDS:
+        return float(_NUM_WORDS[s])
+    if re.fullmatch(r"\d+,\d+", s) and (s.startswith("0,") or not re.fullmatch(r"\d+,\d{3}", s)):
+        s = s.replace(",", ".")
+    return float(s.replace(",", ""))
+
+
+def _live(value, slack=0.0):
+    """Is this price, in dollars, one we read from a live source just now?"""
+    return any(good and abs(value - good) <= max(good * 0.02, slack, 1e-9) for good in LIVE_RATES)
+
+
+def _printed(value):
+    """Is this one of the $ figures (fees, minimums, caps) in this run's facts?"""
+    return any(abs(value - a) < 1e-9 for a in LIVE_AMOUNTS)
+
+
+def _says_fee(t, start, end, stop=_CLAUSE_END):
+    """Does the clause this amount stands in talk about a fee or a limit?"""
+    before = re.split(stop, t[max(0, start - 120):start])[-1]
+    after = re.split(_CLAUSE_END, t[end:end + 60])[0]
+    return bool(_FEE_RE.search(before + " # " + after))
+
+
+def _priced_per_coin(t, m, value):
+    """How many PCN this amount is given as the price of, or None if it is not."""
+    before, after = t[max(0, m.start() - 90):m.start()], t[m.end():m.end() + 60]
+    per = _PER_COIN_AFTER.match(after)
+    if per:
+        return _number(per.group("n") or "1")
+    if _PRICE_BEFORE.search(before):
+        return 1.0
+    if _SIZE_AFTER.match(after):
+        return None
+    got = _COINS_AFTER.match(after)
+    if got:
+        return _number(got.group("n"))
+    got = _BRACKET_BEFORE.search(before)
+    if got and _BRACKET_AFTER.match(after):
+        return _number(got.group("n"))
+    got = _COIN_BEFORE.search(before)
+    if got:
+        mid, n = got.group("mid"), got.group("n")
+        if n and (_IS_PRICED.search(mid) or _AMOUNT_OF.search(mid)):
+            return _number(n)
+        # Without a number "PCN for $20" and "PCN worth $20" are amounts of PCN,
+        # and "the minimum for TRON and PCN is $30" is a minimum.
+        if not n and _IS_PRICED.search(mid) and not _says_fee(
+                t, m.start(), m.end(), _CLAUSE_END if value < 1 else _SENTENCE_END):
+            return 1.0
+    if value < 1 and _EACH_AFTER.match(after) and not _says_fee(t, m.start(), m.end()):
+        return 1.0
+    return None
+
+
+def _rate_problem(text):
+    """The first amount that gives a PCN price we did not read just now, or None."""
+    for m in RATE_RE.finditer(text):
+        # A fee printed in the facts ("$0.01") may be repeated as it stands there.
+        if not rate_is_live(m.group(0)) and not (
+                _printed(float(m.group(0).replace("$", ""))) and _says_fee(text, m.start(), m.end())):
+            return m.group(0).strip()
+    t = _plain_text(text)
+    for m in _MONEY_RE.finditer(t):
+        digits = m.group("a") or m.group("b") or m.group("word") or m.group("bare")
+        unit = 0.01 if m.group("cents") or m.group("wcents") else 1.0
+        value = _number(digits) * unit
+        if value <= 0:
+            continue
+        in_dollars = not m.group("other") and (m.group("sign") or "$") == "$"
+        n = _priced_per_coin(t, m, value)
+        if n:
+            # Half of the last digit shown: "100 PCN is about $3" is honest at
+            # 0.0312. Only for a quantity -- a price for ONE coin stays tight.
+            shown = 0.5 * unit / 10 ** len(digits.partition(".")[2])
+            if not in_dollars or not (_live(value / n, shown / n if n >= 10 else 0.0) or _live(value)):
+                return m.group(0).strip()
+        elif (value < 1 and in_dollars and not m.group("bare") and m.group("word") not in ("a", "an", "half a")
+                and not _live(value) and not _printed(value) and not _says_fee(t, m.start(), m.end())):
+            return m.group(0).strip()
+    return None
+
+
+# WHICH ADDRESSES AND HANDLES MAY STAND IN A PUBLIC ANSWER.
+#
+# Until 2026-12-22 a bare domain was recognised by its ending, from a list of
+# seventeen. ".top", ".ru" and ".site" were not on it, so "pcoin-claim.top" was
+# never even looked at -- and Telegram makes every one of them clickable. The
+# same list cut "pc.am.evil.ru/claim" off after "pc.am" and judged that half.
+# And nothing looked at @handles, so "write to @PCoin_Support" passed.
+#
+# So the rule is turned round. ANY label.label is an address and the WHOLE host
+# is judged; what is NOT an address (1.5.0, pcoin.conf, e.g.) is what gets
+# named. This text is written by a model that reads whatever a group member
+# typed, and it publishes itself ten minutes later: when in doubt, hold.
 _OUR_TG_HANDLES = {"pcoinpcn", "pcoinpcnchat", "pcoinpcnbot", "pcoinaibot", "mywebsitebuilderbot"}
+_OUR_EMAILS = {"pcoin@pc.am", "pcoinpcn@gmail.com"}
 _ALLOWED_POOL_DOMAINS = ("chatlab.rocks", "aioncore.pro")
-_COMMON_FILE_EXTS = {"exe", "msi", "zip", "tar", "gz", "deb", "apk", "ipa", "ps1", "sh", "py", "mjs", "js", "json", "conf", "dat", "log", "sqlite", "md", "txt", "csv", "html"}
+# Private services must never appear even under *.pc.am / *.oonak.ai.
+_PRIVATE_HOSTS = ("checker.pc.am", "3dmodels.pc.am", "3dmodel.oonak.ai", "admin.pc.am", "root.pc.am")
+
+# File endings that are not top-level domains. .zip .sh .py and .md ARE ones
+# (Telegram links "README.md"), so for those only the names in _OWN_FILES_RE
+# count. PCOIN.md is left out of it on purpose: pcoin.md is a name somebody
+# could buy to look like us.
+_FILE_EXTS = frozenset("""exe msi tar gz deb apk ipa mjs js json conf dat log sqlite txt csv html htm png jpg
+    jpeg gif webp cfg ini bat cmd dll yml yaml toml pem key sig asc xml pdf db bak tmp img iso dmg jar bin
+    css ts kt cpp hpp cs service timer lock sock pid""".split())
+_OWN_FILES_RE = re.compile(
+    r"(?:readme|running-a-pool|decentralization|post-quantum|miner-integration)\.md|install\.sh"
+    r"|pcoin-(?:v?\d+(?:\.\d+)*-)?win64(?:-(?:miner|wallet|earner))?\.zip")
+_OWN_NAMES = frozenset(("am.pc.pcoinwallet", "am.pc.pcoinminer", "org.pcoin.miner",
+                        "p.ej", "p.ex", "ee.uu"))
+# "ADDRESS.WORKER", the login most other pools use.
+_WORKER_WORDS = frozenset("worker workername rig rigname password".split())
+# How a sentence starts when the space after the full stop is missing:
+# "restart.Then open". Only words that are NOT top-level domains, and only with
+# a capital. "You", "Now", "Open" and "Here" are real endings, so "account.You
+# can" is held: rare, and a held draft is read by a person.
+_NEXT_WORDS = frozenset("""after again all also always and another any are because before both but can cannot
+    change check choose close coins confirm copy could create delete deposit deposits did does each either
+    enter even every fees finally first for from had has have however if instead its just keep later leave
+    let linux make many may maybe mining most must neither never no nobody nodes not note nothing on once
+    only or orders other otherwise our paste payouts pcoin pcn wpcn usdt bsc please pools refresh reload
+    remove restart rewards same second see sell send set should since solo some sorry start still stop
+    such tap than thank thanks that the their then there these they third this those try type under until
+    update upgrade use wait was we were what when where which while who why will with withdraw withdrawals
+    without would yes your""".split())
+# Endings in other alphabets that a person can register. After a full stop, any
+# other word in those alphabets is the next sentence, typed without a space.
+_IDN_TLDS = frozenset("""онлайн сайт дети москва орг ком рус рф бел укр срб мкд мон қаз бг ею ελ ευ հայ გე
+    קום ישראל شبكة موقع كوم بازار همراه ایران مصر امارات السعودية""".split())
+# The same for scripts where nothing marks the end of the word: found by a
+# plain search, whatever follows.
+_IDN_TLD_RE = re.compile(r"\.(?:%s)" % "|".join("""网址 中国 中國 公司 网络 網絡 网站 网店 在线 中文网 商城 商店 商标 集团
+    我爱你 移动 信息 游戏 娱乐 手机 香港 台湾 台灣 澳門 新加坡 世界 机构 组织机构 慈善 公益 健康 时尚 购物 食品
+    餐厅 招聘 广东 佛山 企业 通販 家電 書籍 みんな コム ストア セール ファッション ポイント クラウド 닷컴 닷넷 한국
+    कॉम नेट संगठन भारत คอม ไทย""".split()))
+_CJK = "\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff\uac00-\ud7af"
+_AFTER_CJK_RE = re.compile(r"[%s]\.([A-Za-z][A-Za-z0-9-]+)" % _CJK)
+
+_TYPED_TLDS = "com|org|net|top|ru|xyz|site|online|io|app|info|shop|club|vip|cc|am|ai|gg|pro"
+_EMAIL_RE = re.compile(r"(?<![\w.%+-])[^\s@/<>()\[\],;:\"'`]+@(?:[\w-]+\.)+[\w-]*\w")
+_HANDLE_RE = re.compile(r"@([&!]?\d{15,}|\w[\w.]*)")
+_AT_NUMBER_RE = re.compile(r"(?i)\d[\d.,]*(?:[kmx]|k?wh?|h|am|pm|[kmgt]?hz|w?pcn|usdt?)?")
+_LINK_RUN_RE = re.compile(r"[\w.@:/?#%&=+~\-]+")
+_SCHEME_RE = re.compile(r"(?i)(?:https?|stratum\d?(?:\+\w+)?|tcp|ssl|tls)://")
+_NAME_RE = re.compile(r"[^/?#@:=&+%~]*")
+_LINK_END = ".:-~_+=&%?#"            # punctuation that ends a sentence, not an address
 
 
-def draft_link_allowed(raw_url):
-    u = raw_url.strip().rstrip(").,!?:;>'\"`]")
-    if not u:
+def _plain_text(text):
+    """The text as a reader takes it, for the link, handle and price checks.
+
+    Fullwidth letters become ordinary ones, characters nobody can see are
+    dropped, and "evil[.]ru", "evil (dot) ru" and "evil dot ru" become evil.ru.
+    A run of dots is an ellipsis, not part of a name: "pc1q...", "wait...then".
+    """
+    t = unicodedata.normalize("NFKC", text)
+    t = "".join(c for c in t if unicodedata.category(c) != "Cf")
+    t = re.sub(r"(?i)\s*[\[({]\s*(?:\.|dot)\s*[\])}]\s*", ".", t)
+    t = re.sub(r"(?i)(?<=[a-z0-9])\s+dot\s+(?=(?:%s)\b)" % _TYPED_TLDS, ".", t)
+    t = re.sub("(?<=[A-Za-z0-9])\u3002(?=[A-Za-z0-9])", ".", t)
+    t = re.sub(r"(?<=/)\.\.(?![\w.])", ".", t)      # a path's ".." must not vanish here
+    return re.sub(r"\.{2,}", " ", t)
+
+
+def _not_a_host(name):
+    """True for a dotted word that is plainly something other than an address."""
+    low = name.lower()
+    labels = low.split(".")
+    last, before, word = labels[-1], labels[-2], name.rsplit(".", 1)[1]
+    if low in _OWN_NAMES or _OWN_FILES_RE.fullmatch(low):
         return True
-    # Do not confuse filenames like pcoin.conf, wallet.dat or server.mjs with domains.
-    if "://" not in u and "/" not in u:
-        tail = u.rsplit(".", 1)[-1].lower()
-        if tail in _COMMON_FILE_EXTS:
+    if last.startswith("xn--"):
+        return False
+    if last.isascii():
+        if not re.fullmatch(r"[a-z]{2,}", last):
+            return True             # 1.5.0, 0.05, 10.30am, e.g, U.S, v0.3.x
+        if last in _FILE_EXTS or last in _WORKER_WORDS:
             return True
-    try:
-        sp = urllib.parse.urlsplit(u if "://" in u else "https://" + u)
-    except ValueError:
-        return False
-    if sp.username or sp.password:
-        return False
-    host = (sp.hostname or "").lower().rstrip(".")
+        if "_" in before:
+            return True             # no such name can be registered: lwma_ref.py
+        return last in _NEXT_WORDS and not word.islower()
+    if last in _IDN_TLDS or re.search(r"[a-z]", last):
+        return False                # a real ending, or two alphabets in one word
+    if len(last) == 1 or word[0].upper() == word[0].lower():
+        return True                 # an abbreviation, or a script with no capitals
+    return word[0].isupper() and len(word) > 2
+
+
+def _host_ok(host, rest=""):
+    """May this host be named? `rest` is what follows it: path, query, fragment."""
+    host = host.lower().rstrip(".")
     if host.startswith("www."):
         host = host[4:]
-    if not host:
+    if host in PUBLIC_ENDPOINTS:
+        return True
+    if not re.fullmatch(r"[a-z0-9.-]+", host):
+        return False                # look-alike letters, or anything else odd
+
+    def under(*names):
+        return any(host == n or host.endswith("." + n) for n in names)
+
+    if under(*_PRIVATE_HOSTS):
         return False
-    # Private services must never appear even under *.pc.am / *.oonak.ai.
-    if host in ("checker.pc.am", "3dmodels.pc.am", "3dmodel.oonak.ai", "admin.pc.am", "root.pc.am"):
-        return False
-    if host == "pc.am" or host.endswith(".pc.am"):
+    if under("pc.am", "oonak.ai", "webcrafterai.com", *_ALLOWED_POOL_DOMAINS):
         return True
-    if host == "oonak.ai" or host.endswith(".oonak.ai"):
-        return True
-    if any(host == d or host.endswith("." + d) for d in _ALLOWED_POOL_DOMAINS):
-        return True
-    parts = [p for p in sp.path.lower().split("/") if p]
+    path, _, query = rest.partition("#")[0].partition("?")
+    parts = [p for p in urllib.parse.unquote(path).lower().replace("\\", "/").split("/") if p]
+    if "." in parts or ".." in parts:
+        return False                # github.com/pars5555/../somebody-else
     first = parts[0] if parts else ""
     if host in ("t.me", "telegram.me"):
         return first in _OUR_TG_HANDLES
@@ -540,14 +788,76 @@ def draft_link_allowed(raw_url):
     if host == "discord.gg":
         return first == "dgmdwjkb9f"
     if host == "play.google.com":
-        return "am.pc.pcoin" in u.lower()
-    if host == "webcrafterai.com" or host.endswith(".webcrafterai.com"):
+        # The wallet's own page and nothing else. "The link contains
+        # am.pc.pcoin" was true of any app whose link merely mentioned it.
+        return (parts == ["store", "apps", "details"]
+                and urllib.parse.parse_qs(query).get("id") == ["am.pc.pcoinwallet"])
+    if host in ("x.com", "twitter.com"):
+        return first in ("pcoinpcn", "")
+    return host in ("bscscan.com", "pancakeswap.finance")
+
+
+def _bad_address(run):
+    """The part of one unbroken run of characters that is an address not ours."""
+    bare, *full = _SCHEME_RE.split(run)
+    if any("://" in piece for piece in [bare] + full):
+        return run                  # tg://, ton://, file:// ... never ours to send
+    for rest in full:
+        rest = rest.rstrip(_LINK_END)
+        if not rest:
+            continue                # "an address that starts with https://"
+        authority = re.split(r"[/?#]", rest, maxsplit=1)[0]
+        m = re.fullmatch(r"([^@:]+)(?::\d{1,5})?", authority)
+        if not m or not _host_ok(m.group(1), rest[len(authority):]):
+            return run.rstrip(_LINK_END)
+    for piece in re.split(r"-{2,}", bare):
+        pos = 0
+        while pos < len(piece):
+            end = _NAME_RE.match(piece, pos).end()
+            name, rest = piece[pos:end].strip("._-"), piece[end:]
+            pos = end + 1
+            if "." not in name or _not_a_host(name):
+                continue
+            rest = re.sub(r"^:\d{1,5}(?![\w.])", "", rest).rstrip(_LINK_END)
+            if not _host_ok(name, rest):
+                return name + rest
+            if rest[:1] in ("/", "?", "#"):
+                break               # what follows is a path on a host of ours
+    return None
+
+
+def _handle_ok(name):
+    """@name: ours, or not a handle at all (Bitcoin @55k, 8 cores @3.5GHz)."""
+    name = name.strip(".")
+    if len(name) < 15 and _AT_NUMBER_RE.fullmatch(name):
         return True
-    if host in ("bscscan.com", "pancakeswap.finance", "x.com", "twitter.com"):
-        if host in ("x.com", "twitter.com"):
-            return first in ("pcoinpcn", "")
-        return True
-    return False
+    head, dot, _ = name.partition(".")
+    return head.lower() in _OUR_TG_HANDLES and (not dot or _not_a_host(name))
+
+
+def _link_problem(text):
+    """Why an address or a handle in this text must not go out, or None."""
+    t = _plain_text(text)
+    for who in _EMAIL_RE.findall(t):
+        if who.lower() not in _OUR_EMAILS:
+            return "an outside e-mail address (%s)" % who
+    t = _EMAIL_RE.sub(" ", t)
+    for name in _HANDLE_RE.findall(t):
+        if not _handle_ok(name):
+            return "a handle that is not one of ours (@%s)" % name
+    outside = "an outside or unapproved link (%s)"
+    for m in _IDN_TLD_RE.finditer(t):
+        label = re.search(r"[\w-]*$", t[max(0, m.start() - 63):m.start()]).group(0)
+        if re.search(r"[^\W\d_]", label):
+            return outside % (label + m.group(0))
+    for ending in _AFTER_CJK_RE.findall(t):
+        if ending.lower() not in ("zip", "sh", "py", "md") and not _not_a_host("x." + ending):
+            return outside % ("." + ending)
+    for run in _LINK_RUN_RE.findall(re.sub("[%s]+" % _CJK, " ", t)):
+        bad = _bad_address(run)
+        if bad:
+            return outside % bad
+    return None
 
 
 _NON_LATIN_RE = re.compile(
@@ -583,13 +893,12 @@ def guard(text):
         ascii_prose = len(_ASCII_LETTER_RE.findall(_DRAFT_URL_RE.sub("", t)))
         if non_latin >= 20 or non_latin * 3 >= ascii_prose:
             return "non-English reply missing required English: translation below"
-    for found in RATE_RE.findall(text):
-        if not rate_is_live(found):
-            return 'a PCN rate we did not read live (%s)' % found.strip()
-    for raw_u in _DRAFT_URL_RE.findall(t):
-        cleaned = raw_u.rstrip(").,!?:;>'\"`]")
-        if cleaned and not draft_link_allowed(cleaned):
-            return "an outside or unapproved link (%s)" % cleaned
+    found = _rate_problem(t)
+    if found:
+        return 'a PCN rate we did not read live (%s)' % found
+    outside = _link_problem(t)
+    if outside:
+        return outside
     for rule in FORBIDDEN:
         # A rule may carry a third element: a function that removes the
         # ALLOWED spellings before the pattern is applied. Blanking them is
@@ -1002,9 +1311,54 @@ APPROVE = "/usr/local/bin/pcoin-approve"
 OWNER_IDS = {"508669931"}
 
 
+def _tg_len(s):
+    """Length the way Telegram counts it: UTF-16 units, so an emoji is two."""
+    return len(s.encode("utf-16-le", "replace")) // 2
+
+
+def _esc_fit(text, room):
+    """Escaped for Telegram's HTML and at most `room` long, counted AFTER escaping.
+
+    A quote mark is one character and &quot; is six. Cutting the finished message
+    instead can cut inside a tag, and Telegram refuses such a message whole: the
+    report of an advert was then never delivered, so the advert was never deleted
+    and the model was asked about it again every run for six hours.
+    """
+    out, used = [], 0
+    for ch in str(text):
+        e = html.escape(ch)
+        used += _tg_len(e)
+        if used >= room:
+            return "".join(out) + "\u2026"
+        out.append(e)
+    return "".join(out)
+
+
+def _tg_report(tg_token, alert, head, text, tail, plain):
+    """Put one report in the private channel. True only when it is there.
+
+    A 400 is about this text and would be the same next run, so it is tried as
+    plain text and then as `plain`, one fixed line that cannot be refused.
+    Anything else (network, 429, 5xx) is False: try again next run.
+    """
+    body = head + _esc_fit(text, 3900 - _tg_len(head) - _tg_len(tail)) + tail
+    fields = {"chat_id": alert, "text": body, "disable_web_page_preview": "true"}
+    rep = _tg_call(tg_token, "sendMessage", dict(fields, parse_mode="HTML"))
+    for text in (html.unescape(re.sub(r"<[^<>]*>", "", body))[:1900], plain):
+        if rep.get("error_code") != 400:
+            break
+        rep = _tg_call(tg_token, "sendMessage", dict(fields, text=text))
+    if not rep.get("ok"):
+        print("  report not delivered (%s)" % rep.get("description"), file=sys.stderr)
+    return bool(rep.get("ok"))
+
+
 def report_listing_offer(tg_token, row, author, text, model):
-    """Tell the owner privately. Nothing is deleted and nothing is answered."""
-    import html as _html
+    """Tell the owner privately. Nothing is deleted and nothing is answered.
+
+    True when he has been told. False leaves the message for the next run: it
+    used to be marked done either way, so one refused report lost the offer.
+    """
     chat = str(row.get("chat") or "")
     mid = str(row.get("message_id"))
     if chat.startswith("discord:"):
@@ -1016,21 +1370,18 @@ def report_listing_offer(tg_token, row, author, text, model):
     else:
         where = "PCoin Chat"
         link = "https://t.me/PCoinPCNChat/%s" % mid
-    body = ("🏦 <b>%s — listing / exchange approach</b> (left in the chat, not answered)\n"
-            "<b>Who:</b> %s\n<b>Text:</b>\n%s\n\n<a href=\"%s\">open the message</a>\n"
-            "<i>Verify on the exchange's own official-verification page before replying. "
-            "Never pay an individual.</i>" % (where, _html.escape(author), _html.escape(text[:1500]), link))
     alert = conf(ALERT_CONF).get("ALERT_CHAT", "")
     if DRY or not alert:
         print("  (would report listing offer %s)" % mid)
-        return
-    try:
-        data = urllib.parse.urlencode({"chat_id": alert, "parse_mode": "HTML", "text": body,
-                                       "disable_web_page_preview": "true"}).encode()
-        urllib.request.urlopen(urllib.request.Request(
-            "https://api.telegram.org/bot%s/sendMessage" % tg_token, data=data), timeout=20).close()
-    except Exception as e:
-        print("  listing offer report failed (%s)" % type(e).__name__, file=sys.stderr)
+        return DRY
+    return _tg_report(
+        tg_token, alert,
+        "🏦 <b>%s — listing / exchange approach</b> (left in the chat, not answered)\n"
+        "<b>Who:</b> %s\n<b>Text:</b>\n" % (where, _esc_fit(author, 200)), text[:1500],
+        "\n\n<a href=\"%s\">open the message</a>\n"
+        "<i>Verify on the exchange's own official-verification page before replying. "
+        "Never pay an individual.</i>" % html.escape(link),
+        "Listing / exchange approach in %s. Telegram refused its text, so open the message: %s" % (where, link))
 
 
 REMOVED_LOG = "/var/lib/pcoin-group-watch/removed.jsonl"
@@ -1046,7 +1397,7 @@ def removed_log(entry):
 
 
 def _tg_call(tg_token, method, fields):
-    data = urllib.parse.urlencode(fields).encode()
+    data = urllib.parse.urlencode(fields, errors="replace").encode()
     try:
         with urllib.request.urlopen(urllib.request.Request(
                 "https://api.telegram.org/bot%s/%s" % (tg_token, method), data=data), timeout=20) as r:
@@ -1055,7 +1406,7 @@ def _tg_call(tg_token, method, fields):
         try:
             return json.loads(e.read().decode("utf-8", "replace"))
         except Exception:
-            return {"ok": False, "description": "HTTP %d" % e.code}
+            return {"ok": False, "error_code": e.code, "description": "HTTP %d" % e.code}
     except Exception as e:
         return {"ok": False, "description": type(e).__name__}
 
@@ -1084,8 +1435,6 @@ def remove_advert(tg_token, row, author, text, model):
     the report could not be delivered -- in which case NOTHING was deleted and the
     caller must leave the message unhandled so the next run tries again.
     """
-    import html as _html
-    esc = _html.escape
     chat = str(row.get("chat") or "")
     mid = str(row.get("message_id"))
     discord = chat.startswith("discord:")
@@ -1104,16 +1453,15 @@ def remove_advert(tg_token, row, author, text, model):
         fw = _tg_call(tg_token, "forwardMessage", {"chat_id": alert, "from_chat_id": chat or str(GROUP_ID),
                                                    "message_id": mid, "disable_notification": "true"})
         forwarded = bool(fw.get("ok"))
-    body = ("🧹 <b>%s — removing a message</b> (the AI judged it an advert)\n"
+    head = ("🧹 <b>%s — removing a message</b> (the AI judged it an advert)\n"
             "<b>Who:</b> %s\n<b>User id:</b> <code>%s</code>\n<b>Sent:</b> %s\n"
-            "<b>Message:</b> %s\n<b>Model:</b> %s\n<b>Text:</b>\n%s%s"
-            % (where, esc(author), esc(user_id), when, link, esc(model or "?"), esc(text[:2500]),
-               "\n\n<i>The original is forwarded just above.</i>" if forwarded else ""))
-    rep = _tg_call(tg_token, "sendMessage", {"chat_id": alert, "parse_mode": "HTML", "text": body[:4000],
-                                             "disable_web_page_preview": "true"})
-    if not rep.get("ok"):
-        print("  removal report for %s failed (%s) -- NOT deleting this run"
-              % (mid, rep.get("description")), file=sys.stderr)
+            "<b>Message:</b> %s\n<b>Model:</b> %s\n<b>Text:</b>\n"
+            % (where, _esc_fit(author, 200), html.escape(user_id), when, link, html.escape(model or "?")))
+    if not _tg_report(tg_token, alert, head, text[:2500],
+                      "\n\n<i>The original is forwarded just above.</i>" if forwarded else "",
+                      "Removing a message from %s that the AI judged an advert: %s (user id %s). "
+                      "Telegram refused its text; it is kept in the removal log." % (where, link, user_id)):
+        print("  removal report for %s failed -- NOT deleting this run" % mid, file=sys.stderr)
         return None
 
     deleted, gone, why_not = False, False, ""
@@ -1380,6 +1728,8 @@ def main():
                                capture_output=True, text=True, timeout=45)
         if facts.stdout.strip():
             system = system + NL + NL + facts.stdout.strip()
+        LIVE_AMOUNTS.extend(float(v.replace(",", "")) for v in
+                            re.findall(r"\$\s?(\d[\d,]*(?:\.\d+)?)", facts.stdout))
         blob = subprocess.run(["/usr/local/bin/pcoin-facts", "--json"],
                               capture_output=True, text=True, timeout=45)
         parsed = json.loads(blob.stdout)
@@ -1599,7 +1949,8 @@ def main():
             continue                                # NOT handled -- a failure resolves nothing
 
         if out.get("listing_offer") is True and str(r.get("from_id")) not in OWNER_IDS:
-            report_listing_offer(tg, r, author, text, used_model)
+            if not report_listing_offer(tg, r, author, text, used_model):
+                continue        # nobody has been told, so it is not done: retry next run
             act(action="listing-offer-reported", message_id=mid, who=author,
                 asked=text[:300], model=used_model)
             st["handled"][mid] = int(now)
@@ -1622,11 +1973,16 @@ def main():
             print("  advert %s %s" % (mid, "removed" if ok_removed else "NOT removed"))
             continue
 
-        answer = (out.get("answer") or "").strip() or None
+        # The model is asked for a string and an object here. What it sends is
+        # its own affair, and a wrong type must not end the run (see guard below).
+        answer = out.get("answer")
+        answer = (answer.strip() or None) if isinstance(answer, str) else None
         conf_level = str(out.get("confidence") or "low").lower()
         needs_review = bool(out.get("needs_review"))
         review_reason = out.get("review_reason") or None
         rep = out.get("report") or None
+        if rep is not None and not isinstance(rep, dict):
+            rep = {"kind": "question", "summary": str(rep)[:300]}
 
         # A CHAIN PROBLEM IS CHECKED, AND FILED AS A BUG WITH THE MEASUREMENT.
         # 2026-09-24: 2 h 19 min without a block, a user asked twice, and the
@@ -1650,7 +2006,12 @@ def main():
 
         held_why = None
         if answer:
-            held_why = guard(answer)
+            try:
+                held_why = guard(answer)
+            except Exception as e:
+                # Unchecked is not "passed". And without this one odd draft would
+                # end the run before the state is saved, every run, for hours.
+                held_why = "the check itself failed (%s) -- a person has to read it" % type(e).__name__
             if not held_why and not live:
                 held_why = "shadow mode — nothing is posted yet"
 

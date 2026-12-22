@@ -6,6 +6,7 @@
 # Read-only: it signs nothing and writes only its own file.
 Description=PCoin BSC snapshot for the admin dashboard
 After=network-online.target
+OnFailure=pcoin-alert@%n.service
 Wants=network-online.target
 
 [Service]

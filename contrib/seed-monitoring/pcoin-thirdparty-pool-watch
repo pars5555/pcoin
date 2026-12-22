@@ -12,6 +12,8 @@ What it does: every run it reads each pool's public API and records what it
 sees. It alerts the ops channel ONCE per step -- first active pool, first
 hashrate, first block -- never on every run. An unreadable API is not a change
 (a failed read resolves nothing, CLAUDE.md 7.1): it is only noted in the journal.
+A step counts as said only when pcoin-notify exited 0; one it could not deliver is
+sent again by the next run, and this run exits 1.
 
     pcoin-thirdparty-pool-watch            normal run (timer)
     pcoin-thirdparty-pool-watch --dry-run  print what it sees and would send
@@ -78,15 +80,23 @@ def save(s):
 
 
 def send(dry, subject, body):
-    if dry or not os.path.isfile(NOTIFY):
+    """True only when the message is in the channel (or this is a dry run)."""
+    if dry:
         print("WOULD SEND:", subject, "|", body)
-        return
-    subprocess.run([NOTIFY, subject, body], timeout=60)
+        return True
+    try:
+        rc = subprocess.run([NOTIFY, subject, body], timeout=60).returncode
+    except (OSError, subprocess.SubprocessError) as e:
+        rc = type(e).__name__
+    if rc != 0:
+        print("delivery FAILED (%s), the next run sends it again: %s" % (rc, subject), file=sys.stderr)
+    return rc == 0
 
 
 def main():
     dry = "--dry-run" in sys.argv
     state = load()
+    failed = False
     for name, (api, page) in POOLS.items():
         try:
             r = reading(fetch(api))
@@ -106,18 +116,20 @@ def main():
         ]
         for key, now, words in steps:
             if now and not seen.get(key):
-                send(dry, "🟢 Independent pool: %s %s" % (name, words),
-                     "An independent PCoin pool is coming alive -- good for the chain, whose biggest "
-                     "risk is that our own pool finds most blocks.\n"
-                     "What to do: nothing now. If it keeps finding blocks (5 separate miners, blocks on 7 "
-                     "days within 30) it can qualify for the independent-pool bounty; check it before "
-                     "listing it anywhere.\n%s" % page)
-                if not dry:
+                if not send(dry, "🟢 Independent pool: %s %s" % (name, words),
+                            "An independent PCoin pool is coming alive -- good for the chain, whose biggest "
+                            "risk is that our own pool finds most blocks.\n"
+                            "What to do: nothing now. If it keeps finding blocks (5 separate miners, blocks on 7 "
+                            "days within 30) it can qualify for the independent-pool bounty; check it before "
+                            "listing it anywhere.\n%s" % page):
+                    failed = True
+                elif not dry:
                     seen[key] = int(time.time())
         seen["last"] = {"at": int(time.time()), "pools": pools, "hashrate": hr, "miners": miners, "blocks": blocks}
     if not dry:
         save(state)
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

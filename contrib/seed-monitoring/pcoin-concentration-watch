@@ -284,13 +284,23 @@ def ci95(k, n):
 
 
 def notify(subject, body, dry):
-    if dry or not os.path.isfile(NOTIFY):
+    """True only when the message is in the channel (or this is a dry run).
+
+    What the state file remembers as said moves on only then: a refused alert is
+    sent again by the next run instead of being "suppressed: unchanged" for hours.
+    """
+    if dry:
         print("--- would alert ---\n%s\n%s" % (subject, body))
-        return
+        return True
     try:
-        subprocess.run([NOTIFY, subject, body], timeout=60)
+        rc = subprocess.run([NOTIFY, subject, body], timeout=60).returncode
     except Exception as e:
-        print("notify failed: %s" % e, file=sys.stderr)
+        rc = "%s: %s" % (type(e).__name__, e)
+    if rc != 0:
+        # The journal is now the only place this text exists.
+        print("%s\n%s\nalert delivery FAILED (%s), the next run sends it again: %s"
+              % (subject, body, rc, subject), file=sys.stderr)
+    return rc == 0
 
 
 def load_state(path):
@@ -430,7 +440,7 @@ def main():
     state = load_state(a.state)
     now = time.time()
     remind_s = a.remind_hours * 3600
-    dirty = False
+    dirty = failed = False
 
     # Alert on the CONFIDENCE INTERVAL, not the point estimate. Waiting for the
     # midpoint to cross 50 means waiting until it is already comfortably past.
@@ -462,12 +472,14 @@ def main():
                     "nothing yet -- watch it. At 50% it becomes a real risk."),
                    top_addr or "?", reason, a.remind_hours)
             )
-            notify("%s One %s has %.0f%% of recent blocks (%s)"
-                   % ("\U0001F534" if level == "CRITICAL" else "\U0001F7E1",
-                      top_word, tp, "above 50%" if level == "CRITICAL" else "watch"),
-                   body, a.dry_run)
-            state["solo"] = {"level": level, "addr": top_addr, "value": tp, "at": now}
-            dirty = True
+            if notify("%s One %s has %.0f%% of recent blocks (%s)"
+                      % ("\U0001F534" if level == "CRITICAL" else "\U0001F7E1",
+                         top_word, tp, "above 50%" if level == "CRITICAL" else "watch"),
+                      body, a.dry_run):
+                state["solo"] = {"level": level, "addr": top_addr, "value": tp, "at": now}
+                dirty = True
+            else:
+                failed = True
         else:
             nxt = (state["solo"].get("at", 0) + remind_s - now) / 3600
             print("suppressed: unchanged (%.1f%% vs %.1f%% last sent); reminder in %.1fh"
@@ -475,15 +487,17 @@ def main():
     elif state.get("solo"):
         # The all-clear is a state change too, and the one people stop watching
         # for. It is sent exactly once, because the state that caused it is
-        # deleted in the same breath.
-        notify("\U0001F7E2 No single outside miner or pool dominates any more",
-               "The biggest one outside our pools now has %.1f%% of the last %d blocks (95%% range\n"
-               "%.0f-%.0f%%) -- below the %.0f%% warning line. It was %s at %.1f%%.\n"
-               "What to do: nothing."
-               % (tp, n, tlo, thi, a.warn,
-                  state["solo"].get("level"), state["solo"].get("value", 0.0)), a.dry_run)
-        del state["solo"]
-        dirty = True
+        # deleted as soon as it was delivered.
+        if notify("\U0001F7E2 No single outside miner or pool dominates any more",
+                  "The biggest one outside our pools now has %.1f%% of the last %d blocks (95%% range\n"
+                  "%.0f-%.0f%%) -- below the %.0f%% warning line. It was %s at %.1f%%.\n"
+                  "What to do: nothing."
+                  % (tp, n, tlo, thi, a.warn,
+                     state["solo"].get("level"), state["solo"].get("value", 0.0)), a.dry_run):
+            del state["solo"]
+            dirty = True
+        else:
+            failed = True
 
     # pp, not pool: `pool` is a COUNT of blocks and a.crit is a PERCENTAGE.
     # Comparing them fired this alert at 32.7% -- caught only because the alert
@@ -494,39 +508,45 @@ def main():
         if reason:
             who = ", ".join("%s on %s" % ("unknown" if c is None else c, name)
                             for name, c in pool_miner_counts())
-            notify("\U0001F7E1 Our pools found %.0f%% of recent blocks" % pp,
-                   "Our pools (%s) found *%.1f%%* of the last %d blocks (95%% range %.0f-%.0f%%).\n"
-                   "Miners connected right now: %s.\n"
-                   "Those are many independent miners, the biggest a few percent -- but the pool\n"
-                   "server decides what all of them build on, so %.0f%% of the network follows one\n"
-                   "operator (us), and if the pools go down that mining stops at once.\n"
-                   "Outside pools found %.1f%% and solo miners %.1f%% of the same blocks.\n"
-                   "What to do: nothing today. Only more mining outside our pools lowers this --\n"
-                   "there is a 500 PCN bounty for another pool.\n"
-                   "\u2014\n"
-                   "tech: blocks are ours when the coinbase pays our pools' fee address. "
-                   "Re-alert because: %s."
-                   % (", ".join(mine) or "none", pp, n, plo, phi, who, pp, op, sp, reason),
-                   a.dry_run)
-            state["pool"] = {"level": "WARNING", "addr": None, "value": pp, "at": now}
-            dirty = True
+            if notify("\U0001F7E1 Our pools found %.0f%% of recent blocks" % pp,
+                      "Our pools (%s) found *%.1f%%* of the last %d blocks (95%% range %.0f-%.0f%%).\n"
+                      "Miners connected right now: %s.\n"
+                      "Those are many independent miners, the biggest a few percent -- but the pool\n"
+                      "server decides what all of them build on, so %.0f%% of the network follows one\n"
+                      "operator (us), and if the pools go down that mining stops at once.\n"
+                      "Outside pools found %.1f%% and solo miners %.1f%% of the same blocks.\n"
+                      "What to do: nothing today. Only more mining outside our pools lowers this --\n"
+                      "there is a 500 PCN bounty for another pool.\n"
+                      "\u2014\n"
+                      "tech: blocks are ours when the coinbase pays our pools' fee address. "
+                      "Re-alert because: %s."
+                      % (", ".join(mine) or "none", pp, n, plo, phi, who, pp, op, sp, reason),
+                      a.dry_run):
+                state["pool"] = {"level": "WARNING", "addr": None, "value": pp, "at": now}
+                dirty = True
+            else:
+                failed = True
         else:
             nxt = (state["pool"].get("at", 0) + remind_s - now) / 3600
             print("ours: suppressed: unchanged (%.1f%% vs %.1f%% last sent); reminder in %.1fh"
                   % (pp, state["pool"].get("value", 0.0), max(0, nxt)))
     elif state.get("pool"):
-        notify("\U0001F7E2 Our pools are back under half of the blocks",
-               "Our pools now find *%.1f%%* of the last %d blocks (95%% range %.0f-%.0f%%).\n"
-               "More of the network is mined outside our pools -- the direction we want.\n"
-               "What to do: nothing."
-               % (pp, n, plo, phi), a.dry_run)
-        del state["pool"]
-        dirty = True
+        if notify("\U0001F7E2 Our pools are back under half of the blocks",
+                  "Our pools now find *%.1f%%* of the last %d blocks (95%% range %.0f-%.0f%%).\n"
+                  "More of the network is mined outside our pools -- the direction we want.\n"
+                  "What to do: nothing."
+                  % (pp, n, plo, phi), a.dry_run):
+            del state["pool"]
+            dirty = True
+        else:
+            failed = True
 
     if dirty and not a.dry_run:
         save_state(a.state, state)
 
-    return 0
+    # Non-zero only when an alert could not be delivered: a finding is a message,
+    # never a failed unit.
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

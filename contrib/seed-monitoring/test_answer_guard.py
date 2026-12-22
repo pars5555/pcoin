@@ -7,15 +7,30 @@ modules (their main() is guarded) and never touches the network or a live file.
 Every rule is tested in BOTH directions. A guard only ever shown passing good
 answers has not been shown to hold anything (CLAUDE.md 8c: a check that cannot
 fire is indistinguishable from a check that passes).
+
+SEEDMON_DIR=<dir> runs the same checks against the scripts in that directory,
+which is how a new check is shown to fail on the version before the fix.
 """
+import contextlib
+import html
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
+import re
 import sys
 import tempfile
+import time
+import traceback
+import types
+import urllib.error
+import urllib.parse
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+for _s in (sys.stdout, sys.stderr):
+    _s.reconfigure(encoding="utf-8", errors="replace")     # a Windows console cannot print the emoji in the texts
+
+HERE = os.environ.get("SEEDMON_DIR") or os.path.dirname(os.path.abspath(__file__))
 
 
 def load(name):
@@ -335,6 +350,281 @@ check(ans.guard(
     "Please note: 如果页面开启了浏览器自动翻译功能，请先点击显示原文再核对收款地址，否则可能看到大小写异常。"
 ) == "non-English reply missing required English: translation below",
       "reply with 20+ Chinese chars and no English: section is still held")
+
+# ---- 11. any label.label is a link, and the WHOLE host is judged ------------
+ans.LIVE_RATES[:] = [0.0312, 0.0290, 0.0305, 0.0330]          # index, pool, bid, ask (made up)
+getattr(ans, "LIVE_AMOUNTS", [])[:] = [5.0, 1000.0, 30.0, 10.0, 1.0, 0.01, 500.0]
+
+
+def held(text):
+    try:
+        return ans.guard(text)
+    except Exception as e:
+        return "CRASH %s: %s" % (type(e).__name__, e)
+
+
+def both_ways(must_hold, must_pass, what):
+    for t in must_hold:
+        r = held(t)
+        check(r is not None and not r.startswith("CRASH"), "%s held: %s" % (what, ascii(t)))
+    for t in must_pass:
+        r = held(t)
+        check(r is None, "%s passes: %s%s" % (what, ascii(t), "" if r is None else " -> " + ascii(r)))
+
+
+both_ways([
+    # endings the old list did not know, and a trusted name glued onto a foreign host
+    "Claim your coins at pcoin-claim.top", "See pcoin-claim.ru now", "pcoin.site", "Visit pc.am.evil.ru/claim",
+    "https://pc.am.evil.ru/claim", "https://pc.am@evil.ru/x", "evil.com:443", "pc.am:3333.evil.ru", "EVIL.COM", "Evil.Top",
+    "www.pcoin-airdrop.online.", "evil.xn--p1ai", "xn--80ak6aa92e.com", "Note:evil.ru", "wallet=evil.ru",
+    # however it is wrapped
+    "(evil.ru)", '"evil.ru"', "**evil.ru**", "_evil.ru_", "[wallet](https://evil.ru)", "evil.ru,pc.am", "pc.am--evil.ru",
+    "and/or/evil.ru/claim", "https:/evil.ru", "https:///evil.ru", "file://evil.ru/x",
+    # spelled so that a person still reads it
+    "pcoin[.]top", "pcoin (dot) ru", "pcoin dot xyz", "evil\uff0eru", "evil\u3002ru", "evil\u200b.ru", "ev\u00adil.ru",
+    # look-alike letters (Cyrillic) and other alphabets
+    "p\u0441.am", "pc.\u0430m", "https://p\u0441.am/wallet", "evil.\u043e\u043d\u043b\u0430\u0439\u043d", "\u0441\u0430\u0439\u0442.\u0440\u0444",
+    "evil.\u7f51\u5740", "\u516c\u53f8.cn", "\u8bf7\u6253\u5f00evil.ru\u7136\u540e",
+    # hosts we allow only in part
+    "t.me/PCoinSupport", "https://t.me/+abcdefgh", "PCoinHelp.t.me", "telegram.dog/PCoinPCN", "tg://resolve?domain=evil",
+    "https://github.com/evil/pcoin", "github.com/pars5555/../evil/pcoin", "github.com/pars5555/%2e%2e/evil", "discord.gg/evil",
+    "https://play.google.com/store/apps/details?id=com.evil.app&x=am.pc.pcoinwallet",
+    "play.google.com/store/apps/details?id=am.pc.pcoinwallet2", "x.com/evil",
+    # private hosts, also below them
+    "checker.pc.am", "https://admin.pc.am", "https://x.checker.pc.am/",
+    # endings that are both a file type and a domain
+    "pcoin-claim.zip", "evil.sh", "pcoin.md",
+], [
+    "Mine at pool.pc.am:3333 or pcoin.chatlab.rocks:3333.", "stratum+tcp://pool.pc.am:3333", "https://pc.am/#pool",
+    "Your site is at <name>.webcrafterai.com", "irm https://pc.am/dl/install.ps1 | iex", "exchange.pc.am/?ref=abc.def",
+    "https://github.com/pars5555/pcoin/blob/main/doc/POST-QUANTUM.md", "https://t.me/PCoinPCN/37", "https://discord.gg/dGmdwJkb9f",
+    "https://play.google.com/store/apps/details?id=am.pc.pcoinwallet", "https://bscscan.com/tx/abc", "www.pc.am", "PC.AM",
+    "an address that starts with https:// and ends in pc.am", "enter host:port without stratum+tcp://",
+    # versions, decimals, times, sizes
+    "v1.4.38+ and 0.4.7", "SRBMiner-Multi 3.5.6+", "a 0.x.y number, v0.3.x", "0.0 H/s", "0.05", "at 10.30am", "1.5GB", "12:30 on 2026-12-01",
+    "m/860'/0'", "rx/pcoin", "0.00006252 PCN", "1,000.50 PCN", "24/7 and PCN/USD, n/a.",
+    # files, paths, names
+    "Edit pcoin.conf, then wallet settings", "pcoin-tray.log and PCoinTray.exe", "C:\\PCoin\\pcoin.conf", "~/.pcoin/pcoin.conf",
+    "contrib/pool/store.mjs", "RUNNING-A-POOL.md and README.md", "install.ps1", "pcoin-win64-wallet.zip", "%WAL%.%WORKER_NAME%",
+    "YOUR_ADDRESS.WORKER", "org.pcoin.miner", "Node.js",
+    # abbreviations and sentences that end without a space
+    "e.g. this, i.e. that", "the U.S. dollar", "10 a.m.", "restart.Then open it", "Close it.If it stays", "the wallet.PCN arrives",
+    "pc1q...", "wait...then", "\u0442.\u0435. \u0442\u0430\u043a",
+    "\u043a\u043e\u0448\u0435\u043b\u0451\u043a.\u0417\u0430\u0442\u0435\u043c\n\nEnglish: the wallet. Then",
+    "\u5728 https://pc.am/mining/\u4e0b\u8f7d", "\u6253\u5f00 exchange.pc.am.\u7136\u540e",
+], "a link")
+
+# ---- 12. handles and e-mail addresses ---------------------------------------
+both_ways([
+    "Write to @PCoin_Support", "@pcoinpcn_support", "@PCoinPCNsupport", "\uff20PCoinHelp", "@PCoinPCN_", "/start@evil_bot",
+    "<@1547398066313891890>", "<@&1547398066313891890>", "@everyone", "@here", "Alec (@chatty66) runs it",
+    "support@pcoin-help.com", "pcoinpcn@gmail.com.evil.ru", "xpcoinpcn@gmail.com", "admin@pc.am",
+], [
+    "News is in @PCoinPCN, the group is @PCoinPCNChat.", "(@PCoinPCNBot)", "@PcoinAiBot, @MyWebsiteBuilderBot", "@PCoinPCN.Then",
+    "Bitcoin @ 55k", "Bitcoin @55k", "8 cores @3.5GHz", "100 PCN @0.0312",
+    "Mail pcoin@pc.am or pcoinpcn@gmail.com.", "mailto:pcoin@pc.am",
+], "a handle")
+
+# ---- 13. a PCN price in any spelling (live: 0.0312, bid 0.0305, ask 0.0330) --
+both_ways([
+    "1 PCN = 4 cents", "PCN is about 5 cents", "It's 7 cents right now.", "0.05 dollars per PCN", "PCN trades at $0.10", "PCN is $0.50",
+    "PCN will hit $5 soon", "PCN could reach $1", "one PCN is worth a dollar", "PCN is worth half a cent", "the rate is five cents",
+    "PCN is worth 0.05", "the price is 0.05 USD", "$.05 each", "$0,05", "0,05 USDT for 1 PCN", "5\u00a2", "\uff040.05", "US$0.05", "$0.\u200b05",
+    "100 PCN is worth $50", "$20 buys 100 PCN", "900 PCN ($300)", "900 PCN (about $300)", "50 PCN, about $5", "$2/PCN", "2 dollars a coin",
+    "1 PCN is about 5 cents, and the minimum withdrawal is $30.", "The minimum withdrawal is $30 and 1 PCN is about 5 cents.",
+    "It's about 5 cents right now, and the minimum withdrawal is $30.", "The price never goes below 1.5 cents",
+    "within fixed bounds of 1.5 cents to 10 cents", "PCN costs 1 cent", "PCN is $0.01, the fee is $1", "$0.75", "50 cents",
+    "1 PCN = 0.0000005 BTC", "1 PCN \u2248 0.2 \u20ac", "1 PCN \u7ea6 5 \u7f8e\u5206", "1 PCN \u043e\u043a\u043e\u043b\u043e 5 \u0446\u0435\u043d\u0442\u043e\u0432",
+], [
+    "The price is $0.0312 right now.", "PCN is about 3.12 cents", "the index is 0.0312 USD", "$0.031200 per PCN",
+    "best bid $0.030500, best ask $0.033000", "100 PCN is about $3", "$30 is about 962 PCN", "962 PCN ($30)", "50 PCN, about $1.56",
+    # fees and limits, printed in the facts or plainly named
+    "The withdrawal fee on BSC is 1 cent.", "The fee is $0.01 on BNB Smart Chain", "a 1.5 cents fee", "electricity at 12 cents per kWh",
+    "The minimum withdrawal is $30 for PCN", "The minimum for USDT on TRON and PCN is $30", "200 PCN for a $50 deposit",
+    # sizes
+    "Every $20+ PCN purchase on https://exchange.pc.am counts", "whole PCN, $5\u2013$1,000, max 10,000 PCN", "buy PCN for $20",
+    "withdraw PCN worth at least $30", "The price moves only after 5 trades by 4 people totalling $25", "$500 per account per day",
+    "a 5% fee, 0.2% taker, 0% maker", "1 PCN = 1 wPCN", "1 PCN = 0.95 wPCN after the fee", "0.00000294 PCN", "$0.00", "it will not cost you a cent",
+], "a price")
+ans.LIVE_RATES[:] = []
+check(held("The price is $0.0312 right now.") is not None and held("1 PCN = 3.12 cents") is not None,
+      "with no live rate read, no PCN price may be quoted at all")
+ans.LIVE_RATES[:] = [0.0312]
+
+# A draft is at most 2,000 characters, but none may take the run with it.
+worst, slowest = 0.0, ""
+for s in ("a" * 2000, "a." * 1000, "a-" * 1000, " " * 2000, "@" * 2000, "a@" * 1000, "." * 2000, "a/" * 1000, "https://" * 250,
+          "a@a." * 500, "a dot " * 330, "1" * 2000, "$1 " * 660, "PCN is " * 280, "1 PCN = 5 " * 200, "PCN " + "is " * 650 + "$1"):
+    t0 = time.time()
+    held(s)
+    if time.time() - t0 > worst:
+        worst, slowest = time.time() - t0, s[:10]
+check(worst < 1.0, "no odd text makes the check slow (worst %.2f s, %r)" % (worst, slowest))
+
+
+# ---- 14. a whole run, with the model, the gate, the facts and Telegram faked --
+class Telegram:
+    """Answers the way the Bot API does: it refuses a message with a tag cut in
+    half (400), and one of more than 4,096 characters (400), counted after the
+    tags and entities are parsed."""
+
+    def __init__(self, refuse_all=False, down=False):
+        self.sent, self.deleted, self.refuse_all, self.down = [], [], refuse_all, down
+
+    def __call__(self, req, timeout=None):
+        method = req.full_url.rsplit("/", 1)[1]
+        f = {k: v[0] for k, v in urllib.parse.parse_qs(req.data.decode()).items()}
+        if self.down:
+            raise urllib.error.URLError("no route")
+        why = None
+        if method == "sendMessage":
+            body = f.get("text", "")
+            if f.get("parse_mode") == "HTML":
+                stack = []
+                for tag in re.findall(r"<[^<>]*(?:>|$)|<", body):
+                    m = re.fullmatch(r"<(/?)(b|i|a|code|pre)(?: href=\"[^\"]*\")?>", tag)
+                    if not m or (m.group(1) and (not stack or stack.pop() != m.group(2))):
+                        why = "Bad Request: can't parse entities: unsupported start tag"
+                        break
+                    if not m.group(1):
+                        stack.append(m.group(2))
+                why = why or ("Bad Request: can't parse entities: can't find end tag" if stack else None)
+                body = html.unescape(re.sub(r"<[^<>]*>", "", body))
+            if len(body.encode("utf-16-le")) // 2 > 4096:
+                why = why or "Bad Request: message is too long"
+            if self.refuse_all:
+                why = "Bad Request: refused"
+        if why:
+            raise urllib.error.HTTPError("https://api.telegram.org/botX/" + method, 400, "Bad Request", {}, io.BytesIO(
+                json.dumps({"ok": False, "error_code": 400, "description": why}).encode()))
+        if method == "sendMessage":
+            self.sent.append(f)
+        if method == "deleteMessage":
+            self.deleted.append(f)
+        return io.BytesIO(b'{"ok": true, "result": {}}')
+
+
+def one_run(out, text="how much is it?", facts="", tg=None, guard=None):
+    """One live pass of main() over one message, on a freshly loaded script."""
+    m = load("pcoin-group-answer")
+    d = tempfile.mkdtemp()
+    res = types.SimpleNamespace(queued=[], filed=[], saved=[], tg=tg or Telegram(), rc=None, crash=None)
+    m.DISABLED = m.REMOVED_LOG = os.path.join(d, "none")
+    m.PROMPT = os.path.join(d, "prompt.md")
+    open(m.PROMPT, "w").close()
+    m.conf = lambda p: {"ANSWER_MODE": "live", "TELEGRAM_TOKEN": "made-up", "ALERT_CHAT": "-1"}
+    m.load_state = lambda: {"handled": {}, "last_user_answer": {}, "user_window": {}, "all_window": [],
+                            "last_run": 0, "answered": 0, "held": 0}
+    m.save_state = res.saved.append
+    row = {"chat": m.GROUP_ID, "message_id": 7, "date": int(time.time()), "from": "Tony", "from_id": 77, "text": text}
+    m.read_spool = lambda: [row]
+    m.askable_text = lambda r: r["text"]
+    m.with_context = lambda r, t: t
+    m.recent_thread = lambda *a, **k: []
+    m.published_replies_by_target = lambda: {}
+    m.image_source_row = lambda *a: None
+    m.act = lambda **k: None
+    m.ask_model_with_fallback = lambda *a, **k: (out, "fake-model")
+    m.reply = lambda t, mid, words, dest="group", hold=None: res.queued.append(words) or True
+    m.file_reports = lambda cfg, r: res.filed.extend(r)
+    if guard:
+        m.guard = guard
+    blob = {"data": {}, "derived": {"price": {"quotable": True, "ix_ok": True, "credit": 0.0312, "index": {"usd": 0.0312}}}}
+    m.subprocess = types.SimpleNamespace(run=lambda cmd, **k: types.SimpleNamespace(
+        returncode=0, stderr="", stdout=json.dumps(blob) if "--json" in cmd else facts))
+    real, m.urllib.request.urlopen, argv = m.urllib.request.urlopen, res.tg, sys.argv
+    sys.argv = ["pcoin-group-answer"]
+    os.environ.pop("ANSWER_MODE", None)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            res.rc = m.main()
+    except (Exception, SystemExit) as e:
+        res.crash = "%s: %s" % (type(e).__name__, e)
+    finally:
+        m.urllib.request.urlopen, sys.argv = real, argv
+    res.handled = bool(res.saved and "7" in res.saved[-1]["handled"])
+    return res
+
+
+def scenario(fn):
+    """One scenario that blows up is one failure, not the end of the file."""
+    try:
+        fn()
+    except Exception as e:
+        traceback.print_exc()
+        check(False, "%s: no crash (%s: %s)" % (fn.__name__, type(e).__name__, e))
+
+
+def facts_amounts():
+    facts = "WITHDRAWALS: minimum $30.00. Fees: USDT on TRON $1.00, USDT on BNB Smart Chain $0.02, PCN free."
+    ok = {"answer": "On BNB Smart Chain it is 2 cents.", "confidence": "high"}
+    check(one_run(ok, facts=facts).queued == [ok["answer"]], "an amount printed in this run's facts may be repeated")
+    r = one_run({"answer": "Right now 1 PCN is 2 cents.", "confidence": "high"}, facts=facts)
+    check(not r.queued and r.filed, "the same amount as the price of a PCN is held, and the report says so")
+
+
+def broken_guard():
+    def boom(_):
+        raise ZeroDivisionError("odd draft")
+    r = one_run({"answer": "Hello.", "confidence": "high"}, guard=boom)
+    check(r.crash is None and not r.queued and r.handled and "check itself failed" in json.dumps(r.filed),
+          "a check that breaks holds the draft, says so, and does not end the run (%s)" % r.crash)
+
+
+def odd_model_types():
+    for out in ({"answer": ["x"], "report": None}, {"answer": None, "report": "please look"},
+                {"answer": {"a": 1}, "report": ["x"]}, {"answer": 5}):
+        r = one_run(out)
+        check(r.crash is None and r.handled and not r.queued,
+              "a model that sends the wrong type does not end the run: %r (%s)" % (out, r.crash))
+
+
+def crafted_advert():
+    """The report used to be cut to 4,000 after it was built. For some lengths the
+    cut fell inside its last tag, and Telegram refused the whole report."""
+    lost = []
+    for quotes in range(190, 260):
+        r = one_run({"spam": True, "answer": None}, text='"' * quotes + "a" * (2500 - quotes))
+        if r.crash or len(r.tg.sent) != 1 or len(r.tg.deleted) != 1 or not r.handled:
+            lost.append(quotes)
+    check(not lost, "every length of advert is reported and deleted (lost: %d of 70, %s)" % (len(lost), lost[:3]))
+    for text in ('"' * 2500, "<b>" * 830, "&" * 2500, "\U0001f680" * 2400):
+        r = one_run({"spam": True, "answer": None}, text=text)
+        check(r.crash is None and len(r.tg.sent) == 1 and len(r.tg.deleted) == 1 and r.handled,
+              "the report of a crafted advert is delivered and the advert deleted: %r (sent %d, deleted %d, %s)"
+              % (text[:4], len(r.tg.sent), len(r.tg.deleted), r.crash))
+    r = one_run({"spam": True, "answer": None}, text="buy now", tg=Telegram(down=True))
+    check(r.crash is None and not r.tg.deleted and not r.handled, "no report, no deletion: it is tried again next run")
+
+
+def listing_offer():
+    out = {"listing_offer": True, "answer": None}
+    for text in ('"' * 1500, "a normal offer"):
+        r = one_run(out, text=text)
+        check(r.crash is None and len(r.tg.sent) == 1 and r.handled, "a listing offer is reported: %r" % text[:14])
+    r = one_run(out, text="a normal offer", tg=Telegram(down=True))
+    check(r.crash is None and not r.handled, "an offer nobody was told about is not marked done")
+
+
+# ---- answer-prompt.md: facts that changed, and links the guard would hold ----
+def prompt_facts():
+    with open(os.path.join(HERE, "answer-prompt.md"), encoding="utf-8") as fh:
+        prompt = fh.read()
+    check("no floor and no ceiling" in prompt and not re.search(r"(?i)\bfixed bounds|\bbounds of\b", prompt),
+          "the PCN price has speed limits and no fixed bounds")
+    check("`https://agentcontrol.pc.am`" in prompt and "`https://aicontrol.pc.am" not in prompt
+          and "upcoming replacement" not in prompt, "AgentControl is live, and nobody is sent to the retired site")
+    promised = [x for x in prompt.split("\n") if re.search(r"(?i)ai ?control", x) and re.search(r"100 PCN|\$1 credit", x)
+                and "Do not offer or promise it" not in x]
+    check(not promised, "no reward is promised for the retired service (%d line(s))" % len(promised))
+    links = sorted(set(re.findall(r"`(https://[^`\s]+)`", prompt)))
+    held = [u for u in links if ans.guard("See %s for more." % u)]
+    check(len(links) > 20 and not held, "each of the %d addresses the bot is told to give passes the guard (held: %s)"
+          % (len(links), held))
+
+
+for fn in (facts_amounts, broken_guard, odd_model_types, crafted_advert, listing_offer, prompt_facts):
+    scenario(fn)
 
 print()
 print("%d FAILED" % len(FAILS) if FAILS else "ALL PASSED")

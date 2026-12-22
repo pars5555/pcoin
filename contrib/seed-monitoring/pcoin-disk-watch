@@ -27,6 +27,12 @@
 # is worse than not having sent it. This alerts when a filesystem CROSSES a
 # threshold in either direction, and stays silent while it sits still.
 #
+# A CHANGE IS RECORDED ONLY ONCE THE ALERT WAS DELIVERED. The state file is what
+# keeps the same alert from being sent twice, so writing it after a failed send
+# meant "this disk is at 93%" was said to nobody and never again. Now the old
+# state stays, the next run finds the same change, and this run exits 2: the
+# check did not do its job (1 would read as "the disk is filling up").
+#
 # "I COULD NOT CHECK" IS ITS OWN STATE. An unreadable df is not a healthy disk.
 # It resolves to `unknown`, which alerts once on entry and never collapses into
 # ok -- the CLAUDE.md 7.1 rule applied to the one number that decides whether
@@ -139,23 +145,28 @@ if [ "$DRY" = 1 ]; then
   exit 0
 fi
 
+DELIVERED=1
 if [ -n "$ALERTS" ]; then
   # The figures go in the BODY. pcoin-notify dedupes on the message text for
   # REPEAT_HOURS, so a body that is byte-identical day to day gets swallowed --
   # the percentages are what make a genuine change distinguishable from a repeat.
-  if [ -x "$NOTIFY" ]; then
-    "$NOTIFY" "PCoin disk: $HOST" "Disk state changed on $HOST:
+  if [ ! -x "$NOTIFY" ]; then
+    DELIVERED=0
+    log "alert NOT delivered, there is no notifier at $NOTIFY; the next run tries again:$(echo "$ALERTS" | tr '\n' ' ')"
+  elif "$NOTIFY" "PCoin disk: $HOST" "Disk state changed on $HOST:
 $ALERTS
 
-All filesystems:$SUMMARY" || log "notifier failed; alert not delivered"
+All filesystems:$SUMMARY"; then
+    log "alerted:$(echo "$ALERTS" | tr '\n' ' ')"
   else
-    log "no notifier at $NOTIFY -- alert NOT delivered:$ALERTS"
+    DELIVERED=0
+    log "alert NOT delivered, the notifier failed; the next run tries again:$(echo "$ALERTS" | tr '\n' ' ')"
   fi
-  log "alerted:$(echo "$ALERTS" | tr '\n' ' ')"
 else
   log "all filesystems within thresholds ($(echo "$SUMMARY" | grep -c '\[') checked)"
 fi
 
+[ "$DELIVERED" = 1 ] || exit 2
 printf '%s\n' "$NEWSTATE" | grep -v '^$' > "$STATE.tmp" 2>/dev/null \
   && mv "$STATE.tmp" "$STATE" 2>/dev/null || log "could not persist state to $STATE"
 exit 0

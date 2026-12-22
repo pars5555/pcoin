@@ -1,0 +1,14 @@
+[Unit]
+Description=PCoin: copy pc.am/contact/ messages to admin.pc.am
+After=network-online.target
+OnFailure=pcoin-alert@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/pcoin-contact-sync
+Nice=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadOnlyPaths=/etc/pcoin/jobs-report.conf /var/lib/pcoin-contact

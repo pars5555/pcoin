@@ -1,0 +1,8 @@
+[Unit]
+Description=Alert if any pcoin backup is stale
+# The check says so itself when a copy is old; this is for the check breaking.
+OnFailure=pcoin-alert@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/pcoin-backup-pull check

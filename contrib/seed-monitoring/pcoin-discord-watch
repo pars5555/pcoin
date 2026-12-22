@@ -10,7 +10,7 @@ discord ... message approval is only should be in telegram". So this writes
 Discord messages into the SAME spool pcoin-group-watch writes, pcoin-group-answer
 drafts an answer exactly as it does for Telegram, and the draft goes through
 pcoin-approve -- to the owner's Telegram DM -- before anything reaches Discord.
-Nothing here posts to Discord at all.
+The one thing this posts there itself is the card with our links.
 
 WHY REST POLLING AND NOT THE GATEWAY. A websocket client is a long-running
 process that must reconnect, resume and heartbeat, and one that dies quietly
@@ -18,7 +18,12 @@ reads exactly like a quiet server. A timer calling GET /messages?after=<id>
 mirrors how getUpdates is used next door, and at this community's volume it is
 nowhere near a rate limit.
 
-FOUR THINGS THAT WOULD BREAK IT, EACH GUARDED:
+FIVE THINGS THAT WOULD BREAK IT, EACH GUARDED:
+
+  A RUN THAT COULD NOT LOOK IS NOT A QUIET SERVER. When no channel can be read
+  the run fails. Until 2026-12-22 every failed read was skipped one by one and
+  the run was recorded as good, so a revoked token would have looked like peace,
+  and neither of the two alarms at the bottom of this file could ever fire.
 
   NO HISTORY FLOOD. On the first run for a channel the cursor is set to the
   newest message and nothing is spooled. Otherwise installing this would draft
@@ -37,10 +42,12 @@ FOUR THINGS THAT WOULD BREAK IT, EACH GUARDED:
   Discord's own message, never with request headers.
 """
 import html
+import http.client
 import ipaddress
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 import urllib.error
@@ -94,6 +101,8 @@ def load_state():
     s.setdefault("seen", 0)
     s.setdefault("last_run", 0)
     s.setdefault("empty_alerted", 0)
+    if not isinstance(s.get("spooled"), dict):
+        s["spooled"] = {}
     if not isinstance(s.get("members"), dict):
         s["members"] = {}
     return s
@@ -119,18 +128,31 @@ class TransientError(RuntimeError):
 # Discord's own API paged the ops channel. The timer fires again in 25 s.
 QUIET_SECONDS = int(os.environ.get("DISCORD_WATCH_QUIET_SECONDS", "900"))
 
+# How long one run may go on asking Discord. The unit kills it at 120 s, and a
+# killed run saves nothing: not what it had read, and not since when Discord has
+# been failing, which is what the alarm above counts from.
+RUN_SECONDS = int(os.environ.get("DISCORD_WATCH_RUN_SECONDS", "80"))
+STARTED = time.monotonic()
 
-def dc_get_soft(token, path):
+
+def utc(t):
+    return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(t or 0))
+
+
+def dc_get_soft(token, path, errors=None):
     """dc_get, but a channel we cannot read is skipped rather than fatal.
 
     Returns None on failure, which callers must treat as "unknown, try again
     next run" -- never as "no messages". The cursor is not advanced on a None,
-    so nothing is lost, it is only delayed by 25 seconds.
+    so nothing is lost, it is only delayed by 25 seconds. The error goes into
+    `errors`: one channel is a detail, all of them is an alarm.
     """
     try:
         return dc_get(token, path)
     except Exception as e:                                   # noqa: BLE001
         print("  %s unreadable (%s)" % (path.split("?")[0], type(e).__name__), file=sys.stderr)
+        if errors is not None:
+            errors.append(e)
         return None
 
 
@@ -140,8 +162,11 @@ def dc_get(token, path, tries=3):
         "User-Agent": "DiscordBot (https://pc.am, 1.0) pcoin-discord-watch"})
     last = None
     for attempt in range(tries):
+        left = STARTED + RUN_SECONDS - time.monotonic()
+        if left <= 0:
+            raise last or TransientError("Discord is too slow, no time left in this run")
         try:
-            with urllib.request.urlopen(req, timeout=30) as r:
+            with urllib.request.urlopen(req, timeout=min(30, left)) as r:
                 return json.loads(r.read().decode("utf-8", "replace"))
         except urllib.error.HTTPError as e:
             try:
@@ -152,9 +177,12 @@ def dc_get(token, path, tries=3):
             if e.code < 500 and e.code != 429:
                 # 401/403/404 are configuration, not weather: alert at once.
                 raise RuntimeError(msg)
-            last = TransientError(msg)
-        except urllib.error.URLError as e:
-            last = TransientError("Discord unreachable (%s)" % type(e.reason).__name__)
+            # Without Discord's own words: a 429 names another wait every time,
+            # and pcoin-notify only drops a repeat that is the same text.
+            last = TransientError("Discord HTTP %d on %s" % (e.code, path.split("?")[0]))
+        except (OSError, http.client.HTTPException, ValueError) as e:
+            # URLError is an OSError. The others come while the answer is read.
+            last = TransientError("Discord unreachable (%s)" % type(getattr(e, "reason", e)).__name__)
         time.sleep(2 ** attempt)
     raise last
 
@@ -205,6 +233,53 @@ def image_url(m):
     return None
 
 
+def tg_len(s):
+    """Length the way Telegram counts it: UTF-16 units, so an emoji is two."""
+    return len(s.encode("utf-16-le", "replace")) // 2
+
+
+def esc_fit(text, room):
+    """Escaped for Telegram's HTML and at most `room` long, counted AFTER escaping."""
+    out, used = [], 0
+    for ch in str(text):
+        e = html.escape(ch)
+        used += tg_len(e)
+        if used >= room:
+            return "".join(out) + "\u2026"
+        out.append(e)
+    return "".join(out)
+
+
+def tg_report(tg_token, alert_chat, top, text, tail, notice):
+    """One message to the private channel. True once it is there, in whatever form.
+
+    A 400 is about THIS text and would be the same on every later run, with the
+    cursor of its channel standing in front of it for good. So the same words go
+    again without HTML, and then `notice`: one fixed line with nothing in it that
+    a stranger wrote. Anything else (no network, 429, 5xx) is False: the cursor
+    stays and the next run tries again.
+    """
+    body = top + esc_fit(text, 3900 - tg_len(top) - tg_len(tail)) + tail
+    plain = re.sub(r'<a href="([^"]*)">([^<]*)</a>', r"\2: \1", body)
+    plain = html.unescape(re.sub(r"<[^<>]*>", "", plain))[:1900]
+    for fields in ({"text": body, "parse_mode": "HTML"}, {"text": plain}, {"text": notice}):
+        data = urllib.parse.urlencode(dict(fields, chat_id=alert_chat, disable_web_page_preview="true")).encode()
+        code, why = None, "not ok"
+        try:
+            with urllib.request.urlopen(urllib.request.Request(
+                    "https://api.telegram.org/bot%s/sendMessage" % tg_token, data=data), timeout=30) as r:
+                if json.load(r).get("ok"):
+                    return True
+        except urllib.error.HTTPError as e:
+            code, why = e.code, "HTTP %d" % e.code
+        except (OSError, http.client.HTTPException, ValueError) as e:
+            why = type(e).__name__
+        print("  telegram did not take it: %s" % why, file=sys.stderr)
+        if code != 400:
+            break
+    return False
+
+
 def relay(tg_token, alert_chat, guild, channel, m, urgent):
     """Tell the private ops channel, exactly as the Telegram watcher does."""
     if DRY:
@@ -212,23 +287,34 @@ def relay(tg_token, alert_chat, guild, channel, m, urgent):
         return True
     head = ("🆘 <b>PCoin Discord — someone needs help</b>" if urgent
             else "💬 <b>PCoin Discord</b>")
-    body = ("%s\n<b>%s</b>\n%s\n\n<a href=\"https://discord.com/channels/%s/%s/%s\">open the message</a>"
-            % (head, html.escape(who(m)), html.escape(describe(m)[:1200]), guild, channel, m["id"]))
-    data = urllib.parse.urlencode({"chat_id": alert_chat, "parse_mode": "HTML",
-                                   "disable_web_page_preview": "true", "text": body}).encode()
-    try:
-        with urllib.request.urlopen(urllib.request.Request(
-                "https://api.telegram.org/bot%s/sendMessage" % tg_token, data=data), timeout=30) as r:
-            return bool(json.load(r).get("ok"))
-    except (urllib.error.URLError, OSError, ValueError) as e:
-        print("  relay failed: %s" % type(e).__name__, file=sys.stderr)
-        return False
+    link = "https://discord.com/channels/%s/%s/%s" % (guild, channel, m["id"])
+    return tg_report(tg_token, alert_chat, "%s\n<b>%s</b>\n" % (head, esc_fit(who(m), 600)), describe(m)[:1200],
+                     "\n\n<a href=\"%s\">open the message</a>" % link,
+                     "Somebody wrote something on Discord that Telegram will not let me show here: %s" % link)
 
 
 def notify_ops(subject, body):
+    """True when pcoin-notify says the message is in the channel."""
     n = "/usr/local/bin/pcoin-notify"
-    if not DRY and os.access(n, os.X_OK):
-        os.spawnv(os.P_NOWAIT, n, [n, subject, body])
+    if DRY or not os.access(n, os.X_OK):
+        return False
+    try:
+        return subprocess.run([n, subject, body], timeout=40, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def clean(o):
+    """Half an emoji (a lone surrogate) cannot be written as UTF-8, so one would
+    break every later step. It becomes a question mark."""
+    if isinstance(o, str):
+        return o.encode("utf-8", "replace").decode("utf-8")
+    if isinstance(o, list):
+        return [clean(x) for x in o]
+    if isinstance(o, dict):
+        return {k: clean(v) for k, v in o.items()}
+    return o
 
 
 def spool(row):
@@ -258,6 +344,9 @@ LINK_CMD_RE = re.compile(
     r"^[!/](links?|community|join|discord|channel|group|tg|telegram|help|start|buy)\b",
     re.I
 )
+# The same without a slash, when the bot is called by name and that is all.
+LINK_WORD_RE = re.compile(r"^(links?|community|discord|channel|group|tg|telegram|website)\W*$", re.I)
+CARD_PRIVATE_SECONDS = 86400
 
 
 def dc_post_message(token, channel_id, content, reply_to=None):
@@ -284,23 +373,31 @@ def dc_post_message(token, channel_id, content, reply_to=None):
 
 
 def answer_community_discord(token, channel_id, m, st, app_id=None, is_dm=False):
-    """If m asks for links/community, DMs the bot, or mentions the bot, reply directly."""
-    text = (m.get("content") or "").strip()
-    is_cmd = bool(LINK_CMD_RE.match(text))
-    mentions_bot = False
-    if app_id:
-        if ("<@%s>" % app_id) in text or ("<@!%s>" % app_id) in text:
-            mentions_bot = True
-    for ment in m.get("mentions") or []:
-        if app_id and str(ment.get("id")) == str(app_id):
-            mentions_bot = True
+    """Send our links to somebody who asks for them. True when that was ALL.
 
-    if not is_dm and not is_cmd and not mentions_bot:
+    Asking is a command, or the bot's name with nothing else to it; that is
+    finished here. "@bot my withdrawal did not arrive" is a question. It used to
+    get this card and count as answered, and so did every reply to the bot, since
+    Discord lists the bot as mentioned there: nobody ever saw them. Whatever has
+    words of its own goes on to the ops channel and the answer bot. A private
+    message gets the card as well, once a day, as on Telegram.
+    """
+    text = (m.get("content") or "").strip()
+    rest = re.sub(r"<@!?%s>" % re.escape(str(app_id)), " ", text).strip() if app_id else text
+    cmd = LINK_CMD_RE.match(rest)
+    if cmd:
+        only_links = not re.search(r"\w", rest[cmd.end():])
+    else:
+        only_links = rest != text and bool(not re.search(r"\w", rest) or LINK_WORD_RE.match(rest))
+    if m.get("attachments") or m.get("sticker_items"):
+        only_links = False
+
+    if not is_dm and not cmd and not only_links:
         return False
 
     now = time.time()
     last = st.setdefault("community_last", {})
-    cooldown = 10 if is_dm else 20
+    cooldown = 20 if not is_dm else 10 if cmd or only_links else CARD_PRIVATE_SECONDS
     last_time = float(last.get(str(channel_id), 0))
     if now - last_time < cooldown:
         return False   # Already answered recently: stay quiet, but let the
@@ -311,14 +408,14 @@ def answer_community_discord(token, channel_id, m, st, app_id=None, is_dm=False)
     if DRY:
         print("  [dry-run] would answer community links in Discord channel %s for message %s"
               % (channel_id, m.get("id")))
-        return True
+        return only_links
 
     try:
         dc_post_message(token, channel_id, DISCORD_COMMUNITY_TEXT, reply_to=m.get("id"))
         last[str(channel_id)] = now
     except Exception as e:
         print("  Discord community reply failed (%s)" % type(e).__name__, file=sys.stderr)
-    return True
+    return only_links
 
 
 # ── moderation: the same rule as @PCoinPCNChat ───────────────────────────────
@@ -584,20 +681,15 @@ def remove_and_report(token, tg_token, alert_chat, guild, channel, m, reason, do
         return True
     head = ("🧹 <b>PCoin Discord — removing a message</b>" if do_delete
             else "⛏ <b>PCoin Discord — a mining link, left in place</b>")
-    body = ("%s\n" % head +
-            "<b>Why:</b> %s\n<b>Display name:</b> %s\n<b>Username:</b> %s\n<b>User id:</b> <code>%s</code>\n"
-            "<b>Account created:</b> %s (%s days old)\n<b>Sent:</b> %s\n<b>Message:</b> %s\n<b>Text:</b>\n%s"
-            % (html.escape(reason), html.escape(a.get("global_name") or "?"), html.escape(a.get("username") or "?"),
-               uid, created, age_days, when, link, html.escape(describe(m)[:2500])))
-    data = urllib.parse.urlencode({"chat_id": alert_chat, "parse_mode": "HTML",
-                                   "disable_web_page_preview": "true", "text": body[:4000]}).encode()
-    try:
-        with urllib.request.urlopen(urllib.request.Request(
-                "https://api.telegram.org/bot%s/sendMessage" % tg_token, data=data), timeout=30) as r:
-            reported = bool(json.load(r).get("ok"))
-    except (urllib.error.URLError, OSError, ValueError):
-        reported = False
-    if not reported:
+    top = ("%s\n" % head +
+           "<b>Why:</b> %s\n<b>Display name:</b> %s\n<b>Username:</b> %s\n<b>User id:</b> <code>%s</code>\n"
+           "<b>Account created:</b> %s (%s days old)\n<b>Sent:</b> %s\n<b>Message:</b> %s\n<b>Text:</b>\n"
+           % (esc_fit(reason, 700), esc_fit(a.get("global_name") or "?", 300), esc_fit(a.get("username") or "?", 300),
+              uid, created, age_days, when, link))
+    if not tg_report(tg_token, alert_chat, top, describe(m)[:2500], "",
+                     "%s a message on Discord: %s\nUser id %s. Telegram refused the text of this report; "
+                     "it is in the watcher's removal log."
+                     % ("Removing" if do_delete else "Left in place:", link, uid)):
         print("  report for %s failed -- nothing removed; retried next run" % m["id"], file=sys.stderr)
         return False
     if not do_delete:
@@ -619,20 +711,17 @@ def remove_and_report(token, tg_token, alert_chat, guild, channel, m, reason, do
         why_not = "HTTP %d" % e.code
         if _discord_gone(e):
             gone, why_not = True, "already gone (HTTP 404, Unknown Message)"
-    except urllib.error.URLError as e:
-        why_not = type(e.reason).__name__
+    except (OSError, http.client.HTTPException) as e:
+        why_not = type(getattr(e, "reason", e)).__name__
     removed_log({"at": int(time.time()), "by": "pcoin-discord-watch", "platform": "discord", "channel": channel,
                  "message_id": m["id"], "sent": when, "display_name": a.get("global_name"),
                  "username": a.get("username"), "user_id": uid, "account_created": created,
                  "reason": reason, "text": describe(m), "deleted": deleted, "delete_error": why_not})
     if not deleted and not gone:
-        data = urllib.parse.urlencode({"chat_id": alert_chat,
-                                       "text": "⚠️ Could NOT delete Discord message %s (%s). It is still visible." % (m["id"], why_not)}).encode()
-        try:
-            urllib.request.urlopen(urllib.request.Request(
-                "https://api.telegram.org/bot%s/sendMessage" % tg_token, data=data), timeout=30).close()
-        except Exception:
-            pass
+        # Told or not decides whether this message is done: a bad link that stays
+        # up and that nobody heard about is read again.
+        still = "⚠️ Could NOT delete Discord message %s (%s). It is still visible." % (link, why_not)
+        return tg_report(tg_token, alert_chat, html.escape(still), "", "", still)
     return True
 
 
@@ -746,23 +835,28 @@ def main():
         sys.exit("no TELEGRAM_TOKEN / ALERT_CHAT in %s -- cannot relay, refusing to advance" % ALERT_CONF)
 
     blank_bodies = 0
+    errors, read, heard, untold = [], 0, False, False
     for ch in channels:
         is_dm = (ch in dm_channels)
         cursor = st["cursors"].get(ch)
         if not cursor:
             # First run for this channel: start from NOW, answer nothing old.
-            latest = dc_get_soft(token, "/channels/%s/messages?limit=1" % ch)
+            latest = dc_get_soft(token, "/channels/%s/messages?limit=1" % ch, errors)
             if latest is None:
                 continue                      # cannot read it yet; do not seed a cursor
+            read, heard = read + 1, heard or bool(latest)
             st["cursors"][ch] = latest[0]["id"] if latest else "0"
             print("  %s: started at %s, history ignored" % (ch, st["cursors"][ch]))
             continue
-        msgs = dc_get_soft(token, "/channels/%s/messages?after=%s&limit=50" % (ch, cursor))
+        msgs = clean(dc_get_soft(token, "/channels/%s/messages?after=%s&limit=50" % (ch, cursor), errors))
         if msgs is None:
             continue                          # unreadable this run; cursor stays put
+        read, heard = read + 1, heard or bool(msgs)
         msgs.sort(key=lambda m: int(m["id"]))
         delivered = cursor
         for m in msgs:
+            if time.monotonic() - STARTED >= RUN_SECONDS:
+                break                       # the rest next run; what was done is saved
             a = m.get("author") or {}
             # Bots and webhooks -- including our own announcements and replies --
             # are consumed and never answered. A bot answering a bot is a loop.
@@ -781,18 +875,24 @@ def main():
                     staff = True
                 if not staff:
                     if not remove_and_report(token, tg_token, alert_chat, guild, ch, m, reason, do_delete):
+                        untold = True
                         break               # the report may not be lost: retry next run
                     if do_delete:
                         delivered = m["id"]
                         continue
                     # Reported but kept: fall through and treat it as a normal message.
+            # Read again because the relay below failed last time: it had its card and
+            # is in the spool already, and counting it on every run would make its
+            # author a regular.
+            again = st["spooled"].get(ch) == m["id"]
             # Community links responder: DMs, bot mentions, and !links / /links commands.
             # After moderation, so a scam link cannot hide behind a command prefix.
-            if answer_community_discord(token, ch, m, st, app_id=app_id, is_dm=is_dm):
+            if not again and answer_community_discord(token, ch, m, st, app_id=app_id, is_dm=is_dm):
                 delivered = m["id"]
                 st["seen"] += 1
                 continue
-            note_member(st, a.get("id"), int(snowflake_time(m["id"])))
+            if not again:
+                note_member(st, a.get("id"), int(snowflake_time(m["id"])))
             text = m.get("content") or ""
             if not text and not m.get("attachments") and not m.get("sticker_items"):
                 blank_bodies += 1
@@ -809,7 +909,7 @@ def main():
             except OSError as e:
                 print("  log write failed: %s" % e, file=sys.stderr)
             try:
-                spool({
+                again or spool({
                     "platform": "discord",
                     # "discord:<channel>" -- pcoin-group-answer maps this to a
                     # Discord destination and never to a Telegram one.
@@ -830,26 +930,63 @@ def main():
                     "has_image": bool(image_url(m)),
                     "urgent": urgent,
                 })
+                st["spooled"][ch] = m["id"]
             except OSError as e:
                 print("  spool write failed: %s" % e, file=sys.stderr)
             if not relay(tg_token, alert_chat, guild, ch, m, urgent):
+                untold = True
                 break                       # retry from here next run
             delivered = m["id"]
             st["seen"] += 1
         st["cursors"][ch] = delivered
+        if untold:
+            break                           # nor would it take the next channel's
+
+    if not read:
+        # A failing Discord outranks a refusal: while it fails, some channels say
+        # 403 as they always do, and that alone must not page at once.
+        e = next((x for x in errors if isinstance(x, TransientError)),
+                 errors[0] if errors else RuntimeError("Discord sent nothing"))
+        raise (TransientError if isinstance(e, TransientError) else RuntimeError)(
+            "No Discord channel can be read (%d tried): no question is relayed or answered there and nothing is "
+            "moderated. First error: %s" % (len(channels), e))
+    if not heard:
+        # Without the permission Read Message History, Discord answers 200 and an
+        # empty list. That is also what a quiet server looks like, but there the
+        # newest OLD message of some channel can still be read.
+        known, failed = [c for c in channels if (st["cursors"].get(c) or "0") != "0"], []
+        found = any(dc_get_soft(token, "/channels/%s/messages?limit=1" % c, failed) for c in known)
+        if not found and len(failed) < len(known) and not any(isinstance(x, TransientError) for x in failed):
+            raise RuntimeError("Discord returns no message from any of %d channels, not even old ones. The bot has "
+                               "most likely lost the permission Read Message History: it sees nothing, and that "
+                               "looks like a quiet server." % len(known))
 
     if blank_bodies and time.time() - st["empty_alerted"] > 6 * 3600:
-        st["empty_alerted"] = int(time.time())
-        notify_ops("Discord messages arrive EMPTY",
-                   "%d Discord message(s) came back with no text. That is the Message "
-                   "Content intent being off in the Developer Portal, not quiet users: the "
-                   "answer bot cannot read Discord until it is enabled." % blank_bodies)
+        if notify_ops("Discord messages arrive EMPTY",
+                      "%d Discord message(s) came back with no text. That is the Message "
+                      "Content intent being off in the Developer Portal, not quiet users: the "
+                      "answer bot cannot read Discord until it is enabled." % blank_bodies):
+            st["empty_alerted"] = int(time.time())
 
-    st["last_run"] = int(time.time())
-    # Reached Discord for the whole pass: any run of transient failures is over.
-    st.pop("down_since", None)
+    now = int(time.time())
+    # Out of time with channels left: what was read is saved, but the run does not
+    # count as good, or the end of the list would go unread and nobody would know.
+    late = time.monotonic() - STARTED >= RUN_SECONDS and read < len(channels)
+    if not late:
+        st["last_run"] = now
+        # Reached Discord for the whole pass: any run of transient failures is over.
+        st.pop("down_since", None)
+    if untold:
+        st.setdefault("untold_since", now)
+    else:
+        st.pop("untold_since", None)
     if not DRY:
         save_state(st)
+    if late:
+        raise TransientError("Discord is too slow: a run ends before every channel has been read")
+    if untold and now - st["untold_since"] >= QUIET_SECONDS:
+        sys.exit("The ops channel has not taken a message about Discord since %s. The channel it is about is not "
+                 "read any further: no moderation and no answers there." % utc(st["untold_since"]))
     return 0
 
 
@@ -871,7 +1008,8 @@ if __name__ == "__main__":
             print("  %s -- down %.0fs, staying quiet until %ds" % (e, now - since, QUIET_SECONDS),
                   file=sys.stderr)
             sys.exit(0)
-        sys.exit("%s -- Discord has been failing for %.0f minutes" % (e, (now - since) / 60.0))
+        # The same words on every run: pcoin-notify drops an identical repeat.
+        sys.exit("%s -- Discord has been failing since %s" % (e, utc(since)))
     except RuntimeError as e:
         # Not transient (bad token, missing access): alert at once.
         sys.exit(str(e))

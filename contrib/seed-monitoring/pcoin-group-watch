@@ -9,7 +9,7 @@ WHY THIS EXISTS. The discussion group is where a bug report will arrive, and
 nobody is watching a chat at 3am. This relays every message to the private ops
 channel, and shouts louder when a message looks like somebody is stuck.
 
-THREE THINGS THAT WOULD BREAK IT, EACH GUARDED:
+FOUR THINGS THAT WOULD BREAK IT, EACH GUARDED:
 
   ONE POLLER ONLY. `getUpdates` is exclusive: two consumers steal each other's
   updates and each sees half a conversation. Nothing else on this estate polls
@@ -21,9 +21,16 @@ THREE THINGS THAT WOULD BREAK IT, EACH GUARDED:
   it covers have been delivered. A crash or a network failure re-reads; it never
   silently drops a report. Duplicates are cheap, a lost bug report is not.
 
-  IT NEVER POSTS TO THE PUBLIC CHANNEL. It only ever writes to ALERT_CHAT, and
-  the public channel id is not in this file at all. Operational text reaching
-  subscribers has happened once on this project and it is not happening again.
+  ONE MESSAGE NEVER STOPS THE REST. Everything here comes in through one queue:
+  moderation, questions and the owner's buttons. So only "the ops channel cannot
+  be reached" may hold it, and when that lasts ten minutes the run fails and
+  pages. A message Telegram will not take as it is, or that this code trips
+  over, is reported in a simpler form, written down, and passed.
+
+  IT NEVER POSTS TO THE PUBLIC CHANNEL. Reports go to ALERT_CHAT, answers to a
+  command go where the command was written. The public channel's id is here only
+  to recognise its own posts. Operational text reaching subscribers has happened
+  once on this project and it is not happening again.
 """
 import html
 import json
@@ -33,6 +40,7 @@ import re
 import subprocess
 import sys
 import time
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -79,6 +87,8 @@ LOG = os.environ.get("GROUP_WATCH_LOG", "/var/log/pcoin-group-watch.log")
 # pollers were live on two hosts until 2026-09-13 and each saw half the room.
 SPOOL = os.environ.get("GROUP_SPOOL", "/var/lib/pcoin-group-watch/spool.jsonl")
 SPOOL_MAX_BYTES = 2_000_000
+# Updates this script could not handle, whole, one JSON object per line.
+SKIPPED_LOG = os.path.join(os.path.dirname(STATE), "skipped.jsonl")
 
 # Words that turn a relay into something worth waking up for. Deliberately about
 # a person being STUCK, not about sentiment -- "this is great" needs no operator.
@@ -133,7 +143,17 @@ def load_state():
     s.setdefault("last_run", 0)
     if not isinstance(s.get("members"), dict):
         s["members"] = {}
+    if not isinstance(s.get("presses"), list):
+        s["presses"] = []
+    s["presses"] = [p for p in s["presses"]
+                    if isinstance(p, dict) and isinstance(p.get("cb"), dict) and isinstance(p.get("tries"), int)]
+    if not isinstance(s.get("held"), dict):
+        s["held"] = {}
     return s
+
+
+def utc(t):
+    return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(t or 0))
 
 
 def save_state(s):
@@ -208,11 +228,13 @@ def answer_community(token, msg, st):
     - Explicit commands (/buy, /links, /join, /discord, /channel, /group,
       /community, /help, /start) in private or group chat reply with the links
       or buy card and consume the update (no AI answer needed for /start).
+      "/help my withdrawal did not arrive" gets the card and is NOT consumed: it
+      is a question with a command in front, and somebody has to see it.
     - Non-command private DMs send the welcome links card at most once per 24h,
       and return False so the DM is ALSO relayed to ops and spooled for
       pcoin-group-answer instead of being swallowed unanswered.
     """
-    if (msg.get("from") or {}).get("is_bot"):
+    if sender(msg)["bot"]:
         return False
     chat = msg.get("chat") or {}
     chat_id = chat.get("id")
@@ -222,6 +244,10 @@ def answer_community(token, msg, st):
     is_private = (chat_type == "private")
     is_buy = bool(BUY_RE.match(text))
     is_link_cmd = bool(LINK_RE.match(text))
+    cmd = BUY_RE.match(text) or LINK_RE.match(text)
+    # One word after /start is the parameter of a t.me/...?start= link, not speech.
+    more = bool(cmd and re.search(r"\w", text[cmd.end():])
+                and not re.fullmatch(r"/start(@\w+)?\s+[\w-]+", text, re.I))
 
     if not is_private and not is_buy and not is_link_cmd:
         return False
@@ -258,7 +284,7 @@ def answer_community(token, msg, st):
 
     if DRY:
         print("  [dry-run] would answer community/links in %s (%s)" % (chat_id, chat_type))
-        return True
+        return not more
 
     try:
         api(token, "sendMessage", {
@@ -269,7 +295,7 @@ def answer_community(token, msg, st):
         last[str(chat_id)] = now
     except Exception as e:               # a lost answer is not worth holding the offset for
         print("  community/links reply failed (%s)" % type(e).__name__, file=sys.stderr)
-    return True
+    return not more
 
 
 def api(token, method, params=None, timeout=40):
@@ -280,22 +306,72 @@ def api(token, method, params=None, timeout=40):
         return json.load(r)
 
 
-def send(token, chat, text):
+def call(token, method, params, timeout=40):
+    """api(), with a refusal returned instead of raised.
+
+    error_code is Telegram's own number when it answered (400: it will never
+    take this text; 429 and 5xx: not now) and None when nothing came back. Only
+    the TYPE of an error is named: its text can carry the URL, and the URL
+    carries the token.
+    """
+    try:
+        return api(token, method, params, timeout)
+    except urllib.error.HTTPError as e:
+        try:
+            why = json.loads(e.read().decode("utf-8", "replace")).get("description")
+        except Exception:
+            why = None
+        return {"ok": False, "error_code": e.code, "description": why or "HTTP %d" % e.code}
+    except Exception as e:
+        return {"ok": False, "error_code": None, "description": type(e).__name__}
+
+
+def tg_len(s):
+    """Length the way Telegram counts it: UTF-16 units, so an emoji is two."""
+    return len(s.encode("utf-16-le", "replace")) // 2
+
+
+def esc_fit(text, room):
+    """Escaped for Telegram's HTML and at most `room` long, counted AFTER escaping.
+
+    A quote mark is one character and &quot; is six. The report of a removal used
+    to be cut after it was built: for some lengths the cut fell inside a tag,
+    Telegram refused the whole report, and the message it was about stayed up.
+    """
+    out, used = [], 0
+    for ch in str(text):
+        e = html.escape(ch)
+        used += tg_len(e)
+        if used >= room:
+            return "".join(out) + "\u2026"
+        out.append(e)
+    return "".join(out)
+
+
+def send(token, chat, text, notice=None):
+    """Put one HTML message in `chat`. True once it is there, in whatever form.
+
+    A 400 is about THIS text and would be the same on every later run. So the
+    same words go again without HTML, and then `notice`: one fixed line with
+    nothing in it that a stranger wrote. Anything else (no network, 429, 5xx) is
+    False: a relay that cannot be delivered must NOT advance the offset, or the
+    message is gone for good.
+    """
     if DRY:
         print("  [dry-run] would send to %s:\n%s\n" % (chat, re.sub(r"<[^>]+>", "", text)))
         return True
-    try:
-        j = api(token, "sendMessage", {
-            "chat_id": chat, "parse_mode": "HTML",
-            "disable_web_page_preview": "true", "text": text})
-        if not j.get("ok"):
-            print("  telegram refused: %s" % j.get("description"), file=sys.stderr)
-        return bool(j.get("ok"))
-    except Exception as e:
-        # A relay that cannot be delivered must NOT advance the offset, or the
-        # message is gone for good.
-        print("  send failed: %s" % e, file=sys.stderr)
-        return False
+    plain = re.sub(r'<a href="([^"]*)">([^<]*)</a>', r"\2: \1", text)
+    plain = html.unescape(re.sub(r"<[^<>]*>", "", plain))[:1900]
+    for fields in ({"text": text, "parse_mode": "HTML"}, {"text": plain}, {"text": notice}):
+        if not fields["text"]:
+            continue
+        j = call(token, "sendMessage", dict(fields, chat_id=chat, disable_web_page_preview="true"))
+        if j.get("ok"):
+            return True
+        print("  telegram refused: %s" % j.get("description"), file=sys.stderr)
+        if j.get("error_code") != 400:
+            break
+    return False
 
 
 # How long Telegram may hold the getUpdates request open. Kept below the
@@ -310,15 +386,44 @@ POLL_SECONDS = int(os.environ.get("GROUP_WATCH_POLL_SECONDS", "20"))
 # because the network it was complaining about was the one it needed.
 NET_QUIET_SECONDS = int(os.environ.get("GROUP_WATCH_NET_QUIET_SECONDS", "900"))
 
+# How long the ops channel may refuse the same update before the run fails and
+# pages. Until 2026-12-22 nothing said so: the run printed one line and exited 0.
+HELD_ALERT_SECONDS = int(os.environ.get("GROUP_WATCH_HELD_SECONDS", "600"))
+
 APPROVE = "/usr/local/bin/pcoin-approve"
 # The owner's Telegram user id. The only account whose press counts; pcoin-approve
 # checks this again on its own side, deliberately, because a check that exists in
 # one place is a check that moves when somebody refactors the other place.
 APPROVE_OWNER = int(os.environ.get("APPROVE_OWNER", "508669931"))
+# How many runs one press is tried in before the owner is asked to press again.
+PRESS_TRIES = 3
 
 
-def handle_callback(token, cb):
-    """Carry one approval button press to pcoin-approve.
+def run_presses(token, st):
+    """Carry the waiting button presses to the gate, oldest first.
+
+    They wait in OUR state file, not in Telegram's queue. There, a press that
+    cannot be recorded right now either holds up every message behind it or is
+    lost as soon as one of those is delivered. It stops at the first one that
+    fails: the next would meet the same lock or the same full disk, up to a
+    minute each, and this run has other work to do.
+    """
+    while st.get("presses"):
+        p = st["presses"][0]
+        p["tries"] += 1
+        try:
+            done = handle_callback(token, p["cb"], p["tries"])
+        except Exception as e:           # this also runs before the poll: it must not end the run
+            print("  press could not be handled (%s)" % type(e).__name__, file=sys.stderr)
+            done = False
+        if done or p["tries"] >= PRESS_TRIES:
+            st["presses"].pop(0)
+        if not done:
+            return
+
+
+def handle_callback(token, cb, tries=1):
+    """Carry one approval button press to pcoin-approve. `tries` counts the runs.
 
     This function decides NOTHING. It parses, checks who pressed, shells out, and
     reports back to Telegram. The queue, the allow-listed destinations and the
@@ -329,15 +434,17 @@ def handle_callback(token, cb):
     turning on the owner's phone for ever, which reads as "it is working" when
     nothing is.
 
-    Returns True if this update may be CONSUMED -- either it was acted on, or it
-    can never succeed. Returns False only for a transient failure, which keeps
-    the press in Telegram's queue so the next poll retries it.
+    Returns True when the press is DONE -- either it was acted on, or it can
+    never succeed. Returns False only for a transient failure: run_presses tries
+    it again on the next run.
     """
     cid = cb.get("id")
     data = cb.get("data") or ""
     frm = (cb.get("from") or {}).get("id")
 
     def answer(text, alert=False):
+        if tries > 1:
+            return           # answered the first time; Telegram takes one answer
         try:
             api(token, "answerCallbackQuery",
                 {"callback_query_id": cid, "text": text[:200],
@@ -372,8 +479,11 @@ def handle_callback(token, cb):
     # because it has not happened yet -- and if it then fails, the follow-up
     # below says so in a message. A spinner that stops on a lie is worse than a
     # spinner that spins.
+    # "Will not be sent" rather than "nothing will be published": Cancel is also
+    # the button for a post that may already be public (pcoin-approve, NEVER
+    # TWICE), and there it means "do not send it again".
     verdict = ("Confirmed - publishing now." if decision == "confirm"
-               else "Cancelled. Nothing will be published.")
+               else "Cancelled. It will not be sent.")
     answer(verdict)
 
     def tell(msg):
@@ -382,6 +492,15 @@ def handle_callback(token, cb):
             api(token, "sendMessage", {"chat_id": str(frm), "text": msg})
         except Exception:
             pass
+
+    def not_recorded(why):
+        """Say so once at the start and once at the end, not on every run."""
+        if tries >= PRESS_TRIES:
+            tell("%s\nI tried %d times and stop here. The button still works: press it "
+                 "again.%s" % (why, PRESS_TRIES, "" if decision == "confirm" else
+                               " Until then a post that publishes itself can still go out."))
+        elif tries == 1:
+            tell("%s\nI try it again by myself on the next runs." % why)
 
     try:
         r = subprocess.run([APPROVE, "decide", "--id", item_id,
@@ -413,15 +532,14 @@ def handle_callback(token, cb):
             tell("Your cancel DID register despite a %s. Nothing will be "
                  "published. No need to press again." % type(e).__name__)
         elif state == "awaiting":
-            tell("That press could not be recorded (%s) and the item is still "
-                 "awaiting a decision. The button still works; press it again. "
-                 "NOTHING was published." % type(e).__name__)
+            not_recorded("That press could not be recorded (%s) and the item is still "
+                         "awaiting a decision. NOTHING was published." % type(e).__name__)
         else:
             # Could not read the state either. Say exactly that rather than
-            # inventing an outcome in either direction.
-            tell("That press timed out (%s) and I could not confirm whether it "
-                 "registered. Check with: pcoin-approve show %s -- do not press "
-                 "again until you have." % (type(e).__name__, item_id))
+            # inventing an outcome in either direction. Trying again is safe: the
+            # gate ignores a second press on a decided item.
+            not_recorded("That press timed out (%s) and I could not confirm whether it "
+                         "registered. To look: pcoin-approve show %s" % (type(e).__name__, item_id))
         print("  approval decide could not run (%s); item state=%s"
               % (type(e).__name__, state), file=sys.stderr)
         if state in ("published", "confirmed", "cancelled"):
@@ -441,11 +559,15 @@ def handle_callback(token, cb):
     out = (r.stdout or r.stderr or "").strip().splitlines()
     out = out[-1] if out else ""
     if r.returncode != 0:
-        tell("That press was refused: %s\nNOTHING was published." % out)
         print("  approval decide FAILED for %s: %s" % (item_id, out), file=sys.stderr)
-        # The decision did NOT land. Do not consume the press: a read-only
+        if out.startswith("no such item"):
+            tell("That item is no longer in the queue, so there is nothing to decide. "
+                 "This press published NOTHING.")
+            return True      # permanent: an old button under a cleaned-up item
+        # The decision did NOT land. Do not drop the press: a read-only
         # filesystem, a locked queue or a full disk are all things that get
         # fixed, and when they are the owner should not have to press again.
+        not_recorded("That press was refused: %s\nNOTHING was published." % out)
         return False
 
     print("  approval %s: %s" % (item_id, decision))
@@ -474,8 +596,11 @@ def handle_callback(token, cb):
         api(token, "editMessageText", {
             "chat_id": str(frm),
             "message_id": str((cb.get("message") or {}).get("message_id") or ""),
+            # The gate's own last line ("ab12 -> cancelled", "ab12 is already
+            # published; decision ignored"): an old button changes nothing, and
+            # the message has to say that.
             "text": ("APPROVAL %s\n%s\nitem %s"
-                     % (decision.upper(), verdict, item_id)),
+                     % (decision.upper(), verdict, out or item_id)),
         })
     except Exception as e:
         # Cosmetic only. The decision is already recorded, so this does not
@@ -484,14 +609,46 @@ def handle_callback(token, cb):
     return True
 
 
-def who(msg):
+def sender(msg):
+    """Who wrote this: {id, name, username, channel, bot}.
+
+    A person may post AS a public channel they own. Telegram then puts one
+    stand-in account in `from`, the same for every channel there is and marked
+    as a bot, and the channel itself in `sender_chat`. Judged by `from`, all of
+    them would be one sender, and that sender a bot to be passed over. So the
+    channel is the sender here.
+    """
+    c = msg.get("sender_chat") or {}
+    if c.get("id"):
+        return {"id": c["id"], "name": c.get("title") or "a channel without a name",
+                "username": c.get("username"), "channel": True, "bot": False}
     f = msg.get("from") or {}
-    name = " ".join(x for x in (f.get("first_name"), f.get("last_name")) if x) or "someone"
-    if f.get("username"):
-        name += " (@%s)" % f["username"]
-    if (msg.get("sender_chat") or {}).get("title"):
-        name = msg["sender_chat"]["title"]
-    return name
+    return {"id": f.get("id"),
+            "name": " ".join(x for x in (f.get("first_name"), f.get("last_name")) if x) or "someone",
+            "username": f.get("username"), "channel": False, "bot": bool(f.get("is_bot"))}
+
+
+def is_ours(msg, chat):
+    """@PCoinPCN itself, and an admin posting as the group. Nobody else.
+
+    Until 2026-12-22 everything posted under ANY channel's name was passed over
+    before moderation, so a phishing link posted that way stayed up and nobody
+    was told. Now only these are, told apart by the ids Telegram stamps on them.
+    """
+    sc = msg.get("sender_chat") or {}
+    if sc.get("id") in (OUR_CHANNEL_ID, chat):
+        return True
+    if msg.get("is_automatic_forward"):
+        # Telegram's copy of a post in the LINKED channel. The private test group
+        # is linked to a channel of its own, if any; it has no strangers in it.
+        src = sc or (msg.get("forward_origin") or {}).get("chat") or msg.get("forward_from_chat") or {}
+        return src.get("id") == OUR_CHANNEL_ID or chat == TEST_GROUP_ID
+    return False
+
+
+def who(msg):
+    s = sender(msg)
+    return s["name"] + (" (@%s)" % s["username"] if s["username"] else "")
 
 
 def describe(msg):
@@ -774,8 +931,9 @@ def remove_and_report(token, alert_to, chat, msg, reason, do_delete=True):
     deleted and the update is re-read next run. History first, always."""
     mid = msg.get("message_id")
     f = msg.get("from") or {}
-    name = " ".join(x for x in (f.get("first_name"), f.get("last_name")) if x) or "?"
-    username = ("@" + f["username"]) if f.get("username") else "(no username)"
+    s = sender(msg)
+    name = s["name"]
+    username = ("@" + s["username"]) if s["username"] else "(no username)"
     when = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(msg.get("date") or time.time()))
     if DRY:
         print("  (dry-run: would report, then remove %s: %s)" % (mid, reason))
@@ -789,20 +947,28 @@ def remove_and_report(token, alert_to, chat, msg, reason, do_delete=True):
         print("  forward failed (%s)" % type(e).__name__, file=sys.stderr)
     head = ("🧹 <b>PCoin Chat — removing a message</b>" if do_delete
             else "⛏ <b>PCoin Chat — a mining link, left in place</b>")
-    body = ("%s\n" % head +
-            "<b>Why:</b> %s\n<b>Name:</b> %s\n<b>Username:</b> %s\n<b>User id:</b> <code>%s</code>\n"
-            "<b>Language:</b> %s · <b>Premium:</b> %s · <b>Bot:</b> %s\n<b>Sent:</b> %s\n"
-            "<b>Message:</b> https://t.me/PCoinPCNChat/%s\n<b>Text:</b>\n%s%s"
-            % (html.escape(reason), html.escape(name), html.escape(username), f.get("id", "?"),
-               f.get("language_code", "?"), "yes" if f.get("is_premium") else "no",
-               "yes" if f.get("is_bot") else "no", when, mid, html.escape(describe(msg)[:2500]),
-               "\n\n<i>The original is forwarded just above.</i>" if forwarded else ""))
-    if not send(token, alert_to, body[:4000]):
+    about = ("<b>Posted as a channel:</b> Telegram does not say which person it was" if s["channel"] else
+             "<b>Language:</b> %s · <b>Premium:</b> %s · <b>Bot:</b> %s"
+             % (esc_fit(f.get("language_code", "?"), 40), "yes" if f.get("is_premium") else "no",
+                "yes" if s["bot"] else "no"))
+    link = "https://t.me/PCoinPCNChat/%s" % mid
+    top = ("%s\n" % head +
+           "<b>Why:</b> %s\n<b>Name:</b> %s\n<b>Username:</b> %s\n<b>%s id:</b> <code>%s</code>\n"
+           "%s\n<b>Sent:</b> %s\n<b>Message:</b> %s\n<b>Text:</b>\n"
+           % (esc_fit(reason, 700), esc_fit(name, 500), esc_fit(username, 100),
+              "Channel" if s["channel"] else "User", s["id"] or "?", about, when, link))
+    tail = "\n\n<i>The original is forwarded just above.</i>" if forwarded else ""
+    body = top + esc_fit(describe(msg)[:2500], 3900 - tg_len(top) - tg_len(tail)) + tail
+    if not send(token, alert_to, body,
+                "%s a message in PCoin Chat: %s\nSender id %s. Telegram refused the text of this "
+                "report; it is in the watcher's removal log."
+                % ("Removing" if do_delete else "Left in place:", link, s["id"])):
         print("  report for %s failed -- nothing removed; retried next run" % mid, file=sys.stderr)
         return False
     if not do_delete:
         removed_log({"at": int(time.time()), "by": "pcoin-group-watch", "platform": "telegram", "chat": chat,
-                     "message_id": mid, "sent": when, "name": name, "username": username, "user_id": f.get("id"),
+                     "message_id": mid, "sent": when, "name": name, "username": username, "user_id": s["id"],
+                     "as_channel": s["channel"],
                      "reason": reason, "text": describe(msg), "forwarded": forwarded, "deleted": False,
                      "kept": "pool/mining link reported to the owner"})
         print("  reported (kept) %s: %s" % (mid, reason))
@@ -820,12 +986,57 @@ def remove_and_report(token, alert_to, chat, msg, reason, do_delete=True):
     except Exception as e:
         why_not = type(e).__name__
     removed_log({"at": int(time.time()), "by": "pcoin-group-watch", "platform": "telegram", "chat": chat,
-                 "message_id": mid, "sent": when, "name": name, "username": username, "user_id": f.get("id"),
+                 "message_id": mid, "sent": when, "name": name, "username": username, "user_id": s["id"],
+                 "as_channel": s["channel"],
                  "language": f.get("language_code"), "reason": reason, "text": describe(msg),
                  "forwarded": forwarded, "deleted": deleted, "delete_error": why_not})
-    if not deleted:
-        send(token, alert_to, "⚠️ Could NOT delete message %s (%s). It is still visible." % (mid, html.escape(why_not)))
+    if not deleted and "message to delete not found" not in why_not:
+        # Told or not decides whether this update is done: a bad link that stays
+        # up and that nobody heard about is read again. Already gone is gone --
+        # its author took it back, or a run that was cut off deleted it.
+        return send(token, alert_to, "⚠️ Could NOT delete message %s (%s). It is still visible."
+                    % (link, esc_fit(why_not, 500)))
     return True
+
+
+def skip_update(token, alert_to, u, err):
+    """One update this code trips over: say so, write it down, go on.
+
+    The next run would trip over it again, and nothing behind it would ever be
+    read. False when the ops channel could not be told; then it is read again.
+    """
+    msg = u.get("message") or u.get("edited_message") or {}
+    chat, mid = (msg.get("chat") or {}).get("id"), msg.get("message_id")
+    at = (traceback.extract_tb(err.__traceback__) or [None])[-1]
+    # The type and the line only. The text of an error can carry the bot token.
+    why = "%s in %s, line %s" % (type(err).__name__, at.name, at.lineno) if at else type(err).__name__
+    print("  update %s could not be handled: %s" % (u.get("update_id"), why), file=sys.stderr)
+    where = "https://t.me/PCoinPCNChat/%s" % mid if chat in WATCHED else "chat %s, message %s" % (chat, mid)
+    if not send(token, alert_to,
+                "⚠️ <b>PCoin Telegram bot — one message was NOT handled</b>\nThe watcher tripped over it (%s) and went "
+                "on without it: no link check, no answer. Please look at it yourself.\n%s\nIt is kept in %s."
+                % (html.escape(why), html.escape(where), html.escape(SKIPPED_LOG))):
+        return False
+    if not DRY:
+        try:
+            with open(SKIPPED_LOG, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"at": int(time.time()), "why": why, "update": u}, ensure_ascii=False) + "\n")
+        except OSError as e:
+            print("  skipped log write failed: %s" % e, file=sys.stderr)
+    return True
+
+
+def clean(o):
+    """Half an emoji (a lone surrogate) cannot be written as UTF-8, so one would
+    break every later step. It becomes a question mark, which is also one unit
+    long: the positions Telegram gives for links stay right."""
+    if isinstance(o, str):
+        return o.encode("utf-8", "replace").decode("utf-8")
+    if isinstance(o, list):
+        return [clean(x) for x in o]
+    if isinstance(o, dict):
+        return {k: clean(v) for k, v in o.items()}
+    return o
 
 
 def main():
@@ -845,7 +1056,18 @@ def main():
                                       if st["last_run"] else "never"))
         print("  group       : %d" % GROUP_ID)
         print("  test group  : %s" % (TEST_GROUP_ID or "not configured"))
+        if st["held"]:
+            print("  HELD        : at update %s since %s, the ops channel does not take it"
+                  % (st["held"].get("offset"), utc(st["held"].get("since"))))
+        if st["presses"]:
+            print("  presses     : %d waiting to be recorded" % len(st["presses"]))
         return 0
+
+    # Before the poll: a press that could not be recorded last time.
+    if st["presses"]:
+        run_presses(token, st)
+        if not DRY:
+            save_state(st)
 
     # RETRY THE TRANSPORT, NEVER THE 409. This runs every sixty seconds behind
     # OnFailure=, so without a retry one reset connection pages the ops channel --
@@ -935,44 +1157,48 @@ def main():
     if st.pop("net_down_since", None) is not None:
         save_state(st)
 
-    ups = j.get("result", [])
+    ups = clean(j.get("result", []))
     if not ups:
-        st["last_run"] = int(time.time())
+        st["last_run"], st["held"] = int(time.time()), {}
         if not DRY:
             save_state(st)
         print("  nothing new")
         return 0
 
-    highest = st["offset"]
-    relayed = 0
-    delivered_through = st["offset"]
-
-    for u in ups:
+    def handle(u):
+        """All of one update. True when it is dealt with; False when it has to be
+        read again, because the ops channel could not be told about it."""
         uid = u.get("update_id", 0)
-        highest = max(highest, uid)
         # ---- the approval gate's buttons ---------------------------------
         # A press on Confirm/Cancel in the owner's DM arrives here as a
         # callback_query, and this is the only process that can see it.
         cb = u.get("callback_query")
         if cb:
-            # Advance past it ONLY if it was actually acted on -- same rule this
-            # file already applies to relays, and the first version of this
-            # handler broke it.
-            if handle_callback(token, cb):
-                delivered_through = uid
-            continue
+            # Into our own list first, so that it is neither lost nor in the way
+            # when it cannot be recorded now. Only what the gate needs: the rest
+            # of a callback is the text of a private message.
+            st["presses"].append({"tries": 0, "cb": {
+                "id": cb.get("id"), "data": cb.get("data"), "from": {"id": (cb.get("from") or {}).get("id")},
+                "message": {"message_id": (cb.get("message") or {}).get("message_id")}}})
+            if len(st["presses"]) == 1:      # else one before it just failed
+                run_presses(token, st)
+            return True
 
         msg = u.get("message") or u.get("edited_message") or {}
         chat = (msg.get("chat") or {}).get("id")
         chat_type = (msg.get("chat") or {}).get("type")
 
+        # Read again because the relay below failed last time: it had its card and
+        # is in the spool already, and counting it on every run would make its
+        # author a regular.
+        again = st.get("spooled") == uid
+
         # Private chat: explicit commands (/start, /links, /buy, ...) are
         # answered and consumed here; non-command DMs get the 24h welcome links
         # card and fall through to relay + spool so real DM questions get
         # relayed to ops and answered by pcoin-group-answer.
-        if u.get("message") and chat_type == "private" and answer_community(token, msg, st):
-            delivered_through = uid
-            continue
+        if u.get("message") and chat_type == "private" and not again and answer_community(token, msg, st):
+            return True
 
         is_private_dm = (u.get("message") and chat_type == "private"
                          and isinstance(chat, int) and chat > 0)
@@ -981,32 +1207,29 @@ def main():
         # ignored on purpose: this is the only poller, so leaving them
         # unconsumed would stall the offset for ever behind other chats.
         if chat not in WATCHED and not is_private_dm:
-            delivered_through = uid
-            continue
-        if (msg.get("from") or {}).get("is_bot"):
-            delivered_through = uid
-            continue
+            return True
         # Telegram copies every channel post into its linked discussion group and
         # marks the copy `is_automatic_forward`. Relaying those means the operator
         # is told about announcements they wrote themselves, and an edit produces
         # a second one -- noise that trains people to ignore the channel this
         # writes to, which is the failure mode that matters.
-        if msg.get("is_automatic_forward") or (msg.get("sender_chat") or {}).get("type") == "channel":
-            delivered_through = uid
-            continue
+        if is_ours(msg, chat):
+            return True
 
         # ---- moderation, BEFORE relay and spool (group chats only) ---------
-        uid_from = (msg.get("from") or {}).get("id")
+        s = sender(msg)
+        uid_from = s["id"]
         if not is_private_dm and uid_from != OWNER_ID:
             reason, do_delete = moderation_reason(
                 msg, regular=is_regular(st, uid_from, int(msg.get("date") or time.time())))
             if reason:
-                admins = group_admins(token, chat, st)
+                # The list holds people. A channel is never on it, so there is
+                # nothing to look up and nothing to wait for.
+                admins = set() if s["channel"] else group_admins(token, chat, st)
                 if admins is not None and uid_from not in admins:
                     if remove_and_report(token, alert_to, chat, msg, reason, do_delete):
-                        delivered_through = uid
                         if do_delete:
-                            continue        # gone: never spooled, never answered
+                            return True     # gone: never spooled, never answered
                         # Reported but kept: fall through so the answer bot sees it
                         # like any other message.
                     else:
@@ -1017,31 +1240,32 @@ def main():
                         # offset already advanced: it was never spooled, the answer
                         # bot never saw it, and a question about the pool bounty went
                         # unanswered.
-                        print("  removal report failed at update %d -- offset held" % uid, file=sys.stderr)
-                        break
+                        return False
+        if s["bot"]:
+            return True          # its links are checked; nobody relays or answers a bot
 
         # Group community links: /links, /join, /discord, /buy, etc. AFTER
         # moderation above, so a scam link cannot hide behind a command prefix.
-        if not is_private_dm and u.get("message") and answer_community(token, msg, st):
-            delivered_through = uid
-            continue
+        if not is_private_dm and u.get("message") and not again and answer_community(token, msg, st):
+            return True
 
-        if not is_private_dm:
+        if not is_private_dm and not again:
             note_member(st, uid_from, int(msg.get("date") or time.time()))
         text = describe(msg)
         urgent = bool(msg.get("text") and TRIGGERS.search(msg["text"]))
         if is_private_dm:
             head = "🆘 <b>PCoin Bot DM — someone needs help</b>" if urgent else "📩 <b>PCoin Bot DM</b>"
-            body = ("%s\n<b>%s</b> (id <code>%s</code>)\n%s"
-                    % (head, html.escape(who(msg)), uid_from or chat, html.escape(text[:1200])))
+            top = "%s\n<b>%s</b> (id <code>%s</code>)\n" % (head, esc_fit(who(msg), 600), uid_from or chat)
+            tail, where = "", "a DM to the bot from user id %s" % (uid_from or chat)
             spool_chat = "tgdm:%d" % chat
             spool_mid = "tgdm:%d:%s" % (chat, msg.get("message_id"))
             raw_rmid = (msg.get("reply_to_message") or {}).get("message_id")
             spool_rmid = ("tgdm:%d:%s" % (chat, raw_rmid)) if raw_rmid else None
         else:
             head = "🆘 <b>PCoin Chat — someone needs help</b>" if urgent else "💬 <b>PCoin Chat</b>"
-            body = ("%s\n<b>%s</b>\n%s\n\n<a href=\"https://t.me/PCoinPCNChat/%d\">open the message</a>"
-                    % (head, html.escape(who(msg)), html.escape(text[:1200]), msg.get("message_id", 0)))
+            where = "https://t.me/PCoinPCNChat/%d" % msg.get("message_id", 0)
+            top = "%s\n<b>%s</b>%s\n" % (head, esc_fit(who(msg), 600), " (posted as a channel)" if s["channel"] else "")
+            tail = "\n\n<a href=\"%s\">open the message</a>" % where
             spool_chat = chat
             spool_mid = msg.get("message_id")
             spool_rmid = (msg.get("reply_to_message") or {}).get("message_id")
@@ -1056,7 +1280,7 @@ def main():
 
         # Wrapped like the log write above, and for the same reason: the relay is
         # the load-bearing path and must survive anything that goes wrong here.
-        if not DRY:
+        if not DRY and not again:
             try:
                 os.makedirs(os.path.dirname(SPOOL), exist_ok=True)
                 with open(SPOOL, "a", encoding="utf-8") as fh:
@@ -1069,7 +1293,7 @@ def main():
                         "message_id": spool_mid,
                         "date": msg.get("date", int(time.time())),
                         "from": who(msg),
-                        "from_id": (msg.get("from") or {}).get("id"),
+                        "from_id": uid_from,
                         "text": msg.get("text") or "",
                         "described": text,
                         # WHAT THIS MESSAGE IS ANSWERING. "You sure that
@@ -1105,6 +1329,7 @@ def main():
                                     or (msg.get("sticker") or {}).get("file_id")),
                         "urgent": urgent,
                     }, ensure_ascii=False) + "\n")
+                st["spooled"] = uid
                 # Trim by SIZE, not on every run: rewriting the file each minute to
                 # keep it tidy costs more than the file ever will.
                 if os.path.getsize(SPOOL) > SPOOL_MAX_BYTES:
@@ -1117,22 +1342,54 @@ def main():
             except OSError as e:
                 print("  spool write failed: %s" % e, file=sys.stderr)
 
-        if not send(token, alert_to, body):
+        if not send(token, alert_to, top + esc_fit(text[:1200], 3900 - tg_len(top) - tg_len(tail)) + tail,
+                    "Somebody wrote something Telegram will not let me show here: %s" % where):
+            return False
+        st["seen"] += 1
+        return True
+
+    # ONE BELOW the offset: nothing of this batch is delivered yet. It used to
+    # start AT the offset, so when the first update could not be delivered the
+    # next run began behind it: the log said "offset held" and the message was
+    # gone, unread and unchecked, after one or two short Telegram errors.
+    delivered_through, held, seen = st["offset"] - 1, False, st["seen"]
+    for u in ups:
+        try:
+            done = handle(u)
+        except Exception as e:
+            done = skip_update(token, alert_to, u, e)
+        if not done:
             # Stop here. Everything before this update was delivered; everything
             # from here on will be re-read next run.
+            held = True
             print("  delivery failed at update %d -- offset held at %d"
-                  % (uid, delivered_through + 1), file=sys.stderr)
+                  % (u.get("update_id", 0), delivered_through + 1), file=sys.stderr)
             break
-        relayed += 1
-        delivered_through = uid
-        st["seen"] += 1
+        delivered_through = u.get("update_id", 0)
 
     st["offset"] = delivered_through + 1
     st["last_run"] = int(time.time())
+    if not held:
+        st["held"] = {}
+    elif st["held"].get("offset") != st["offset"]:
+        st["held"] = {"offset": st["offset"], "since": st["last_run"]}
     if not DRY:
         save_state(st)
     print("  %d update(s) read, %d relayed, offset now %d%s"
-          % (len(ups), relayed, st["offset"], " (dry run, nothing saved)" if DRY else ""))
+          % (len(ups), st["seen"] - seen, st["offset"], " (dry run, nothing saved)" if DRY else ""))
+    since = st["held"].get("since") or st["last_run"]
+    if held and st["last_run"] - since >= HELD_ALERT_SECONDS:
+        # The same words on every run: pcoin-notify drops an identical repeat.
+        stuck = ("STUCK at update %d since %s: the ops channel does not take the message about it. Until it does, "
+                 "nothing behind it is read: no moderation, no answers, no approval buttons."
+                 % (st["offset"], utc(since)))
+        # The page about a failed run goes to that same channel. When the channel
+        # is what is broken, only a private message reaches anybody.
+        if not st["held"].get("told"):
+            st["held"]["told"] = bool(call(token, "sendMessage", {
+                "chat_id": str(APPROVE_OWNER), "text": "pcoin-group-watch is " + stuck}).get("ok"))
+            save_state(st)
+        sys.exit(stuck)
     return 0
 
 

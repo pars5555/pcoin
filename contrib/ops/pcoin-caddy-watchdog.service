@@ -1,6 +1,7 @@
 [Unit]
 Description=Restart caddy if it is running but not serving
 After=network-online.target
+OnFailure=pcoin-alert@%n.service
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/pcoin-caddy-watchdog

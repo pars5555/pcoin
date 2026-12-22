@@ -10,6 +10,7 @@ import os
 import re
 import socket
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -19,6 +20,7 @@ SUBMISSIONS_FILE = os.path.join(DATA_DIR, "submissions.jsonl")
 SPAM_FILE = os.path.join(DATA_DIR, "spam.jsonl")
 MAX_SUBMISSIONS = 200
 MAX_SPAM_RECENT = 50
+RETRY_WAITS = tuple(float(x) for x in os.environ.get("CONTACT_SYNC_WAITS", "10,30").split(",") if x)
 
 
 def load_env(path):
@@ -85,16 +87,24 @@ def main():
             "User-Agent": "pcoin-contact-sync/1",
         },
     )
-    try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            reply = resp.read().decode("utf-8", "replace").strip()
-            print("synced %d submissions, %d spam -> HTTP %d (%s)" % (len(subs), len(spam_rows), resp.status, reply))
-            return 0
-    except urllib.error.HTTPError as e:
-        detail = e.read().decode("utf-8", "replace").strip()[:200]
-        sys.exit("ingest HTTP %d: %s" % (e.code, detail))
-    except Exception as e:
-        sys.exit("ingest failed: %s" % e)
+    # The panel is away for a few seconds whenever it is restarted. That is not a
+    # failure anybody needs a message about, so a refused connection or a 5xx is
+    # tried again before this run counts as failed. A 4xx is an answer: no retry.
+    for wait in RETRY_WAITS + (None,):
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                reply = resp.read().decode("utf-8", "replace").strip()
+                print("synced %d submissions, %d spam -> HTTP %d (%s)" % (len(subs), len(spam_rows), resp.status, reply))
+                return 0
+        except urllib.error.HTTPError as e:
+            problem = "ingest HTTP %d: %s" % (e.code, e.read().decode("utf-8", "replace").strip()[:200])
+            if e.code < 500:
+                sys.exit(problem)
+        except Exception as e:
+            problem = "ingest failed: %s" % e
+        if wait is None:
+            sys.exit(problem)
+        time.sleep(wait)
 
 
 if __name__ == "__main__":

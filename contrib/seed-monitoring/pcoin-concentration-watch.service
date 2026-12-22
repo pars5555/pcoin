@@ -2,6 +2,7 @@
 Description=PCoin hashrate concentration check (is one party able to reorg?)
 After=network-online.target
 Wants=network-online.target
+OnFailure=pcoin-alert@%n.service
 
 [Service]
 Type=oneshot
@@ -9,6 +10,5 @@ Type=oneshot
 ExecStart=/usr/local/bin/pcoin-concentration-watch --window 300
 Nice=10
 IOSchedulingClass=idle
-# Never let a monitor failure look like an outage -- pcoin-notify dedupes, and
-# the script already swallows its own errors and exits 0.
-SuccessExitStatus=0
+# It exits 0 whether or not it alerted. Non-zero means the check did not do its
+# job: no node to ask, too few blocks readable, or an alert that was not delivered.

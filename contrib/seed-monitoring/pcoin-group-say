@@ -19,13 +19,20 @@ approval first. This one writes to the discussion group, which is a conversation
 The channel id is not reachable from here at all: the destination is read from
 GROUP_CHAT_ID, and a channel id passed by hand is refused below.
 
+IT DOES NOT SKIP THE PRIVATE-NAME CHECK. The approval gate refuses any message
+that names a private service; this tool does not go through the gate, so it asks
+the gate's own check before it posts, and on --dry-run too.
+
 Credentials come from the same files every other tool on the box uses and are
 never printed: TELEGRAM_TOKEN from /etc/pcoin/alert.conf, GROUP_CHAT_ID from
 /etc/pcoin/groups.conf, DISCORD_BOT_TOKEN and DISCORD_CHAT_CHANNEL_ID from
 /etc/pcoin/discord.conf.
 """
 import argparse
+import importlib.machinery
+import importlib.util
 import json
+import os
 import sys
 import urllib.error
 import urllib.parse
@@ -34,6 +41,7 @@ import urllib.request
 ALERT_CONF = "/etc/pcoin/alert.conf"
 GROUPS_CONF = "/etc/pcoin/groups.conf"
 DISCORD_CONF = "/etc/pcoin/discord.conf"
+APPROVE = os.environ.get("PCOIN_APPROVE", "/usr/local/bin/pcoin-approve")
 
 # The announcement channel. Named here ONLY so it can be refused: this tool must
 # never be the thing that posts to subscribers.
@@ -53,6 +61,37 @@ def conf(path):
     except OSError as e:
         sys.exit("cannot read %s: %s" % (path, e))
     return out
+
+
+def load_module(name, path):
+    """Load a script that has no .py suffix, with its OWN argv. The same loader
+    pcoin-discord-banner and pcoin-payout-announce use."""
+    spec = importlib.util.spec_from_loader(name, importlib.machinery.SourceFileLoader(name, path))
+    m = importlib.util.module_from_spec(spec)
+    argv, sys.argv = sys.argv, [path]
+    try:
+        spec.loader.exec_module(m)
+    finally:
+        sys.argv = argv
+    return m
+
+
+def refuse_private_names(text):
+    """Exit unless pcoin-approve's own check finds no private service in `text`.
+
+    Loaded, not copied: there is one list of names, and a second one here is the
+    one nobody would remember to update. A check that cannot run has not found
+    nothing, so that refuses as well.
+    """
+    try:
+        bad = load_module("pcoin_approve", APPROVE).forbidden_name_in(text)
+    except (Exception, SystemExit) as e:                    # noqa: BLE001
+        sys.exit("cannot check the text for private names: %s did not load (%s). "
+                 "Nothing was posted." % (APPROVE, type(e).__name__))
+    if bad:
+        sys.exit("REFUSED: this names %s, a PRIVATE service that must never appear in "
+                 "public. Nothing was posted. Re-word it. (FORBIDDEN_PUBLIC_NAMES in "
+                 "pcoin-approve is the list.)" % bad)
 
 
 def telegram(text, reply_to, dry):
@@ -134,6 +173,7 @@ def main():
     if len(text) > 4000:
         sys.exit("that is %d characters; Telegram refuses over 4096 and the group "
                  "deserves shorter than that anyway" % len(text))
+    refuse_private_names(text)
     if a.discord:
         discord(text, a.reply_to, a.dry, a.channel)
     else:

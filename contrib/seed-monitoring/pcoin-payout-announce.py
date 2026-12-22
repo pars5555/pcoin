@@ -319,9 +319,18 @@ def main():
     if not DRY and done:
         st["announced"] = st["announced"][-500:]
         save(st)
-        # Trigger pcoin-approve tick immediately so paid announcements go out
-        # right away instead of waiting for the next timer minute.
-        subprocess.run([APPROVE, "tick"], capture_output=True, text=True, timeout=60)
+        # Start the gate now, so a paid announcement goes out right away instead
+        # of waiting for the next timer minute. Its own UNIT, never `tick` as our
+        # child: that had a 60-second limit, and killing the gate while it posts
+        # is how one announcement was posted twice. If this fails, the timer
+        # still picks the post up within the minute.
+        try:
+            why = subprocess.run(["systemctl", "start", "--no-block", "pcoin-approve.service"],
+                                 capture_output=True, timeout=15).returncode
+        except (OSError, subprocess.SubprocessError) as e:
+            why = type(e).__name__
+        if why:
+            print("  could not start the gate (%s); its timer will" % why)
     print("  %d queued, %d waiting for the next run" % (done, max(0, len(fresh) - done)))
     if held:
         # Exit non-zero so a held post is not a quiet success in the journal.

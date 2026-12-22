@@ -30,6 +30,18 @@ DOCTRINE, learned the hard way on this project:
     says "cannot verify", never "insolvent".
   * Re-alerts are gated on CHANGE, not on time. pcoin-concentration-watch once
     sent the same figure 24 times in 8 hours and taught everyone to ignore it.
+    The exception is an open CRITICAL, which is repeated once a day.
+  * NOTHING COUNTS AS SAID UNTIL pcoin-notify EXITED 0. Whatever keeps an alert
+    from being sent twice -- the last alert, the reserve and supply figures the
+    next run compares with, a used plan, the digest day -- moves on only then. A
+    message Telegram refused is worked out again by the next run, and this one
+    exits 1 so that the unit shows it.
+  * A FALL OF THE CORE RESERVE STAYS OPEN. It is visible on one run only: the next
+    one compares with the new, lower figure, finds nothing wrong, and used to
+    send "wPCN backing is whole again". So it is written down as an open item and
+    repeated daily until the PCN is back or a move of that amount is registered
+    on the admin panel's Reserve moves page. A supply that went UP is treated the
+    same way, and closes when the supply is back where it was.
   * Settings live in the systemd unit's Environment= lines, so running this by
     hand silently loses them. If SOLVENCY_RESERVE is unset it says so LOUDLY on
     stderr before doing anything (runbook 7.14: a bare run of pcoin-wrapdesk-watch
@@ -64,6 +76,8 @@ FAIL_STREAK = int(os.environ.get("SOLVENCY_FAIL_STREAK", "3"))
 # have been used is recorded HERE, in this watcher's own state.
 PLANS_FILE = os.environ.get("SOLVENCY_PLANS", "/etc/pcoin/control/reserve-planned-moves.json")
 PLAN_TOLERANCE = float(os.environ.get("SOLVENCY_PLAN_TOLERANCE", "0.01"))
+# An open CRITICAL (and "could not be checked") is said again this often.
+REPEAT_S = 24 * 3600
 
 RESERVE = os.environ.get("SOLVENCY_RESERVE", "")
 if not RESERVE:
@@ -185,11 +199,19 @@ def load_state():
     s.setdefault("core_sent", None)
     s.setdefault("total_pcn", None)
     s.setdefault("supply", None)
+    s.setdefault("supply_low", None)    # a lower supply that only one run has read so far
     s.setdefault("fails", 0)
     s.setdefault("last_alert", "")
+    s.setdefault("last_alert_at", 0)
     s.setdefault("last_digest_day", "")
     s.setdefault("plans_used", {})
+    s.setdefault("drop", None)      # open fall of the core reserve: from, low, since
+    s.setdefault("mint", None)      # open rise of the wPCN supply: from, since
     return s
+
+
+def utc(ts):
+    return time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(ts))
 
 
 def save_state(s):
@@ -213,16 +235,29 @@ def main():
     ap.add_argument("--force-reserve", type=float,
                     help="TEST ONLY: pretend the core reserve is this")
     a = ap.parse_args()
+    writing = not a.dry_run and a.force_supply is None and a.force_reserve is None
+    undelivered = []
 
     def notify(subject, body):
+        """True only when the message is in the channel. A notifier that failed,
+        hung or is missing is False: the caller then leaves its state alone."""
         if a.dry_run:
             print("\n--- DRY RUN: would have sent this, and did NOT ---")
             print("SUBJECT: %s\n%s" % (subject, body))
-            return
-        subprocess.run([NOTIFY, subject, body], timeout=60)
+            return True
+        try:
+            rc = subprocess.run([NOTIFY, subject, body], timeout=60).returncode
+        except (OSError, subprocess.SubprocessError) as e:
+            rc = type(e).__name__
+        if rc == 0:
+            return True
+        print("  alert delivery FAILED (%s), the next run sends it again: %s" % (rc, subject))
+        undelivered.append(subject)
+        return False
 
     st = load_state()
     alerts, warns = [], []
+    now = time.time()
 
     try:
         core_pcn, core_sent = addr_balance(RESERVE)
@@ -241,17 +276,19 @@ def main():
     except Unknown as e:
         st["fails"] += 1
         print("  UNREADABLE: %s (streak %d)" % (e, st["fails"]))
-        if st["fails"] >= FAIL_STREAK and st["last_alert"] != "unreadable":
-            notify("\U0001F7E1 wPCN backing could not be checked",
-                   "The check could not read the reserve or the wPCN supply (%d tries in a "
-                   "row). This does NOT mean the reserve is short -- only that it was not "
-                   "checked.\n"
-                   "What to do: nothing if the next check works; if it repeats, check that "
-                   "explorer.pc.am loads.\n"
-                   "\u2014\ntech: wPCN solvency CANNOT VERIFY: %s" % (st["fails"], e))
-            st["last_alert"] = "unreadable"
-        save_state(st)
-        return 0
+        if st["fails"] >= FAIL_STREAK and (st["last_alert"] != "unreadable"
+                                           or now - st["last_alert_at"] >= REPEAT_S):
+            if notify("\U0001F7E1 wPCN backing could not be checked",
+                      "The check could not read the reserve or the wPCN supply (%d tries in a "
+                      "row). This does NOT mean the reserve is short -- only that it was not "
+                      "checked.\n"
+                      "What to do: nothing if the next check works; if it repeats, check that "
+                      "explorer.pc.am loads.\n"
+                      "\u2014\ntech: wPCN solvency CANNOT VERIFY: %s" % (st["fails"], e)):
+                st["last_alert"], st["last_alert_at"] = "unreadable", now
+        if writing:
+            save_state(st)
+        return 1 if undelivered else 0
 
     st["fails"] = 0
     ratio_out = total / supply if supply else None
@@ -270,28 +307,59 @@ def main():
     # unused plan AND leaves backing whole qualifies; it then replaces the two A
     # items below for this run. It is never silent: it sends its own notice.
     planned, planned_note = None, ""
-    if (st["core_pcn"] is not None and core_pcn < st["core_pcn"] - 1e-8
-            and total + 1e-8 >= ISSUED):
-        drop = st["core_pcn"] - core_pcn
-        planned = match_plan(load_plans(), drop, time.time(), st["plans_used"])
+    fell = st["core_pcn"] - core_pcn if st["core_pcn"] is not None else 0.0
+    if fell > 1e-8 and total + 1e-8 >= ISSUED:
+        planned = match_plan(load_plans(), fell, now, st["plans_used"])
         if planned is not None:
             info = ("A. PLANNED MOVE: the core reserve moved %.8f PCN (%.8f -> %.8f). It matches "
                     "the plan registered %s UTC for %.8f PCN (\"%s\"), inside its window, and "
                     "backing is still whole. Record it in PCOIN-WPCN-RUNBOOK.md."
-                    % (drop, st["core_pcn"], core_pcn,
+                    % (fell, st["core_pcn"], core_pcn,
                        time.strftime("%Y-%m-%d %H:%M", time.gmtime(float(planned.get("created", 0)))),
                        float(planned["pcn"]), str(planned.get("note", ""))[:120]))
             print("  " + info)
             planned_note = info
-            if not a.dry_run and a.force_supply is None and a.force_reserve is None:
-                st["plans_used"][planned["id"]] = {"at": int(time.time()), "moved": round(drop, 8)}
 
-    # A - the core reserve must never shrink, and must never have spent anything
-    if planned is None and st["core_pcn"] is not None and core_pcn < st["core_pcn"] - 1e-8:
-        alerts.append("A. The main reserve wallet went DOWN by %.8f PCN (%.8f -> %.8f). "
-                      "It has held one untouched coin since height 5765, so nothing should "
-                      "leave it without you."
-                      % (st["core_pcn"] - core_pcn, st["core_pcn"], core_pcn))
+    # standing: codes of what is wrong now and will still be wrong on the next run.
+    # event: this run saw something happen that only this run can see.
+    standing, event = [], False
+
+    # A - the core reserve must never shrink, and must never have spent anything.
+    # An unplanned fall opens an item that stays open (see the docstring).
+    drop, explained = st["drop"], None
+    if planned is not None:
+        if drop:            # this move is explained; the older fall still is not
+            drop = dict(drop, **{"from": drop["from"] - fell, "low": drop["low"] - fell})
+    elif fell > 1e-8:
+        event = True
+        drop = {"from": drop["from"] if drop else st["core_pcn"], "low": core_pcn,
+                "since": drop["since"] if drop else now}
+    elif drop:
+        # Back means back. The network fees of moving it there and back are forgiven,
+        # but never more than 1% of what went missing: with the fee tolerance alone,
+        # a spend of 0.005 PCN would count as returned the moment it was made.
+        short = drop["from"] - core_pcn
+        if short <= min(PLAN_TOLERANCE, (drop["from"] - drop["low"]) / 100) + 1e-8:
+            print("  the open fall of the core reserve is closed: the PCN is back")
+            drop = None
+        elif total + 1e-8 >= ISSUED:
+            # Registered afterwards is an explanation too: same page, same
+            # authenticator code, same rules as a move registered in advance.
+            explained = match_plan(load_plans(), short, now, st["plans_used"])
+    if drop and explained is None:
+        standing.append("A.")
+        missing = drop["from"] - core_pcn
+        if fell > 1e-8 and planned is None:
+            alerts.append("A. The main reserve wallet went DOWN by %.8f PCN (%.8f -> %.8f). "
+                          "It has held one untouched coin since height 5765, so nothing should "
+                          "leave it without you.%s"
+                          % (fell, st["core_pcn"], core_pcn,
+                             (" With the fall of %s, which nobody has explained yet, %.8f PCN are "
+                              "missing." % (utc(drop["since"]), missing)) if st["drop"] else ""))
+        else:
+            alerts.append("A. STILL OPEN: the main reserve wallet went DOWN on %s and nobody has "
+                          "explained it. %.8f PCN are missing (%.8f -> %.8f)."
+                          % (utc(drop["since"]), missing, drop["from"], core_pcn))
     # A NEW spend, never the lifetime total.
     #
     # `core_sent` only ever counts UP, so gating on "> 0" meant the first
@@ -309,11 +377,13 @@ def main():
     # survived it, which is what separates a withdrawal from a theft.
     if st["core_sent"] is None:
         if core_sent > 0:
+            event = True
             warns.append("A. First look at this reserve: %.8f PCN has left it over its "
                          "lifetime. That is history, not evidence -- compare it with "
                          "PCOIN-WPCN-RUNBOOK.md." % core_sent)
     elif planned is None and core_sent > st["core_sent"] + 1e-8:
         moved = core_sent - st["core_sent"]
+        event = True
         if total + 1e-8 >= ISSUED:
             warns.append("A. %.8f PCN left the main reserve wallet since the last check, "
                          "and every wPCN is still backed -- that looks like a withdrawal of "
@@ -326,22 +396,33 @@ def main():
 
     # B - the invariant that protects holders
     if total + 1e-8 < supply:
+        standing.append("B.")
         alerts.append("B. The reserve (%.8f PCN) is SMALLER than the wPCN in circulation "
                       "(%.8f): %.8f PCN short, so not every holder could be paid."
                       % (total, supply, supply - total))
 
     # C - the conservative public figure
     if total + 1e-8 < ISSUED:
+        standing.append("C.")
         warns.append("C. The reserve (%.8f PCN) is below the %.0f wPCN ever issued, so "
                      "wrapdesk.pc.am/proof will show under 100 percent. It still covers "
                      "every wPCN actually in circulation." % (total, ISSUED))
 
-    # D - supply can only ever fall
+    # D - supply can only ever fall. Open until it is back: one bad answer from a
+    # BSC node closes itself on the next run, a real mint keeps being said.
+    mint = st["mint"]
     if st["supply"] is not None and supply > st["supply"] + 1e-8:
-        alerts.append("D. The number of wPCN went UP: %.8f -> %.8f (+%.8f). The "
+        event = True
+        mint = {"from": mint["from"] if mint else st["supply"],
+                "since": mint["since"] if mint else now}
+    elif mint and supply <= mint["from"] + 1e-8:
+        mint = None
+    if mint:
+        standing.append("D.")
+        alerts.append("D. The number of wPCN went UP: %.8f -> %.8f (+%.8f), first seen %s. The "
                       "contract cannot mint, so this should be impossible -- verify the "
                       "token address now."
-                      % (st["supply"], supply, supply - st["supply"]))
+                      % (mint["from"], supply, supply - mint["from"], utc(mint["since"])))
 
     # The owner's line first -- how many PCN back how many wPCN, as one
     # percentage -- and the exact figures after it for whoever checks the math.
@@ -365,16 +446,46 @@ def main():
     # gate fingerprints them; they are dropped from what the owner reads.
     plain = lambda x: x[3:] if len(x) > 3 and x[1:3] == ". " else x
 
-    # Sent once: the plan is recorded as used below, and the reserve figure it
-    # compared against moves on with the state.
-    if planned_note:
-        notify("\U0001F7E2 wPCN reserve: your planned move happened",
-               plain(planned_note) + "\n" + summary
-               + "\nWhat to do: nothing -- it matched the move you registered."
-               + "\n\u2014\n" + body)
+    # `reported` turns False when a change this run saw did not reach the channel.
+    # The figures it was measured against then stay as they are, so the next run
+    # sees the same change and says it again.
+    reported = True
 
+    # Sent once: with the notice delivered the plan is used up and the reserve
+    # figure it was compared against moves on. Undelivered, both stay, and the next
+    # run finds the same move and the same plan.
+    if planned_note:
+        if notify("\U0001F7E2 wPCN reserve: your planned move happened",
+                  plain(planned_note) + "\n" + summary
+                  + "\nWhat to do: nothing -- it matched the move you registered."
+                  + "\n\u2014\n" + body):
+            st["plans_used"][planned["id"]] = {"at": int(now), "moved": round(fell, 8)}
+            st["core_pcn"], st["core_sent"], st["drop"] = core_pcn, core_sent, drop
+        else:
+            reported = False
+
+    if explained is not None:
+        short = drop["from"] - core_pcn
+        print("  the open fall of the core reserve matches a registered move -- closing it")
+        if notify("\U0001F7E2 wPCN reserve: the open drop is explained",
+                  "%.8f PCN left the main reserve wallet on %s. You have now registered a move of "
+                  "%.8f PCN (\"%s\"), so this is closed and will not be repeated.\n%s\n"
+                  "What to do: nothing -- record it in PCOIN-WPCN-RUNBOOK.md if it is not there yet."
+                  "\n\u2014\n%s"
+                  % (short, utc(drop["since"]), float(explained["pcn"]),
+                     str(explained.get("note", ""))[:120], summary, body)):
+            st["plans_used"][explained["id"]] = {"at": int(now), "moved": round(short, 8)}
+            st["drop"] = drop = None
+            if not standing:
+                st["last_alert"] = "ok"         # that was the all-clear
+        else:
+            reported = False
+
+    # The change gate, over what is still true on the next run. Something that only
+    # this run can see (event) is always said: two spends on two runs in a row used
+    # to count as "the same condition", and the second one was never sent.
+    fp = "|".join(standing)
     if alerts or warns:
-        sev = "CRITICAL" if alerts else "warning"
         codes = {x[:2] for x in alerts}
         if "B." in codes:
             todo = ("close the wrap desk and find where the reserve PCN went -- "
@@ -382,32 +493,43 @@ def main():
         elif "D." in codes:
             todo = "check the wPCN token contract on BscScan now: no new wPCN should ever appear."
         elif "A." in codes:
-            todo = ("if you did not move reserve PCN yourself, treat it as theft and check "
-                    "the reserve wallet now. If you did, record it in PCOIN-WPCN-RUNBOOK.md "
-                    "(next time register it first on admin.pc.am, Reserve moves).")
+            todo = "if you did not move reserve PCN yourself, treat it as theft and check the reserve wallet now."
+            if drop:
+                todo += (" If you did, register a move of %.8f PCN on admin.pc.am, Reserve moves "
+                         "(next time before you send it) and record it in PCOIN-WPCN-RUNBOOK.md. "
+                         "Until then, or until the PCN is back, this is repeated once a day."
+                         % (drop["from"] - core_pcn))
         else:
             todo = ("confirm the reserve move was yours and record it in PCOIN-WPCN-RUNBOOK.md; "
                     "nothing else -- backing is still whole.")
         subj = ("\U0001F534 wPCN backing: CRITICAL -- act now" if alerts
                 else "\U0001F7E1 wPCN backing: please confirm a reserve move")
+        # The day, not the minute: a daily reminder must differ from yesterday's or
+        # pcoin-notify drops it as a repeat (see the digest below), and one text per
+        # day keeps that same dedupe working if this state file cannot be written.
         text = ("\n".join(plain(x) for x in alerts + warns) + "\n" + summary
-                + "\nWhat to do: " + todo + "\n\u2014\n" + body)
-        fp = "|".join(x[:2] for x in alerts + warns)
-        if st["last_alert"] != fp:          # re-alert on CHANGE, not on a timer
-            notify(subj, text)
-            st["last_alert"] = fp
+                + "\nWhat to do: " + todo + "\n\u2014\nchecked " + utc(now)[:10] + "\n" + body)
+        daily = bool(alerts) and now - st["last_alert_at"] >= REPEAT_S
+        if event or fp != st["last_alert"] or daily:
+            if not notify(subj, text):
+                reported = False
+            elif fp:
+                st["last_alert"], st["last_alert_at"] = fp, now
         else:
             print("  (same condition as the last run - not re-sending)")
         for x in alerts + warns:
             print("  !! " + x)
-    else:
+
+    # Nothing green while something is open, or while this run holds news that did
+    # not get through.
+    if not standing and reported:
         print("  OK - every invariant holds")
-        if st["last_alert"] not in ("", "ok"):
-            notify("\U0001F7E2 wPCN backing is whole again",
-                   "Every check passes again. " + summary
-                   + "\nWhat to do: nothing.\n\u2014\n" + body)
-        st["last_alert"] = "ok"
-        day = time.strftime("%Y-%m-%d", time.gmtime())
+        if st["last_alert"] in ("", "ok") or notify(
+                "\U0001F7E2 wPCN backing is whole again",
+                "Every check passes again. " + summary
+                + "\nWhat to do: nothing.\n\u2014\n" + body):
+            st["last_alert"] = "ok"
+        day = time.strftime("%Y-%m-%d", time.gmtime(now))
         if a.digest and st["last_digest_day"] != day:
             # The date goes in the BODY, not just the state file. pcoin-notify
             # dedupes on the message text for REPEAT_HOURS, and a healthy digest
@@ -415,19 +537,36 @@ def main():
             # digest was logged "suppressed" and never reached the channel. A
             # daily heartbeat that silently stops is worse than none, because
             # its absence is what you would watch for.
-            notify("\U0001F7E2 wPCN is fully backed (%.1f%%) -- daily check"
-                   % (ratio_out * 100 if ratio_out else 0),
-                   "%s\nWhat to do: nothing.\n\u2014\nchecked %s UTC\n%s"
-                   % (summary, time.strftime("%Y-%m-%d %H:%M", time.gmtime()), body))
-            st["last_digest_day"] = day
+            if notify("\U0001F7E2 wPCN is fully backed (%.1f%%) -- daily check"
+                      % (ratio_out * 100 if ratio_out else 0),
+                      "%s\nWhat to do: nothing.\n\u2014\nchecked %s\n%s"
+                      % (summary, utc(now), body)):
+                st["last_digest_day"] = day
 
-    if not a.dry_run and a.force_supply is None and a.force_reserve is None:
-        st["core_pcn"], st["core_sent"] = core_pcn, core_sent
-        st["total_pcn"], st["supply"] = total, supply
+    if writing:
+        # The first look sets the figures even when its message failed: without a
+        # figure to compare with, a fall could not be seen at all.
+        if reported or st["core_pcn"] is None:
+            st["core_pcn"] = core_pcn
+        # The wPCN supply falls only when wPCN are redeemed. A figure below the last
+        # one becomes the figure to compare with once a SECOND run reads it as well:
+        # one wrong low answer from a BSC node would make the true supply look like
+        # an impossible rise, and that alert (D) would never close.
+        if st["supply"] is None:
+            st["supply"] = supply
+        elif reported:
+            low = st["supply_low"]
+            if supply < st["supply"] - 1e-8 and (low is None or supply < low - 1e-8):
+                st["supply_low"] = supply
+            else:
+                st["supply"], st["supply_low"] = supply, None
+        if reported:
+            st["core_sent"], st["drop"], st["mint"] = core_sent, drop, mint
+        st["total_pcn"] = total
         save_state(st)
     else:
         print("  (state NOT written: dry-run or forced test values)")
-    return 0
+    return 1 if undelivered else 0
 
 
 if __name__ == "__main__":

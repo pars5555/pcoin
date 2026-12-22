@@ -23,7 +23,10 @@
 #   --dry-run   list what would be started, start nothing, send nothing
 set -u
 
-NOTIFY=/usr/local/bin/pcoin-notify
+NOTIFY="${NOTIFY:-/usr/local/bin/pcoin-notify}"
+# What was re-armed and not reported yet, because Telegram refused the message: the
+# next run finds nothing stuck any more, so it could not know.
+UNSENT="${REARM_UNSENT:-/var/lib/pcoin-monitor/timer-rearm.unsent}"
 DRY=0
 [ "${1:-}" = "--dry-run" ] && DRY=1
 
@@ -66,17 +69,22 @@ if [ ${#candidates[@]} -gt 0 ]; then
     no_next_run "$t" || continue
     svc=$(systemctl show "$t" -p Unit --value)
     # A service still running from its last tick is not stuck; the timer waits for it.
-    [ "$(systemctl show "$svc" -p ActiveState --value)" = "inactive" ] || continue
+    # One whose last run FAILED is as stuck as any other when nothing is scheduled.
+    case "$(systemctl show "$svc" -p ActiveState --value)" in
+      inactive|failed) ;;
+      *) continue ;;
+    esac
     stuck+=("$t:$svc")
   done
 fi
 
 if [ ${#stuck[@]} -eq 0 ]; then
   log "all repeating pcoin timers have a next run"
-  exit 0
+  [ -s "$UNSENT" ] || exit 0
 fi
 
 names=()
+if [ -s "$UNSENT" ]; then mapfile -t names < "$UNSENT"; fi
 for pair in "${stuck[@]}"; do
   t=${pair%%:*}; svc=${pair#*:}
   names+=("${t%.timer}")
@@ -88,10 +96,13 @@ for pair in "${stuck[@]}"; do
 done
 
 [ $DRY -eq 1 ] && exit 0
-if [ -x "$NOTIFY" ]; then
-  host=$(hostname)
-  list=$(printf '%s, ' "${names[@]}"); list=${list%, }
-  "$NOTIFY" "Timers restarted on $host" \
-    "These checks had stopped running (systemd kept them but scheduled no next run), usually after a reboot: $list. Each was run once now, which puts it back on its schedule. Nothing else was changed." \
-    || true
+host=$(hostname)
+list=$(printf '%s, ' "${names[@]}"); list=${list%, }
+if "$NOTIFY" "Timers restarted on $host" \
+    "These checks had stopped running (systemd kept them but scheduled no next run), usually after a reboot: $list. Each was run once, which puts it back on its schedule. Nothing else was changed."; then
+  rm -f "$UNSENT"
+else
+  mkdir -p "$(dirname "$UNSENT")" && printf '%s\n' "${names[@]}" > "$UNSENT"
+  log "NOT DELIVERED, the next run sends it again: timers restarted: $list"
+  exit 2
 fi

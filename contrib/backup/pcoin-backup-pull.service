@@ -1,0 +1,9 @@
+[Unit]
+Description=Nightly verified pull backup (exchange DB, admin data, wrap desk, price state)
+After=network-online.target
+OnFailure=pcoin-alert@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/pcoin-backup-pull run
+Nice=10

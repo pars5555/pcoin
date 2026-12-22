@@ -1,6 +1,7 @@
 [Unit]
 Description=PCoin: are our own pools near half of the blocks over 30 days? (doc/DECENTRALIZATION.md)
 After=pcoin-pool-live.service
+OnFailure=pcoin-alert@%n.service
 
 [Service]
 Type=oneshot

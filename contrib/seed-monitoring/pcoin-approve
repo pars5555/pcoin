@@ -61,6 +61,12 @@ EXPIRE_HOURS can never be published. A week-old approval sitting in a queue is a
 loaded gun -- circumstances have moved on, and "he said yes on Tuesday" is not
 consent to publish on Sunday.
 
+NEVER TWICE. A public post cannot be taken back, so a send whose outcome is not
+known is neither published nor failed. A timeout after the request went out, or
+a tick that was killed while sending, marks that side `maybe_sent`: the owner is
+asked once, with the usual two buttons, and only his press can send it again.
+For that to work the queue is written before every send and again after it.
+
 USAGE
     pcoin-approve submit --dest group --text "..." [--reply-to MID] [--source NAME]
     pcoin-approve submit --dest channel --photo card.png --text "..." [--key K]
@@ -74,6 +80,7 @@ import argparse
 import base64
 import hashlib
 import html
+import http.client
 import json
 import os
 import re
@@ -81,6 +88,7 @@ import shutil
 import subprocess
 import sys
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -279,6 +287,10 @@ MAX_CAPTION = 1000       # Telegram caps a photo caption at 1024.
 # permanently impossible post stops within the hour instead of running for two
 # days. Set from the tick interval: at one attempt per tick this is minutes.
 MAX_PUBLISH_ATTEMPTS = int(os.environ.get("APPROVE_MAX_PUBLISH_ATTEMPTS", "20"))
+# Start no new post once a tick has run this long. Its unit kills it after 120 s
+# and one side can take 40 s to time out. A post cut off half-way cannot be told
+# from one that went out, and each of those costs the owner a question.
+TICK_SEND_SECONDS = int(os.environ.get("APPROVE_TICK_SEND_SECONDS", "40"))
 
 DISCORD_CONF = os.environ.get("DISCORD_CONF", "/etc/pcoin/discord.conf")
 DISCORD_MAX_CONTENT = 2000   # a message body; longer text goes in an embed
@@ -511,12 +523,59 @@ def notify_ops(subject, body):
 
 
 # ── publishing, one side at a time ─────────────────────────────────────────
+class MaybeSent(Exception):
+    """The request went out and no usable answer came back.
+
+    The post may be public already. That is neither "published" nor "failed",
+    and nothing may be sent again on the strength of it: see park_maybe_sent().
+    """
+
+
+# What a gateway answers when it gave up waiting for the server behind it. Every
+# other HTTP error is taken as the service itself saying no.
+GATEWAY_TIMEOUTS = (504, 520, 524)
+
+
+def post_once(call):
+    """Run one request that PUBLISHES and sort its failures into two kinds.
+
+    NOT SENT, raised as it is, safe to retry: an HTTP error is the service
+    refusing, and urllib wraps everything that goes wrong while connecting and
+    sending in URLError, so the service never had the whole request.
+
+    MAYBE SENT: anything that goes wrong while waiting for the answer, or an
+    answer that cannot be read. Only the TYPE of the error is kept, because the
+    text of some of them holds the URL and the URL holds the bot token.
+    """
+    try:
+        return call()
+    except urllib.error.HTTPError as e:
+        if e.code in GATEWAY_TIMEOUTS:
+            raise MaybeSent("HTTP %d" % e.code) from None
+        raise
+    except urllib.error.URLError:
+        raise
+    except http.client.InvalidURL:
+        raise ValueError("the request could not be built") from None
+    except (OSError, ValueError, http.client.HTTPException) as e:
+        raise MaybeSent(type(e).__name__) from None
+
+
 def tg_publish(token, dest, i):
-    """The Telegram side. Returns the message id; raises on ANY failure."""
+    """The Telegram side. Returns the message id; raises on ANY failure --
+    MaybeSent when it cannot tell whether the post went out."""
     if dest.get("tg_private_only"):
         # Defence in depth: verify with Telegram that the positive ID really is
         # a 1-on-1 private chat before sending, matching dc_publish's guild check.
-        gc = api(token, "getChat", {"chat_id": str(dest["chat"])}, timeout=15)
+        try:
+            gc = api(token, "getChat", {"chat_id": str(dest["chat"])}, timeout=15)
+        except (OSError, ValueError, http.client.HTTPException) as e:
+            # Only the question failed and nothing has been posted, so this must
+            # not be mistaken for a post that timed out.
+            raise ValueError("could not check chat %s with Telegram (%s)"
+                             % (dest["chat"], "HTTP %d" % e.code
+                                if isinstance(e, urllib.error.HTTPError)
+                                else type(e).__name__)) from None
         if not gc.get("ok") or (gc.get("result") or {}).get("type") != "private":
             raise ValueError("refusing tgdm publish: chat %s is not a private Telegram DM" % dest["chat"])
 
@@ -532,8 +591,9 @@ def tg_publish(token, dest, i):
         if raw_reply:
             p["reply_to_message_id"] = raw_reply
             p["allow_sending_without_reply"] = "true"
-        r = api(token, "sendPhoto", p,
-                files={"photo": ("card.png", base64.b64decode(i["photo_b64"]))})
+        photo = base64.b64decode(i["photo_b64"])
+        r = post_once(lambda: api(token, "sendPhoto", p,
+                                  files={"photo": ("card.png", photo)}))
     else:
         p = {"chat_id": dest["chat"], "text": i["text"],
              "disable_web_page_preview": "true"}
@@ -542,7 +602,7 @@ def tg_publish(token, dest, i):
         if raw_reply:
             p["reply_to_message_id"] = raw_reply
             p["allow_sending_without_reply"] = "true"
-        r = api(token, "sendMessage", p)
+        r = post_once(lambda: api(token, "sendMessage", p))
     if not r.get("ok"):
         raise ValueError(r.get("description") or "telegram said not ok")
     return (r.get("result") or {}).get("message_id")
@@ -628,9 +688,14 @@ def dc_call(url, payload, blob=None, bot_token=None, method="POST"):
         body = json.dumps(payload).encode()
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=body, method=method, headers=headers)
-    try:
+
+    def ask():
         with urllib.request.urlopen(req, timeout=40) as r:
             raw = r.read().decode("utf-8", "replace")
+        return json.loads(raw) if raw.strip() else {}
+
+    try:
+        return post_once(ask)
     except urllib.error.HTTPError as e:
         try:
             detail = e.read().decode("utf-8", "replace")[:300]
@@ -639,11 +704,11 @@ def dc_call(url, payload, blob=None, bot_token=None, method="POST"):
         raise ValueError("Discord HTTP %d %s" % (e.code, detail))
     except urllib.error.URLError as e:
         raise ValueError("Discord unreachable (%s)" % type(e.reason).__name__)
-    return json.loads(raw) if raw.strip() else {}
 
 
 def dc_publish(dest, i):
-    """The Discord side. Returns the message id; raises on ANY failure."""
+    """The Discord side. Returns the message id; raises on ANY failure --
+    MaybeSent when it cannot tell whether the post went out."""
     c = dc_conf()
     kind, key = dest["discord"].split(":", 1)
     if kind == "botid":
@@ -696,36 +761,104 @@ def dc_publish(dest, i):
         raise ValueError("unknown Discord target kind %r" % kind)
     mid = (r or {}).get("id")
     if not mid:
-        raise ValueError("Discord accepted the post but returned no message id")
+        # It said yes. A second try would be a second post.
+        raise MaybeSent("accepted, but no message id came back")
     return mid
 
 
-def publish_item(i, send_tg, send_dc):
+SIDE_NAME = {"tg": "Telegram", "dc": "Discord"}
+
+
+def sides_of(i):
+    """The platforms this item's destination names."""
+    dest = dest_of(i["dest"]) or {}
+    return (["tg"] if dest.get("chat") else []) + (["dc"] if dest.get("discord") else [])
+
+
+def maybe_public(i):
+    """True when any side of this item is, or may be, in front of people."""
+    return bool(i.get("sending") or i.get("maybe_sent")
+                or i.get("published_tg_at") or i.get("published_dc_at"))
+
+
+def park_maybe_sent(i, errors=()):
+    """Stop, and leave it to the owner: part of this may be public already.
+
+    Back to `awaiting`, the state the existing buttons act on, in Telegram and
+    on the admin panel. It is kept out of everything that moves by itself -- the
+    auto-deliver timeout, the automatic sources, the retries -- and only
+    _decide_locked() lets it go.
+    """
+    i["state"] = "awaiting"
+    # An older copy of this file knows `hold` and not `maybe_sent`. Rolling back
+    # must not turn an open question into a second post after ten minutes.
+    i["hold"] = i.get("hold") or "it may already be public"
+    i["maybe_asked_at"] = None
+    i["dm_message_id"] = None          # the old prompt has been answered
+    i["error"] = ("MAY ALREADY BE PUBLIC. %s. Look there first: Confirm sends it again, "
+                  "Cancel leaves it as it is." % "; ".join(side_report(i, errors)))
+    print("%s may already be public; not sending it again without the owner: %s"
+          % (i["id"], i["error"]))
+
+
+def side_report(i, errors=()):
+    """One line per platform: what is known about it."""
+    out = []
+    for side in sides_of(i):
+        m = (i.get("maybe_sent") or {}).get(side)
+        if m:
+            out.append("%s: sent, but no answer came back (%s)" % (SIDE_NAME[side], m.get("why")))
+        elif i.get("published_%s_at" % side):
+            out.append("%s: posted" % SIDE_NAME[side])
+        else:
+            out.append("%s: not posted yet, and it will be tried again after your answer"
+                       % SIDE_NAME[side])
+    return out + list(errors)
+
+
+def publish_item(i, send_tg, send_dc, persist=None):
     """Publish one CONFIRMED item to every side its destination names.
 
     Each side is recorded the moment it succeeds and is never sent again, so a
     retry after a half-failure re-sends only what is missing. `published` means
     every side. Returns True if the item changed.
+
+    `persist` writes the queue. It runs BEFORE a side is sent, with the item
+    marked `sending`, and again as soon as that side is settled. The queue used
+    to be written once, at the end of the tick, so a tick that was killed in
+    between -- its unit allows 120 seconds -- or that found the disk full forgot
+    what it had just posted, and the next minute posted it again. A queue that
+    cannot be written now stops the send instead: the error is raised here,
+    before anything has gone out.
     """
+    persist = persist or (lambda: None)
     dest = dest_of(i["dest"])
-    sides = (["tg"] if dest.get("chat") else []) + (["dc"] if dest.get("discord") else [])
+    sides = sides_of(i)
+    maybe = dict(i.get("maybe_sent") or {})
     changed, errors = False, []
     for side, send in (("tg", send_tg), ("dc", send_dc)):
-        if side not in sides or i.get("published_%s_at" % side):
+        if side not in sides or i.get("published_%s_at" % side) or side in maybe:
             continue
+        i["sending"] = {"side": side, "at": now()}
+        persist()
         try:
             mid = send(dest, i)
+        except MaybeSent as e:
+            maybe[side] = {"at": i["sending"]["at"], "why": str(e)}
+            i["maybe_sent"] = maybe
         except (urllib.error.URLError, OSError, ValueError) as e:
             errors.append("%s: %s" % ("telegram" if side == "tg" else "discord", e))
-            continue
-        i["published_%s_at" % side] = now()
-        if side == "tg":
-            i["published_message_id"] = mid
         else:
-            i["published_dc_id"] = mid
+            i["published_%s_at" % side] = now()
+            if side == "tg":
+                i["published_message_id"] = mid
+            else:
+                i["published_dc_id"] = mid
+            print("published %s -> %s on %s (message %s)"
+                  % (i["id"], i["dest"], "telegram" if side == "tg" else "discord", mid))
+        i["sending"] = None
+        persist()
         changed = True
-        print("published %s -> %s on %s (message %s)"
-              % (i["id"], i["dest"], "telegram" if side == "tg" else "discord", mid))
     if all(i.get("published_%s_at" % sd) for sd in sides):
         i["state"] = "published"
         i["published_at"] = now()
@@ -733,6 +866,10 @@ def publish_item(i, send_tg, send_dc):
         # first side would leave the retry nothing to send.
         i["photo_b64"] = None
         i["error"] = None
+        return True
+    if maybe:
+        # The other side has had its turn above; what is left needs a person.
+        park_maybe_sent(i, errors)
         return True
     if errors:
         i["error"] = "publish failed: " + "; ".join(errors)
@@ -816,6 +953,7 @@ def publish_item(i, send_tg, send_dc):
 # destination allow-list, the lengths and the photo, and then published. Every
 # public message in the estate goes through here -- group, channel, Discord and
 # announcements -- so this is the one place a check actually covers all of them.
+# (pcoin-group-say posts by hand without the gate; it loads THIS function.)
 #
 # It REFUSES rather than warns. §7.12: "a check that only prints is not a check.
 # Make it refuse." A warning that still publishes is exactly the failure mode it
@@ -829,26 +967,88 @@ FORBIDDEN_PUBLIC_NAMES = (
 )
 
 
-_ZW_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060\ufeff\u00ad]")
+# A NAME IS WHAT A READER SEES, NOT WHICH BYTES SPELL IT. Written with a Cyrillic
+# letter, with " dot " for the dot, or without its plural s, a name still tells a
+# stranger that the service exists, and a plain substring test lets all three out.
+#
+# Letters and digits that look like one of the Latin letters in the names above,
+# after _fold() has undone case, accents and styled forms: Cyrillic, then Greek,
+# then the rest.
+_LOOKS_LIKE = {
+    "2": "\u01a8",
+    "3": "\u0437\u0292\u025c",
+    "a": "\u0430\u03b1\u0251",
+    "c": "\u0441\u03c3\u1d04",
+    "d": "\u0501\u0257",
+    "e": "\u0435\u0454\u04bd\u03b5",
+    "h": "\u043d\u04bb\u03b7",
+    "i": "\u0456\u04cf\u03b9\u01311l|",
+    "k": "\u043a\u049b\u03ba",
+    "l": "\u0456\u04cf\u01421i|",
+    "m": "\u043c\u03bc",
+    "n": "\u043f\u03b7\u03bd\u0578",
+    "o": "\u043e\u03bf\u03c3\u0585\u00f80",
+    "p": "\u0440\u03c1",
+    "r": "\u0433\u1d26",
+    "s": "\u0455\u02825$",
+    "t": "\u0442\u03c4",
+    "v": "\u0475\u03bd",
+}
+# Letters that print as nothing at all; the usual zero-width characters are
+# dropped by category in _fold().
+_BLANKS = "\u115f\u1160\u2800\u3164\uffa0"
 
 
-def _norm_for_private_check(text):
-    s = _ZW_RE.sub("", (text or "").lower())
-    s = s.replace("[.]", ".").replace("(.)", ".")
-    return s
+def _spell(word):
+    """A pattern for one word in any look-alike spelling."""
+    return "".join("[%s]" % re.escape(ch + _LOOKS_LIKE.get(ch, "")) for ch in word)
+
+
+def _private_pattern(name):
+    """One listed name as a pattern: any spelling, any way of writing the dots.
+
+    The s at the end of the first label is optional either way, so the singular
+    and the plural of a listed name are the same name.
+
+    Between two labels: a dot of any kind, _ or -; a full stop with a space
+    before it; any of these in brackets; or the word "dot". Not a hyphen with
+    spaces, which is a dash, and not a full stop that is only FOLLOWED by a
+    space, which is how a sentence ends ("... a spell checker. pc.am has ...").
+    That last one counts only when every dot of the name is written so.
+    """
+    first, *rest = name.split(".")
+    labels = [_spell(first.rstrip("s")) + "[%s]?" % re.escape("s" + _LOOKS_LIKE["s"])]
+    labels += [_spell(x) for x in rest]
+    mark = "[._\\-\u00b7\u2022\u2027\u3002]+"
+    word = "(?:%s|\u0442\u043e\u0447\u043a\u0430)" % _spell("dot")
+    sep = (r"(?:{m}|\s+[.\u3002]+\s*|\s*[(\[{{<]\s*(?:{m}|{w})\s*[)\]}}>]\s*|\s*{w}\s*)"
+           .format(m=mark, w=word))
+    return re.compile("%s|%s" % (sep.join(labels), r"\.\s+".join(labels)))
+
+
+_PRIVATE = [(n, _private_pattern(n)) for n in FORBIDDEN_PUBLIC_NAMES]
+_MARKUP = re.compile(r"<[^<>]{0,200}>|[*`~|\\]")
+
+
+def _fold(text):
+    """Undo case, accents, wide and styled letters, and everything invisible."""
+    s = unicodedata.normalize("NFKD", text).casefold()
+    return "".join(ch for ch in unicodedata.normalize("NFKD", s)
+                   if ch not in _BLANKS and unicodedata.category(ch) not in ("Mn", "Me", "Cf"))
 
 
 def forbidden_name_in(text):
-    """The private service named in `text`, or None if there is none.
+    """The private service named in `text`, as it is listed, or None.
 
-    Case-insensitive, strips zero-width characters and defanged dots, and matches
-    the whole name rather than a bare word: the ordinary English word "checker"
-    must not trip this, only the address that states the service exists.
+    The whole name, never a bare word: the ordinary English word "checker" must
+    not trip this, only the address that states the service exists. The text is
+    read twice, as written and as it looks once markup and %-escapes are gone.
     """
-    low = _norm_for_private_check(text)
-    for name in FORBIDDEN_PUBLIC_NAMES:
-        if name in low:
-            return name
+    s = html.unescape(text or "")
+    for form in (_fold(s), _fold(_MARKUP.sub("", urllib.parse.unquote(s)))):
+        for name, pattern in _PRIVATE:
+            if pattern.search(form):
+                return name
     return None
 
 
@@ -925,7 +1125,11 @@ def _submit_locked(a, text, photo_sha, photo_b64):
     # this way, and a retry after a lost response must not ask the owner twice.
     if a.key:
         for i in d["items"]:
-            if i.get("key") == a.key and i["state"] not in ("cancelled", "expired", "failed"):
+            # An item that is, or may be, public on any side keeps its key even
+            # when it ended as expired or failed: queueing it again is the
+            # second post this file exists to prevent.
+            if i.get("key") == a.key and (maybe_public(i) or i["state"] not in
+                                          ("cancelled", "expired", "failed")):
                 print("already queued as %s (state %s); nothing new submitted" % (i["id"], i["state"]))
                 return 0
 
@@ -976,6 +1180,45 @@ def keyboard(item_id):
     ]]})
 
 
+def ask_maybe_sent(token, i):
+    """Tell the owner, once, that this may already be public, and let him decide.
+
+    The buttons carry the same data as every other prompt, so the poller and the
+    panel need to know nothing new; only the words on them say what they do here.
+    A message that could not be delivered is tried again on the next tick: "told
+    once" means he was told.
+    """
+    dest = dest_of(i["dest"]) or {}
+    text = i["text"] if len(i["text"]) <= 2500 else i["text"][:2500] + NL + "[...]"
+    try:
+        r = api(token, "sendMessage", {
+            "chat_id": str(OWNER),
+            "text": ("⚠️ THIS MAY ALREADY BE PUBLIC -- item %s" % i["id"] + NL
+                     + "To: %s" % dest.get("label", i["dest"]) + NL
+                     + NL.join(side_report(i)) + NL + NL
+                     + "It is not sent again by itself. Please look there first, then "
+                       "press a button." + NL
+                     + "──────────" + NL + text),
+            "reply_markup": json.dumps({"inline_keyboard": [
+                [{"text": "🔁 It is NOT there — send it again",
+                  "callback_data": "pa:%s:c" % i["id"]}],
+                [{"text": "👁 It IS there — do not send it again",
+                  "callback_data": "pa:%s:x" % i["id"]}],
+            ]}),
+            "disable_web_page_preview": "true",
+        }, timeout=10)
+    except (OSError, ValueError, http.client.HTTPException) as e:
+        print("could not ask about %s, which may already be public (%s); next tick tries again"
+              % (i["id"], type(e).__name__))
+        return False
+    i["maybe_asked_at"] = now()
+    i["dm_message_id"] = (r.get("result") or {}).get("message_id")
+    if i["dm_message_id"]:
+        i.setdefault("dm_message_ids", []).append(i["dm_message_id"])
+    print("asked the owner about %s, which may already be public" % i["id"])
+    return True
+
+
 def update_prompt(item, note=None):
     """Rewrite the Telegram prompt so it shows the outcome and loses its buttons.
 
@@ -992,6 +1235,7 @@ def update_prompt(item, note=None):
         return
     if note is None:
         note = ("CONFIRMED - publishing now." if item["state"] == "confirmed"
+                else "CLOSED - it will not be sent again." if maybe_public(item)
                 else "CANCELLED - nothing will be published.")
     try:
         tok = conf().get("TELEGRAM_TOKEN", "")
@@ -1062,6 +1306,23 @@ def _tick_locked(a):
 
     d = load()
     changed = False
+    started = time.monotonic()
+
+    # ---- a send that was cut off -----------------------------------------
+    # The mark is written before a side is sent and taken away when its outcome
+    # is known. Finding one here means the last tick was stopped in between: the
+    # post may or may not be out, and that is not this program's to guess. The
+    # publish step below still sends the OTHER side, then asks the owner.
+    for i in d["items"]:
+        mark = i.get("sending")
+        if not mark:
+            continue
+        i["sending"] = None
+        i["maybe_sent"] = dict(i.get("maybe_sent") or {}, **{
+            mark.get("side") or "tg": {"at": mark.get("at") or now(),
+                                       "why": "the gate was stopped while sending"}})
+        changed = True
+        print("%s was being sent when the last tick was stopped" % i["id"])
 
     # ---- auto-deliver ----------------------------------------------------
     # BEFORE expiry, deliberately: an item that has been waiting long enough to
@@ -1073,6 +1334,8 @@ def _tick_locked(a):
         for i in d["items"]:
             if i["state"] != "awaiting":
                 continue
+            if i.get("maybe_sent"):
+                continue        # may be public already: only a press sends it again
             waited = now() - int(i.get("dm_at") or i["created"])
             if waited < AUTO_DELIVER_SECONDS:
                 continue
@@ -1117,6 +1380,9 @@ def _tick_locked(a):
             if age_h > EXPIRE_HOURS:
                 i["state"] = "expired"
                 i["error"] = "not decided within %g hours" % EXPIRE_HOURS
+                if maybe_public(i):
+                    i["error"] += (". It is or may be public already (%s) and is not sent again"
+                                   % "; ".join(side_report(i)))
                 changed = True
                 print("expired %s (%s, age %.1f h)" % (i["id"], i["dest"], age_h))
 
@@ -1213,17 +1479,23 @@ def _tick_locked(a):
             i["state"] = "awaiting"
             changed = True
             print("asked %s -> %s" % (i["id"], i["dest"]))
-        except (urllib.error.URLError, OSError, ValueError) as e:
+        except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as e:
             # Stays `pending`. A failed ask resolves nothing and the next tick
             # retries; it must never fall through to publishing.
             i["error"] = "could not ask: %s" % e
             changed = True
             print("could not ask %s: %s" % (i["id"], e))
+        else:
+            save(d)         # a tick killed later on must not ask him again
 
     # ---- publish ---------------------------------------------------------
     for i in d["items"]:
         if i["state"] != "confirmed":
             continue
+        if time.monotonic() - started > TICK_SEND_SECONDS:
+            print("this tick has run %d s; %s and any after it wait for the next one"
+                  % (time.monotonic() - started, i["id"]))
+            break
         dd = dest_of(i["dest"]) or {}
         if not (dd.get("chat") or dd.get("discord")):
             # A destination in the allow-list with no chat id configured. Refuse
@@ -1272,8 +1544,15 @@ def _tick_locked(a):
                        "happen; treat it as a compromise until shown otherwise." % i["id"])
             print("REFUSED %s: content changed after approval" % i["id"])
             continue
-        if publish_item(i, lambda dst, it: tg_publish(token, dst, it), dc_publish):
+        if publish_item(i, lambda dst, it: tg_publish(token, dst, it), dc_publish,
+                        persist=lambda: save(d)):
             changed = True
+
+    # ---- may already be public: ask, once --------------------------------
+    for i in d["items"]:
+        if i["state"] == "awaiting" and i.get("maybe_sent") and not i.get("maybe_asked_at"):
+            if ask_maybe_sent(token, i):
+                changed = True
 
     if changed:
         save(d)
@@ -1313,12 +1592,33 @@ def _decide_locked(a):
         i["state"] = "confirmed" if a.decision == "confirm" else "cancelled"
         i["decided_at"] = now()
         i["decided_by"] = int(a.by)
+        maybe, note = i.pop("maybe_sent", None), None
+        if maybe:
+            # He has looked. "Send it again" is plain `confirmed`: the side is no
+            # longer marked, so the next tick sends it.
+            i["error"] = None
+            if a.decision == "cancel":
+                # "It is there." Recorded as PUBLISHED, not as cancelled: the
+                # duplicate check on `key` and the answer bot both read
+                # `cancelled` as "nobody ever saw this" and would say it again.
+                for side, m in maybe.items():
+                    i["published_%s_at" % side] = int(m.get("at") or now())
+                if all(i.get("published_%s_at" % sd) for sd in sides_of(i)):
+                    i["state"] = "published"
+                    i["published_at"] = min(int(m.get("at") or now()) for m in maybe.values())
+                    i["photo_b64"] = None
+                    i["error"] = ("%s never confirmed this post; you closed it without a second one"
+                                  % " and ".join(SIDE_NAME.get(s, s) for s in maybe))
+                else:
+                    # The other platform was approved too and never got it.
+                    i["state"] = "confirmed"
+                    note = "CLOSED on one platform; the other one still gets it."
         save(d)
         print("%s -> %s" % (i["id"], i["state"]))
         # The watcher rewrites the DM itself, so it asks us not to: a Telegram
         # call here once took longer than the watcher's whole budget.
         if not getattr(a, "no_prompt", False):
-            update_prompt(i)
+            update_prompt(i, note)
         return 0
     sys.exit("no such item: %s" % a.id)
 
@@ -1996,6 +2296,7 @@ def cmd_controls(a):
                     "text": ("ALREADY %sED FROM THE ADMIN PANEL\n%s\nitem %s"
                              % (decision.upper(),
                                 "Publishing now." if decision == "confirm"
+                                else "It will not be sent again." if maybe_public(d_item)
                                 else "Nothing will be published.",
                                 item_id)),
                 })
@@ -2219,6 +2520,16 @@ def cmd_selftest(a):
     print("  9b. retry sent ONLY Discord (telegram sends=%d, must be 1), now published: %s"
           % (calls["tg"], healed))
     ok &= healed
+
+    def ftg_lost(dst, it):
+        calls["tg"] += 1
+        raise MaybeSent("TimeoutError")
+
+    it = {"id": "lost", "dest": "group", "text": "t", "state": "confirmed"}
+    publish_item(it, ftg_lost, fdc_up)
+    parked = it["state"] == "awaiting" and "tg" in it["maybe_sent"] and calls["tg"] == 2
+    print("  10. a post that was never answered goes to the owner, not out again: %s" % parked)
+    ok &= parked
 
     os.unlink(QUEUE)
     print("selftest %s" % ("PASSED" if ok else "FAILED"))

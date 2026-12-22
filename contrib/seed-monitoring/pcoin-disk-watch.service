@@ -1,6 +1,9 @@
 [Unit]
 Description=PCoin disk headroom check
 After=network-online.target
+# Also in pcoin-disk-watch.service.d/onfailure.conf, for hosts whose unit file is
+# older than this line. A host that got only the unit file had neither.
+OnFailure=pcoin-alert@%n.service
 
 [Service]
 Type=oneshot

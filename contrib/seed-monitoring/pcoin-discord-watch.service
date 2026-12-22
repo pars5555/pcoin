@@ -13,7 +13,9 @@ MemoryMax=128M
 TimeoutStartSec=120
 StateDirectory=pcoin-discord-watch
 StateDirectoryMode=0750
-ReadWritePaths=/var/lib/pcoin-group-watch
+# The second one is pcoin-notify's: its log and its "already sent" list. It runs in
+# this sandbox, and without the path it can remember nothing.
+ReadWritePaths=/var/lib/pcoin-group-watch /var/lib/pcoin-monitor
 ProtectSystem=strict
 PrivateTmp=true
 NoNewPrivileges=true

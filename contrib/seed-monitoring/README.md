@@ -15,6 +15,31 @@ notifier resends as plain text on that rejection: the bold is lost, the message
 is not. Still write bodies as if they were plain text -- the fallback is a net,
 not a formatting feature.
 
+## An alert counts as sent only when it arrived
+
+`pcoin-notify` exits **0 only when the message is in the channel** -- sent now,
+or the same text went out within the last 6 hours (`REPEAT_HOURS`). Everything
+else is exit 1, and that includes a host without `/etc/pcoin/alert.conf`. Until
+2026-12-22 such a host exited 0, and every monitor that remembers "already told
+them" then remembered an alert nobody had received. A short flood limit
+(Telegram's `retry_after`, up to 8 s) is waited out, and one alert takes at most
+25 s in all.
+
+Rules for every monitor here, and for a new one:
+
+- **State that stops a repeat is written after exit 0, never before.** The next
+  run then finds an alert Telegram refused and sends it again, and no "all is
+  well again" goes out about something nobody was told.
+- **A run that could not look, or could not tell anybody, exits non-zero.** That
+  is what `OnFailure=` reacts to.
+- **Say since when, not for how long.** A repeat is dropped only when the text is
+  exactly the same, and "for 37 minutes" is a new text on every run.
+- **`OnFailure=pcoin-alert@%n.service` goes under `[Unit]`.** Under `[Service]`
+  systemd ignores it without a word. `test_units.py` checks every unit here. Only
+  `pcoin-alert@.service` has none, or a failing alert would raise an alert.
+- A caller that must not stop for a lost alert (`set -e`, a payment) writes
+  `|| true`.
+
 ## pcoin-deposit-watch: who watches which rail
 
 This script checks each rail by reading that rail's **own** evidence -- its
@@ -194,3 +219,79 @@ timer (a `Persistent=true` stamp dated 5 min back) before it was installed.
 pool-share alert reached the ops channel twice, about 6 hours apart. The
 152.53.171.190 timer is disabled, not deleted; `systemctl enable --now` brings it
 back if 178.105.3.51 is ever retired.
+
+## pcoin-solvency-watch: what stays open
+
+Most alerts are sent once, when something changes. Two are repeated every 24
+hours until they are settled, because the next run compares with the new figure
+and on its own would find nothing wrong:
+
+- **The main reserve went down** and no registered plan covers it. It is closed
+  when the PCN is back, or when a move of that amount is registered on the
+  Reserve moves page of the admin panel. A further fall alerts at once.
+- **The wPCN supply went up.** It is closed when the supply is back.
+
+Nothing green is sent while one of them is open.
+
+## Posting in public: never twice, never a private name
+
+Everything public goes through `pcoin-approve`. It writes its queue before every
+send and again after it. When no answer came back (a timeout, or a tick that was
+killed half-way) the post may or may not be public: the item is marked
+`maybe_sent`, the owner is asked **once**, and only a press sends it again. Start
+a tick with `systemctl start --no-block pcoin-approve.service`, never by running
+it from another script under a time limit, which kills it while it is sending.
+
+`FORBIDDEN_PUBLIC_NAMES` in `pcoin-approve` is the one list of services that must
+not be named. It is matched the way a reader sees it: look-alike letters, "dot"
+written out, a missing plural s. `pcoin-group-say`, which posts by hand, loads
+that check from `/usr/local/bin/pcoin-approve` and refuses to post when it
+cannot.
+
+## The community bots
+
+`pcoin-group-watch` is the only reader of the Telegram bot's updates. Moderation,
+the answer bot and the owner's approval buttons all depend on it.
+
+- **Who is moderated:** everybody except admins, the group itself (an admin
+  writing anonymously) and @PCoinPCN with its automatic copies. A message posted
+  under another channel's name is treated like a member's. The rule is delete and
+  report; nobody is ever banned or kicked.
+- **One message never stops the rest.** Text is shortened before the HTML is
+  built. If Telegram still refuses it, the same words go as plain text, and then
+  one fixed line with the link. An update the code itself trips over is reported,
+  kept in `skipped.jsonl` beside the state file, and passed.
+- **A message is passed only when the ops channel has it.** Otherwise the place
+  is held. After 10 minutes at the same place every run exits 1 and the owner
+  gets one private message. `--status` shows it as HELD.
+
+`pcoin-discord-watch` does the same for Discord.
+
+- **A run in which no channel can be read is a failed run.** A refusal (revoked
+  token, lost permission) alerts at once, an outage after 15 minutes. A lost
+  *Read Message History* permission is noticed too: Discord then answers with
+  empty lists, which looks like a quiet server. One unreadable channel is only a
+  line in the journal, because private channels always refuse the bot.
+- **The card with our links answers a request for links and nothing else.** A
+  question that names the bot is passed on like any other message.
+- Private messages to the Discord bot are not seen: Discord does not list them
+  for a bot that reads by polling.
+
+`pcoin-group-answer` drafts, and its `guard()` decides what may go out whatever
+the prompt says. It holds every address and @handle that is not on its lists (the
+whole host counts, so `pc.am.example.com` is not ours) and every PCN price that
+is not in this run's live facts. A new pool, service or handle has to be added
+there **and** in both watchers.
+
+## Tests
+
+```sh
+for t in test_*.py; do python3 "$t" > "/tmp/$t.txt" 2>&1 || echo "FAILED: $t"; done
+```
+
+They reach no network and send nothing: Telegram, Discord, `pcoin-notify` and the
+clock are faked. `SEEDMON_DIR=<folder>` runs most of them against another copy of
+the scripts. Use it to show that a new check fails on the version before the fix;
+a check that has only ever passed proves nothing. `test_approve_hold.py` needs
+Linux (`fcntl`) and `test_wrapdesk_watch.py` a Python that has `web3` (its first
+lines name one); the others run anywhere with bash and Python 3.

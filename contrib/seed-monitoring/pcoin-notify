@@ -16,9 +16,16 @@
 # addressed to whoever fixes it. Announcements are a separate act, written by a
 # person; nothing on a ten-minute timer should ever reach an audience.
 #
-# If that file is absent this exits 0 after logging. A missing notifier must
-# never turn into a failing check -- the check already failed, and burying its
-# exit code under a delivery problem is how the original failure gets lost.
+# EXIT CODE: 0 MEANS THE MESSAGE IS IN THE CHANNEL -- sent now, or the same text
+# went out within the last REPEAT_HOURS. Anything else means it is NOT, and that
+# includes a host with no alert.conf.
+#
+# Until 2026-12-22 an unconfigured host exited 0, so that "a missing notifier
+# never turns into a failing check". What it really did: every monitor that
+# remembers "already told them" recorded an alert nobody received, and never sent
+# it again. The caller decides what a failed delivery means -- the monitors keep
+# the condition open and try again on their next run -- but it has to be told. A
+# caller that must not stop for this (`set -e`, money in flight) writes `|| true`.
 #
 # DEDUPE IS THE POINT. These run from a ten-minute timer. A condition that
 # persists -- and a chain split persists by definition -- would otherwise post
@@ -31,6 +38,15 @@ CONF=/etc/pcoin/alert.conf
 SEEN_DIR=/var/lib/pcoin-monitor/sent
 REPEAT_HOURS="${REPEAT_HOURS:-6}"
 TGLOG=/usr/local/bin/pcoin-telegram-log
+
+# ONE ALERT TAKES AT MOST THIS LONG, whatever happens on the way: several parts,
+# a Markdown retry, Telegram asking to wait. Callers give up after 30 to 60 s and
+# some of them move money, so this has to be finished well before that.
+BUDGET="${ALERT_BUDGET_SECONDS:-25}"
+# A flood wait Telegram asks for is waited out only when it is short.
+FLOOD_WAIT_MAX=8
+FLOOD_TRIES=3
+SECONDS=0
 
 # A USAGE QUERY IS NOT A MESSAGE. This script takes the subject as $1 and has
 # no option parsing at all, so `pcoin-notify --help` was a perfectly valid
@@ -52,8 +68,9 @@ Send one operational alert to the private ops channel.
   BODY      what to do about it
 
 Config: /etc/pcoin/alert.conf (0600 root) with TELEGRAM_TOKEN and ALERT_CHAT.
-If that file is missing this exits 0 without sending. Identical text is sent
-at most once every 6 hours (REPEAT_HOURS overrides). Alerts are private ops
+Exits 0 only when the message is in the channel. If it could not be delivered,
+or that file is missing, this exits 1. Identical text is sent at most once every
+6 hours (REPEAT_HOURS overrides; the repeat exits 0). Alerts are private ops
 traffic and must never reach a public channel.
 USAGE
         exit 0
@@ -73,7 +90,7 @@ tglog() { [ -x "$TGLOG" ] && "$TGLOG" record --channel alert --chat "${ALERT_CHA
 if [ ! -r "$CONF" ]; then
     log "no $CONF -- alert not delivered: $SUBJECT"
     tglog --status failed --subject "$SUBJECT" --body "$BODY" --error "no $CONF on this host"
-    exit 0
+    exit 1
 fi
 # shellcheck disable=SC1090
 . "$CONF"
@@ -81,7 +98,7 @@ fi
 if [ -z "${TELEGRAM_TOKEN:-}" ] || [ -z "${ALERT_CHAT:-}" ]; then
     log "$CONF has no TELEGRAM_TOKEN/ALERT_CHAT -- alert not delivered: $SUBJECT"
     tglog --status failed --subject "$SUBJECT" --body "$BODY" --error "$CONF missing TELEGRAM_TOKEN/ALERT_CHAT"
-    exit 0
+    exit 1
 fi
 
 mkdir -p "$SEEN_DIR" 2>/dev/null
@@ -101,11 +118,43 @@ HOST=$(hostname)
 FOOTER="$HOST — $(date -u '+%Y-%m-%d %H:%M UTC')"
 
 # --data-urlencode so a message containing & or = cannot truncate itself.
+#
+# A 429 IS "NOT YET", NOT "NO". Telegram names the wait in its answer
+# ("retry_after": N) and this used to throw that away and report a failed
+# delivery. A short wait is waited out, a few times at most and never past
+# BUDGET. A long one is not: the answer goes back as the failure it is, the
+# script exits non-zero, and the caller's next run sends the alert again.
+#
+# stdout is the answer, so the log lines in here go to stderr.
 send() {
-    curl -s --max-time 25 \
-        -X POST "https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage" \
-        --data-urlencode "chat_id=${ALERT_CHAT}" \
-        --data-urlencode "disable_web_page_preview=true" "$@" 2>&1
+    local left pause rc resp="" try=1
+    while :; do
+        left=$((BUDGET - SECONDS))
+        if [ "$left" -lt 1 ]; then
+            [ -n "$resp" ] || resp="not sent: the ${BUDGET}s limit for one alert was used up"
+            break
+        fi
+        resp=$(curl -s --max-time "$left" \
+            -X POST "https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${ALERT_CHAT}" \
+            --data-urlencode "disable_web_page_preview=true" "$@" 2>&1)
+        rc=$?
+        [ "$rc" -eq 0 ] || resp="no answer from Telegram (curl exit $rc) $resp"
+        case "$resp" in
+            *'"error_code":429'*) ;;
+            *) break ;;
+        esac
+        pause=$(printf '%s' "$resp" | grep -oE '"retry_after": *[0-9]+' | grep -oE '[0-9]+$' | head -1)
+        [ -n "$pause" ] || pause=3
+        if [ "$try" -ge "$FLOOD_TRIES" ] || [ "$pause" -gt "$FLOOD_WAIT_MAX" ] \
+           || [ $((SECONDS + pause)) -ge "$BUDGET" ]; then
+            break
+        fi
+        log "Telegram asked to wait ${pause}s, waiting (try $try of $FLOOD_TRIES)" >&2
+        sleep "$pause"
+        try=$((try + 1))
+    done
+    printf '%s' "$resp"
 }
 
 # TELEGRAM CAPS ONE MESSAGE AT 4096 CHARACTERS, AND PAST IT THE ALERT IS LOST.
@@ -177,10 +226,12 @@ send_one() {   # $1 = subject to show, $2 = body chunk
     # wrap-desk nag was lost that way 22 times in a row (2026-08-31 20:12 to
     # 2026-09-01 18:39 UTC) while the log said "failed" and nothing else noticed.
     # On a parse rejection send it again as plain text, losing the bold subject
-    # and nothing else.
+    # and nothing else. The success case comes first: Telegram echoes the text it
+    # accepted, so an alert ABOUT such a rejection contains the same words.
     case "$resp" in
+        *'"ok":true'*) ;;
         *"can't parse entities"*)
-            log "Markdown rejected, resending as plain text: $subj"
+            log "Markdown rejected, resending as plain text: $subj" >&2
             plain=$(printf '%s\n%s\n\n%s' "$subj" "$chunk" "$FOOTER")
             resp=$(send --data-urlencode "text=${plain}")
             ;;

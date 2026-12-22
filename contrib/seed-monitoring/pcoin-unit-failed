@@ -257,6 +257,65 @@ case "${UNIT%.service}" in
         NAME="Pool block check"
         WHAT="checks that the mining pool finds blocks and gets them onto the chain"
         IMPACT_BROKE="no immediate impact, but a pool that silently loses blocks would go unnoticed." ;;
+    pcoin-pool-share-watch)
+        NAME="Pool share check"; SEV_BROKE="🔴"
+        WHAT="checks that the mining pool still writes down the work miners do"
+        IMPACT_BROKE="not by itself -- but if the pool stopped recording work now, nobody would be told." ;;
+    pcoin-pool-window-watch)
+        NAME="Pool payout check"
+        WHAT="checks that the pool keeps enough recorded work to pay the next block fairly"
+        IMPACT_BROKE="no -- payouts go on as before; they are just not being checked." ;;
+    pcoin-pool-failover)
+        NAME="Pool failover"; SEV_BROKE="🔴"
+        WHAT="moves pool.pc.am to the second pool when the main one stops answering"
+        IMPACT_BROKE="no, while the main pool works -- if it dies, miners stay on a dead pool." ;;
+    pcoin-pool-live|pcoin-pool-report)
+        NAME="Pool charts and report"
+        WHAT="draws the \"who finds the blocks\" charts on pc.am/mining and the monthly report"
+        IMPACT_BROKE="no -- the charts on pc.am are just older than they should be." ;;
+    pcoin-majority-line-watch)
+        NAME="Half-of-blocks check"
+        WHAT="tells you when our own pools come near half of all blocks (the public promise in DECENTRALIZATION.md)"
+        IMPACT_BROKE="no -- only this warning is missing." ;;
+    pcoin-thirdparty-pool-watch)
+        NAME="Outside pools check"
+        WHAT="tells you when a mining pool run by somebody else starts finding blocks"
+        IMPACT_BROKE="no -- only this news is missing." ;;
+    pcoin-timer-rearm)
+        NAME="Timer check"
+        WHAT="restarts background checks that the server stopped scheduling, usually after a reboot"
+        IMPACT_BROKE="no -- but if this server was rebooted, some checks may not be running." ;;
+    pcoin-index-shadow)
+        NAME="PCN price record"
+        WHAT="writes down the PCN price every 15 minutes and sends the morning summary"
+        IMPACT_BROKE="no -- the price itself is not affected; only its record and summary are missing." ;;
+    pcoin-hourly-report)
+        NAME="Hourly numbers"
+        WHAT="sends the hourly message with the keeper, hot wallet and price numbers"
+        IMPACT_BROKE="no -- only this hour's message is missing." ;;
+    pcoin-payout-announce|pcoin-purchase-announce)
+        NAME="Thank-you posts"
+        WHAT="posts in the channel when the exchange pays somebody out or somebody buys PCN"
+        IMPACT_BROKE="no -- payouts and purchases are not affected; only the posts are missing." ;;
+    pcoin-bsc-snapshot)
+        NAME="wPCN pool record"
+        WHAT="writes down what the wPCN pool on PancakeSwap holds"
+        IMPACT_BROKE="no -- only this record is missing." ;;
+    pcoin-exchange-watch)
+        NAME="Exchange check"; KIND=check
+        WHAT="checks that exchange.pc.am answers and that the coins match what users are owed"
+        FOUND_TITLE="the exchange needs a look"
+        IMPACT="possibly -- see the line above."
+        TODO="open admin.pc.am, Exchange, and read what it says is wrong."
+        IMPACT_BROKE="nobody is checking the exchange until it runs again." ;;
+    pcoin-backup-pull|pcoin-backup-check)
+        NAME="Nightly backup"; SEV_BROKE="🔴"
+        WHAT="copies the exchange, the admin panel and the wrap desk to the backup server and checks the copies"
+        IMPACT_BROKE="no -- but there is no fresh backup until it runs again." ;;
+    pcoin-contact-sync)
+        NAME="Contact form copy"
+        WHAT="copies messages from pc.am/contact to the admin panel"
+        IMPACT_BROKE="messages still reach Telegram; they are only missing in the admin panel." ;;
     pcoin-pool-prune-shares)
         NAME="Pool cleanup"
         WHAT="deletes old pool shares so the pool database stays fast"
@@ -285,7 +344,8 @@ case "${UNIT%.service}" in
     pcoin-discord-watch|pcoin-discord-banner)
         NAME="Discord helper"
         WHAT="reads the PCoin Discord chat and updates its banner"
-        IMPACT_BROKE="no -- only Discord is behind; usually a Discord-side error that clears by itself." ;;
+        IMPACT_BROKE="questions on Discord are not read until it runs again; nothing else is affected."
+        TODO_BROKE="if the last line says HTTP 401 or 403, Discord refuses our bot's token or one of its rights, and that does not come back by itself -- fix it in the Discord Developer Portal. Anything else: nothing if it clears, it tries again on its own." ;;
     pcoin-listing-banner)
         NAME="Listing banner"
         WHAT="updates the pinned listing-progress card in the channel"
@@ -315,6 +375,11 @@ case "$RESULT" in
     exit-code)
         if [ "$KIND" = check ] && in_list "$CODE" "$FOUND_CODES"; then
             OUTCOME=found
+        elif printf '%s' "$TAIL" | grep -qi 'not delivered'; then
+            # The check itself did its work. What failed was this very channel, so by
+            # now the message it is about may well be here: the next run sends it.
+            HOW="it had a message for you that Telegram did not take (exit $CODE)"
+            TODO_BROKE="nothing -- the next run sends that message again. If this keeps coming, Telegram is refusing our bot."
         elif [ "$CODE" = 126 ] || [ "$CODE" = 127 ] || [ "$CODE" = 203 ]; then
             HOW="it could not start because a program or file it needs is missing or broken (exit $CODE)"
             # This one never clears on the next run, so "wait for the timer"
@@ -331,7 +396,7 @@ esac
 # The one line worth reading first: the last line that reports a fault, or
 # simply the last line.
 KEY=$(printf '%s\n' "$TAIL" \
-    | grep -iE 'unhealthy|fail|not answering|stalled|error|refus|denied|eacces|no such file|not found|too long|timed out|unreachable|behind|bad |down' \
+    | grep -iE 'unhealthy|fail|not delivered|not answering|stalled|error|refus|denied|eacces|no such file|not found|too long|timed out|unreachable|behind|bad |down' \
     | tail -n 1)
 [ -n "$KEY" ] || KEY=$(printf '%s\n' "$TAIL" | tail -n 1)
 KEY=$(printf '%s' "$KEY" | sed 's/^ *//' | cut -c1-300)
