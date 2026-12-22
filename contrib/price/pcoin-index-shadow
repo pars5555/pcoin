@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""The PCN index's shadow week, recorded -- price plan Phase 2.
+"""The PCN index, recorded every 15 minutes, and its daily digest.
 
-The exchange-anchored PCN index runs in SHADOW from 2026-09-24: computed on
-exchange.pc.am, relayed by price.pc.am (`index`, inUse:false), used by nothing.
-Switching the rails to it is judged on a week of evidence, and the owner reads
-that evidence as a daily digest. This script is both halves:
+It began as the record of the SHADOW week (2026-09-24): the index was computed on
+exchange.pc.am, relayed by price.pc.am and used by nothing. Since 2026-09-25 it IS
+the PCN price, so the digest's question has changed from "may we switch to it" to
+"does it still follow what PCN trades at": when it last moved, and how far the
+exchange is from it. This script is both halves:
 
     pcoin-index-shadow           every 15 min (timer): append one row to the CSV,
                                  and at/after 08:00 UTC send the day's digest once
@@ -44,6 +45,7 @@ EXCHANGE = "https://exchange.pc.am/api/public"
 HISTORY = "https://exchange.pc.am/api/index/history?hours=24"
 SHADOW_START = 1790248500      # 2026-09-24 ~11:15 UTC, index_enabled on the exchange
 DIGEST_HOUR = 8
+STUCK_DAYS, STUCK_PCT = 14, 20      # both, before the digest calls the price stuck
 COLS = ["at", "index_usd", "index_state", "index_seq", "index_age_s", "index_stale", "index_refused",
         "window_hours", "window_trades", "window_entities", "window_usd",
         "credit_rate_usd", "sell_price_usd", "pool_spot_usd", "pool_median_usd",
@@ -122,6 +124,17 @@ def rows_since(t0):
     return out
 
 
+def last_move():
+    """When the index last changed, from our own record; None if it never did."""
+    prev, at = None, None
+    for r in rows_since(0):
+        v = num(r["index_usd"])
+        if v is not None and v != prev:
+            at = int(r["at"]) if prev is not None else at
+            prev = v
+    return at
+
+
 def usd(v, dp=6):
     return "-" if v is None else "$%.*f" % (dp, v)
 
@@ -148,7 +161,7 @@ def digest(now):
     pb = price_full()
     in_use = ((pb.get("index") or {}).get("inUse")) if isinstance(pb, dict) else None
     if in_use is True:
-        title = "PCN index -- IN USE: the rails credit at it (day %d since the shadow began)" % day
+        title = "PCN price index -- in use: every service credits PCN at it"
     elif in_use is False:
         title = "PCN index -- shadow day %d of 7 (nothing uses it yet)" % day
     else:
@@ -180,10 +193,25 @@ def digest(now):
         % (usd(num(last.get("sell_price_usd"))), usd(num(last.get("ex_bid_usd"))), usd(num(last.get("ex_ask_usd"))),
            usd(num(last.get("ex_last_usd")))),
         "",
-        "Exit criteria: 7 days (day %d), >=15 new qualifying fills, zero unknown, every move explained "
-        "by fills (admin -> PCN index), then the owner's yes." % day,
-        "%d samples in the last 24 h. CSV: %s" % (len(rows), CSV),
     ]
+    if in_use is True:
+        moved, trade, price = last_move(), num(last.get("ex_last_usd")), num(last.get("index_usd"))
+        still = (now - moved) / 86400 if moved else None
+        if moved:
+            lines.append("Last moved: %s (%d days ago)" % (time.strftime("%Y-%m-%d", time.gmtime(moved)), still))
+        off = (price / trade - 1) * 100 if price and trade else None
+        if off is not None:
+            lines.append("Against the last trade on the exchange: %+.0f%%" % off)
+        if still is not None and off is not None and still >= STUCK_DAYS and abs(off) >= STUCK_PCT:
+            lines.append("THE PRICE IS STUCK. It has not moved for %d days and the exchange trades %.0f%% %s it, so a "
+                         "service gives %s value for PCN than the exchange does.\nWhat to do: decide whether it needs "
+                         "less evidence to move (admin.pc.am, PCN index)."
+                         % (still, abs(price - trade) / price * 100, "below" if off > 0 else "above",
+                            "more" if off > 0 else "less"))
+    else:
+        lines.append("Exit criteria: 7 days (day %d), >=15 new qualifying fills, zero unknown, every move explained "
+                     "by fills (admin -> PCN index), then the owner's yes." % day)
+    lines.append("%d samples in the last 24 h. CSV: %s" % (len(rows), CSV))
     return "\n".join(lines)
 
 
@@ -210,7 +238,15 @@ def main():
         if dry:
             print("--- DRY RUN: would send ---\n" + text)
             return 0
-        subprocess.run([NOTIFY, "PCN index shadow: daily digest", text], timeout=60)
+        # The day counts as done only when the digest is in the channel; until then
+        # every run tries again.
+        try:
+            why = subprocess.run([NOTIFY, "PCN price index: daily digest", text], timeout=60).returncode
+        except (OSError, subprocess.SubprocessError) as e:
+            why = type(e).__name__
+        if why:
+            print("digest NOT delivered (%s); the next run tries again" % why, file=sys.stderr)
+            return 1
         st["last_digest_day"] = today
         tmp = STATE + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:

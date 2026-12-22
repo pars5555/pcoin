@@ -1,6 +1,9 @@
 [Unit]
 Description=Prune pool shares older than the retention window
 After=pcoin-pool.service
+# When this stops, the shares table grows until the pool records nothing at all
+# (2026-09-21, 7 h 15 min).
+OnFailure=pcoin-alert@%n.service
 
 [Service]
 Type=oneshot

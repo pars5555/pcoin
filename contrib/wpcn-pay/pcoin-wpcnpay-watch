@@ -94,18 +94,24 @@ def save_state(st):
 
 
 def notify(subject, body):
+    """True only when the message is in the channel (pcoin-notify exited 0).
+
+    Never raises: the check has already produced its verdict, and burying it under
+    a delivery problem is how the original failure gets lost. False keeps the state
+    where it was, so the next run, two minutes later, says it again.
+    """
     if DRY:
         print("  [dry-run] WOULD NOTIFY: %s" % subject)
-        return
-    if not os.path.exists(NOTIFY):
-        # A missing notifier must never turn into a failing check. The check
-        # already produced its verdict; burying it under a delivery problem is
-        # how the original failure gets lost.
-        print("  notifier absent at %s -- alert NOT sent: %s" % (NOTIFY, subject),
-              file=sys.stderr)
-        return
+        return True
     import subprocess
-    subprocess.run([NOTIFY, subject, body], timeout=60)
+    try:
+        why = subprocess.run([NOTIFY, subject, body], timeout=60).returncode
+    except (OSError, subprocess.SubprocessError) as e:
+        why = type(e).__name__
+    if why:
+        print("  alert NOT delivered (%s), the next run sends it again: %s" % (why, subject),
+              file=sys.stderr)
+    return not why
 
 
 def probe(url, timeout=TIMEOUT):
@@ -213,8 +219,13 @@ def main():
     # otherwise post 288 identical messages a day, and a channel that does that
     # gets muted -- taking the one message that mattered with it. pcoin-notify
     # dedupes identical text as a second line of defence.
+    told = True
+    if state != was and st.get("seen") != state:
+        # Since when, kept apart from what has been REPORTED: the alert may need
+        # several runs to arrive, and it should still say the right time.
+        st["seen"], st["seen_at"] = state, now
     if state != "up" and was != state:
-        notify(
+        told = notify(
             "wPCN verifier %s" % ("UNREACHABLE" if state == "unreachable" else "DOWN"),
             "wpcnpay.pc.am is the SHARED wPCN verifier. While it is not serving, "
             "NONE of the six payment rails can accept a wPCN payment.\n\n"
@@ -227,14 +238,17 @@ def main():
             "speak when the verifier's own box cannot." % (URL, detail))
     elif state == "up" and was in ("down", "unreachable"):
         down_for = now - st["since"] if st["since"] else 0
-        notify("wPCN verifier is back",
+        told = notify("wPCN verifier is back",
                "wpcnpay.pc.am /health is answering ok again after %d minute(s). "
                "Rails can take wPCN payments.\n\n  endpoint : %s"
                % (max(1, down_for // 60), URL))
 
-    if state != was:
-        st["since"] = now
-    st["state"] = state
+    if state == was:
+        st.pop("seen", None)
+        st.pop("seen_at", None)
+    elif told:
+        st["state"], st["since"] = state, st.pop("seen_at", now)
+        st.pop("seen", None)
     st["last_run"] = now
     if not DRY:
         save_state(st)
@@ -247,7 +261,8 @@ def main():
     # OnFailure= in the unit is armed for. Conflating the two makes a crashed
     # monitor indistinguishable from a detected outage -- and a monitor that
     # has silently stopped is this estate's most expensive failure mode.
-    return 0
+    # An alert nobody received is this watcher failing at its one job.
+    return 0 if told else 2
 
 
 if __name__ == "__main__":

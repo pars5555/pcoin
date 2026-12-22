@@ -27,7 +27,12 @@ DOCTRINE, and the reason this file is careful rather than clever:
     Check E reports "cannot verify" and never invents a healthy answer.
   * Re-alerts are gated on CHANGE. A condition that persists is not new
     information, and a watcher that repeats itself teaches people to ignore it --
-    which is exactly what happened to pcoin-concentration-watch.
+    which is exactly what happened to pcoin-concentration-watch. A lost block, a
+    crash and a restart are not conditions but EVENTS: another one IS news. They are
+    reported at most once an hour, and none is skipped -- the next message counts
+    all of them.
+  * An alert is sent when pcoin-notify exits 0 and not before. Exit codes: 0 done,
+    2 an alert did not get through (the next run sends it again), 1 this script broke.
   * --dry-run must send nothing at all, and says so.
 """
 import argparse
@@ -48,6 +53,7 @@ DATADIR = os.environ.get("POOL_DATADIR", "-datadir=/var/lib/pcoin")
 # Expected blocks with none found before we call it: 4.0 -> p(silence) < 2%.
 THRESHOLD = float(os.environ.get("POOL_EXPECTED_BLOCKS", "4.0"))
 FAIL_STREAK = int(os.environ.get("POOL_FAIL_STREAK", "3"))
+EVENT_GAP_S = float(os.environ.get("POOL_EVENT_GAP_S", "3600"))
 # A found block is written in steps (pool.mjs handleSubmit): store the share,
 # submitblock, flag the share is_block=1, and only THEN insert the blocks row.
 # A run that reads the ledger between the last two steps sees a found block
@@ -82,6 +88,7 @@ def load_state():
         s = {}
     s.setdefault("log_offset", None)     # None = first run, seed without alerting
     s.setdefault("last_alert", "")
+    s.setdefault("last_sent", 0)
     s.setdefault("fails", 0)
     s.setdefault("restarts", None)   # None = first run: seed, do not alert
     s.setdefault("luck_alert_block", None)   # found_at of the last block when luck alerted
@@ -124,11 +131,12 @@ def main():
     a = ap.parse_args()
 
     def notify(subject, body):
+        """True only when the message is in the channel (pcoin-notify exited 0)."""
         if a.dry_run:
             print("--- DRY RUN: would have sent, and did NOT ---")
             print("SUBJECT: %s" % subject)
             print(body)
-            return
+            return True
         # Reporting must never be able to kill detection (audit finding 13).
         # Losing the send is bad; losing DETECTION because the send raised is
         # worse -- the unit then reports "failed", which reads as a broken
@@ -144,17 +152,24 @@ def main():
                   file=sys.stderr)
             print("SUBJECT: %s" % subject, file=sys.stderr)
             print(body, file=sys.stderr)
-            return
+            return False
         try:
-            r = subprocess.run([NOTIFY, subject, body], timeout=60)
-            if r.returncode != 0:
-                print("notifier exited %d; alert in syslog only." % r.returncode,
-                      file=sys.stderr)
+            why = subprocess.run([NOTIFY, subject, body], timeout=60).returncode
         except Exception as e:
-            print("notifier FAILED (%s); alert in syslog only." % str(e)[:120],
-                  file=sys.stderr)
+            why = type(e).__name__
+        if why:
+            print("NOT DELIVERED (%s); alert in syslog only, the next run sends it again."
+                  % why, file=sys.stderr)
+        return not why
 
     st = load_state()
+    # Where this run started. A rejected block, a crash and a restart are each seen
+    # by ONE run only: the place in the log and the restart count move past them. So
+    # when they were not reported -- the message did not arrive, or the last one is
+    # less than an hour old -- both go back and the next run finds them again. Until
+    # 2026-12-22 a refused message meant a lost block nobody heard of, and so did a
+    # second lost block right after the first.
+    before = dict(st)
     # (code, text). The CODE is what the change-gate fingerprints ("A.", "B.",
     # "C.", "C2" -- exactly the two characters the old strings started with, so
     # a state file written by the previous version still matches). The TEXT is
@@ -165,29 +180,40 @@ def main():
     new_failures = []
     try:
         size = os.path.getsize(LOG)
-        start = st["log_offset"]
-        if start is None or start > size:      # first run, or the log was rotated
+        start, chunk = st["log_offset"], ""
+        if start is None:                       # first run
             start = size                        # seed; do not alert on history
+        elif start > size:                      # rotated: the rest of the old file...
+            try:
+                with open(LOG + ".1", "r", encoding="utf-8", errors="replace") as f:
+                    f.seek(start)
+                    chunk = f.read()
+            except OSError as e:
+                print("  the rotated log cannot be read (%s)" % type(e).__name__)
+            start = 0                           # ...and all of the new one
         with open(LOG, "r", encoding="utf-8", errors="replace") as f:
             f.seek(start)
-            chunk = f.read()
+            chunk += f.read()
             st["log_offset"] = f.tell()
         new_failures = [l for l in chunk.splitlines() if FAILURE.search(l)]
         st["fails"] = 0
     except Exception as e:
         st["fails"] += 1
         print("  UNREADABLE: %s (streak %d) -- resolves nothing" % (str(e)[:90], st["fails"]))
+        told = True
         if st["fails"] >= FAIL_STREAK and st["last_alert"] != "unreadable":
-            notify("\U0001F7E1 Pool block check cannot see the pool's log",
+            told = notify("\U0001F7E1 Pool block check cannot see the pool's log",
                    "It could not read the pool's log for %d runs in a row, so it cannot tell "
                    "whether blocks are reaching the chain. That does not mean anything is "
                    "wrong -- only that it is not being checked.\n"
                    "What to do: nothing if it clears; if it repeats, check the pool service "
                    "on this server.\n\u2014\ntech: pool submit watch: CANNOT VERIFY. %s: %s"
                    % (st["fails"], LOG, str(e)[:200]))
-            st["last_alert"] = "unreadable"
-        save_state(st)
-        return 0
+            if told:
+                st["last_alert"] = "unreadable"
+        if not a.dry_run:
+            save_state(st)
+        return 0 if told else 2
 
     # ---- C: did the process die since the last run? ------------------------
     new_crashes = [l for l in chunk.splitlines() if CRASH.search(l)]
@@ -198,12 +224,14 @@ def main():
 
     # A restart with no crash line still matters: something outside this log
     # stopped the service. Seeded on the first run so history never alerts.
+    restarted = False
     try:
         out = subprocess.run(["systemctl", "show", "pcoin-pool", "-p", "NRestarts",
                               "--value"], capture_output=True, text=True, timeout=20)
         n = int((out.stdout or "").strip() or 0)
         prev = st["restarts"]
         if prev is not None and n > prev:
+            restarted = True
             alerts.append(("C2", "The pool restarted %d time(s) since the last check. It is "
                           "running now, but it was down for a moment.\ntech: NRestarts %d -> %d"
                           % (n - prev, prev, n)))
@@ -308,9 +336,13 @@ def main():
         print("  statistical check UNAVAILABLE: %s" % str(e)[:90])
 
     # ---- report ---------------------------------------------------------------
+    told = True
+    events = bool(new_failures or new_crashes or restarted)
     if alerts:
         fp = "|".join(code for code, _ in alerts)
-        if st["last_alert"] != fp:          # change, not a timer
+        due = (st["last_alert"] != fp       # change, not a timer
+               or (events and time.time() - st["last_sent"] >= EVENT_GAP_S))
+        if due:
             losing = bool(new_failures or submit_broken)
             codes = {code for code, _ in alerts}
             if losing:
@@ -330,14 +362,18 @@ def main():
                 plain.append(main)
                 if t:
                     tech.append(t)
-            notify(subject, "\n\n".join(plain)
+            told = notify(subject, "\n\n".join(plain)
                    + "\nCustomers affected: %s\nWhat to do: %s"
                    % ("yes -- pool miners lose the reward of every lost block." if losing
                       else "not yet -- miners are paid when the next block is found.", todo)
                    + ("\n\u2014\ntech: " + " / ".join(tech) if tech else ""))
-            st["last_alert"] = fp
+            if told:
+                st["last_alert"], st["last_sent"] = fp, time.time()
         else:
-            print("  (same condition as last run -- not re-sending)")
+            print("  (same condition as last run -- not re-sending%s)"
+                  % ("; what is new is kept for the next message" if events else ""))
+        if events and not (due and told):
+            st["log_offset"], st["restarts"] = before["log_offset"], before["restarts"]
         for _, x in alerts:
             print("  !! " + x.splitlines()[0])
     elif not luck_known:
@@ -346,18 +382,21 @@ def main():
         print("  no alert, but the luck check was UNAVAILABLE -- state left as it was")
     else:
         print("  OK - no failed submissions, and the work/blocks ratio is normal")
-        if st["last_alert"] not in ("", "ok"):
-            notify("\U0001F7E2 The pool is finding blocks again",
+        # After a crash or a restart alone there is nothing to take back: that message
+        # already said the pool is running.
+        if set(st["last_alert"].split("|")) - {"", "ok", "C.", "C2"}:
+            told = notify("\U0001F7E2 The pool is finding blocks again",
                    "Blocks are reaching the chain and the pool's luck is back to normal.\n"
                    "What to do: nothing.")
-        st["last_alert"] = "ok"
+        if told:
+            st["last_alert"] = "ok"
         st["luck_alert_block"] = None
 
     if not a.dry_run and a.force_expected is None:
         save_state(st)
     else:
         print("  (state not written: dry-run or forced value)")
-    return 0
+    return 0 if told else 2
 
 
 if __name__ == "__main__":

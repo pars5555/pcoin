@@ -69,4 +69,41 @@ pcn "pcn: a match again says so"              "match the chain again" '{"state":
 pcn "pcn: and only once"                      NONE             '{"state":"ok"}'
 pcn "pcn: a heartbeat without the check is not a match" "cannot be checked" ''
 
+# Telegram refuses (pcoin-notify exits non-zero). Under `set -e` the first refusal used to end the
+# whole check, and an alert nobody received was written down as told.
+ok() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: wanted '$3', got '$2'"; fail=1; fi; }
+once() {
+  rm -f "$T/sent" "$T/tried"; rc=0
+  NOTIFY="$1" BOT_HB="$T/bot.json" WATCH_HB="$T/watch.json" STATE_DIR="$T" sh "$HERE/heartbeat-check.sh" >/dev/null 2>&1 || rc=$?
+}
+told() { ls "$T" | grep -c alerted; }
+lines() { cat "$1" 2>/dev/null | wc -l | tr -d ' '; }
+cat > "$T/refuse" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$1" >> "$(dirname "$0")/tried"
+exit 1
+EOF
+chmod +x "$T/refuse"
+rm -f "$T/pcn-books.alerted" "$T/stars-books.alerted"
+printf '{"at": %s, "stars_parked": 2, "stars_books": {"state":"mismatch","checked_at":%s,"problems":["x"]}}\n' "$((now - 7200))" "$now" > "$T/bot.json"
+printf '{"at": %s, "pcn_books": %s}\n' "$((now - 7200))" "$one" > "$T/watch.json"
+once "$T/refuse"
+ok "refused: all five alerts are tried"        "$(lines "$T/tried")" 5
+ok "refused: the run fails, with 2"            "$rc" 2
+ok "refused: nothing is written down as told"  "$(told)" 0
+once "$T/nobody-home"
+ok "no notifier on this host: the same"        "$rc $(told)" "2 0"
+once "$T/notify"
+ok "the next run sends all five"               "$(lines "$T/sent") $rc" "5 0"
+once "$T/notify"
+ok "and then not the two that are on record"   "$(grep -c 'DO NOT MATCH' "$T/sent")" 0
+printf '{"at": %s, "stars_parked": 0, "stars_books": {"state":"ok","checked_at":%s}}\n' "$now" "$now" > "$T/bot.json"
+printf '{"at": %s, "pcn_books": {"state": "ok"}}\n' "$now" > "$T/watch.json"
+once "$T/refuse"
+ok "an all-clear that is refused is kept"      "$rc $(told)" "2 2"
+once "$T/notify"
+ok "and sent by the next run"                  "$(grep -c 'again' "$T/sent") $(told)" "2 0"
+once "$T/notify"
+ok "a healthy bot: exit 0, nothing sent"       "$rc $(lines "$T/sent")" "0 0"
+
 exit $fail

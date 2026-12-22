@@ -36,6 +36,11 @@ everyone to ignore it.
     pcoin-pool-share-watch                 one tick, alert if warranted
     pcoin-pool-share-watch --dry-run       print; send NOTHING
     pcoin-pool-share-watch --selftest      force every branch and prove it fires
+
+EXIT CODE. 0 whatever the verdict, once it has been reported; 2 when the alert did
+not get through (the next run sends it again); 1 is this script breaking. Until
+2026-12-22 a bad verdict was 1 as well, the unit had to call 1 a success, and a
+watcher that crashed on every run would have looked exactly like a quiet one.
 """
 import argparse
 import json
@@ -252,12 +257,13 @@ def main():
     sent = []
 
     def notify(subject, body):
+        """True only when the message is in the channel (pcoin-notify exited 0)."""
         if a.dry_run or a.selftest:
             print("--- DRY RUN: would have sent, and did NOT ---")
             print("SUBJECT: %s" % subject)
             print(body)
             sent.append(subject)
-            return
+            return True
         one_line = " ".join(body.split())[:400]
         # Reporting must never be able to kill detection (CLAUDE.md 7.13).
         try:
@@ -268,13 +274,17 @@ def main():
         if not os.path.exists(NOTIFY) or not os.access(NOTIFY, os.X_OK):
             print("NOTIFIER MISSING (%s): alert went to syslog only." % NOTIFY,
                   file=sys.stderr)
-            return
+            return False
         try:
-            subprocess.run([NOTIFY, subject, body], timeout=30)
+            why = subprocess.run([NOTIFY, subject, body], timeout=60).returncode
         except Exception as e:
-            print("notifier failed (%s): alert went to syslog only." % str(e)[:80],
-                  file=sys.stderr)
+            why = type(e).__name__
+        if why:
+            print("NOT DELIVERED (%s): alert went to syslog only; the next run sends it "
+                  "again." % why, file=sys.stderr)
+            return False
         sent.append(subject)
+        return True
 
     if a.selftest:
         return selftest(notify, sent)
@@ -296,23 +306,26 @@ def main():
     print(describe(age, rows, miners, db_err, api_err))
 
     st = load()
+    told = True
     if verdict == "ok":
         if st["verdict"] not in ("", "ok"):
-            notify("pool share watch: RECOVERED (%s)" % POOL_NAME,
-                   "Shares are being recorded again on %s.\n\n%s"
-                   % (POOL_NAME, describe(age, rows, miners, db_err, api_err)))
+            told = notify("pool share watch: RECOVERED (%s)" % POOL_NAME,
+                          "Shares are being recorded again on %s.\n\n%s"
+                          % (POOL_NAME, describe(age, rows, miners, db_err, api_err)))
     elif verdict != st["verdict"]:
         # Changed verdict -- say so. Unchanged -- stay quiet, however bad it is.
-        notify(subject, body)
+        told = notify(subject, body)
     else:
         print("  (unchanged verdict %r -- not re-alerting)" % verdict)
 
-    if not a.dry_run:
+    # The verdict moves on only once somebody has been told. It is what keeps the
+    # next run quiet, and a pool that records no shares is lost money every minute.
+    if told and not a.dry_run:
         if verdict != st["verdict"]:
             st["since"] = int(time.time())
         st["verdict"] = verdict
         save(st)
-    return 0 if verdict == "ok" else 1
+    return 0 if told else 2
 
 
 if __name__ == "__main__":

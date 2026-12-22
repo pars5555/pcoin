@@ -7,13 +7,13 @@
 # invisible to systemd's own notion of failure. This notices.
 #
 # WHY IT RUNS AS ROOT:
-# pcoin-notify reads /etc/pcoin/alert.conf, which is -rw------- root root, and
-# its own guard is
-#     if [ ! -r "$CONF" ]; then log "no $CONF -- alert not delivered"; exit 0; fi
-# so a NON-ROOT caller gets SILENT NON-DELIVERY THAT EXITS 0 -- a timer unit
-# reporting success while the alarm on the money path is dead. Run it as root,
-# and prove both halves: one run as `pcnaibot` must print the "not delivered"
-# line, one run as root must appear in `pcoin-telegram-log show`.
+# pcoin-notify reads /etc/pcoin/alert.conf, which is -rw------- root root. A
+# non-root caller cannot deliver anything.
+#
+# AN ALERT COUNTS AS SENT ONLY WHEN pcoin-notify EXITED 0 (2026-12-22). One that
+# did not arrive must not stop the checks after it -- under `set -e` it used to --
+# and what keeps an alert from being repeated (the two *.alerted files) is written
+# only after delivery, so the next run says it again. This run then exits 2.
 set -eu
 
 NOTIFY="${NOTIFY:-/usr/local/bin/pcoin-notify}"
@@ -24,13 +24,26 @@ STATE_DIR="${STATE_DIR:-/var/lib/pcnaibot}"
 
 now=$(date +%s)
 problems=0
+undelivered=0
 
 log() { logger -t pcnaibot-heartbeat -- "$*" 2>/dev/null || printf '%s\n' "$*"; }
+
+# tell <subject> <body> -- sets told=1 when the message is in the channel, else 0.
+# Always returns 0: under `set -e` a failed send would end the whole check.
+tell() {
+    told=0
+    if [ -x "$NOTIFY" ] && "$NOTIFY" "$1" "$2" >/dev/null 2>&1; then
+        told=1
+    else
+        undelivered=$((undelivered + 1))
+        log "NOT DELIVERED, the next run sends it again: $1"
+    fi
+}
 
 alert() {
     problems=$((problems + 1))
     log "ALERT: $1 -- $2"
-    [ -x "$NOTIFY" ] && "$NOTIFY" "$1" "$2" >/dev/null 2>&1
+    tell "$1" "$2"
 }
 
 # read_at <file> -- prints the `at` value, or nothing if unreadable.
@@ -153,13 +166,13 @@ if [ -n "$books" ]; then
                     stale)    alert "PCN bot: Stars books check has stopped" \
                                     "$b_detail; it runs hourly. The comparison is not being made." ;;
                 esac
-                printf '%s\n' "$b_sig" > "$BOOKS_SENT" 2>/dev/null || true
+                [ "$told" = 0 ] || printf '%s\n' "$b_sig" > "$BOOKS_SENT" 2>/dev/null || true
             fi ;;
         ok)
             if [ -n "$b_last" ]; then
-                [ -x "$NOTIFY" ] && "$NOTIFY" "PCN bot: Stars books match Telegram again" "The earlier Stars books alert has cleared." >/dev/null 2>&1
+                tell "PCN bot: Stars books match Telegram again" "The earlier Stars books alert has cleared."
                 log "stars books match again (was: $b_last)"
-                rm -f "$BOOKS_SENT"
+                [ "$told" = 0 ] || rm -f "$BOOKS_SENT"
             fi ;;
     esac
 fi
@@ -199,13 +212,13 @@ if [ -n "$pcn" ]; then
                     unknown)  alert "PCN bot: PCN payments cannot be checked against the chain" \
                                     "No complete comparison for a day. This is NOT 'everything matches' -- a payment with no record would not be noticed. See skipped= and unsettled= in the watcher's log." ;;
                 esac
-                printf '%s\n' "$p_sig" > "$PCN_SENT" 2>/dev/null || true
+                [ "$told" = 0 ] || printf '%s\n' "$p_sig" > "$PCN_SENT" 2>/dev/null || true
             fi ;;
         ok)
             if [ -n "$p_last" ]; then
-                [ -x "$NOTIFY" ] && "$NOTIFY" "PCN bot: PCN payments match the chain again" "The earlier alert about PCN payments and the chain has cleared." >/dev/null 2>&1
+                tell "PCN bot: PCN payments match the chain again" "The earlier alert about PCN payments and the chain has cleared."
                 log "pcn books match again (was: $p_last)"
-                rm -f "$PCN_SENT"
+                [ "$told" = 0 ] || rm -f "$PCN_SENT"
             fi ;;
     esac
 fi
@@ -215,5 +228,7 @@ check "pcnaibot (telegram)" "$BOT_HB" \
 check "pcnaibot (watcher)" "$WATCH_HB" \
       "systemctl list-timers pcnaibot-watch.timer -- 'systemctl start pcnaibot-watch.service' runs one tick."
 
-[ "$problems" -eq 0 ] && log "pcnaibot heartbeats healthy"
+[ "$problems" -gt 0 ] || log "pcnaibot heartbeats healthy"
+# 2 and not 1: pcoin-unit-failed reads 1 from this unit as "found something stuck".
+[ "$undelivered" -eq 0 ] || exit 2
 exit 0

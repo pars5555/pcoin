@@ -50,6 +50,9 @@ silently. Re-alerts are gated on CHANGE, not time (CLAUDE.md 9.5).
     pcoin-pool-window-watch              one tick, alert if warranted
     pcoin-pool-window-watch --dry-run    print; send NOTHING
     pcoin-pool-window-watch --selftest   force every branch and prove it fires
+
+EXIT CODE. 0 whatever the verdict, once it has been reported; 2 when the alert did
+not get through (the next run sends it again); 1 is this script breaking.
 """
 import argparse
 import json
@@ -244,13 +247,17 @@ def save(s):
 
 
 def send(subject, body, dry):
+    """True only when the message is in the channel (pcoin-notify exited 0)."""
     if dry:
         print("[would send] %s\n%s" % (subject, body))
-        return
+        return True
     try:
-        subprocess.run([NOTIFY, subject, body], timeout=30)
+        why = subprocess.run([NOTIFY, subject, body], timeout=60).returncode
     except Exception as e:
-        print("  (notify failed: %s)" % e)
+        why = type(e).__name__
+    if why:
+        print("  NOT DELIVERED (%s), the next run sends it again: %s" % (why, subject))
+    return not why
 
 
 def selftest():
@@ -330,16 +337,18 @@ def main():
     # everyone to ignore it.
     changed = (verdict != st["verdict"]
                or abs(cov - float(st.get("coverage") or 0)) >= COVERAGE_STEP)
+    told = True
     if subject and changed:
-        send(subject, body, a.dry_run)
+        told = send(subject, body, a.dry_run)
     elif subject:
         print("  (unchanged since the last alert; not re-sending)")
+        # Measured from the coverage last REPORTED. It used to be saved on every run,
+        # so a slow slide never added up to a step and was never reported again.
+        cov = float(st.get("coverage") or 0)
 
-    if not a.dry_run:
+    if told and not a.dry_run:
         save({"verdict": verdict, "coverage": round(cov, 4)})
-    # Non-zero only for the states that need a person. `young` is a fact about
-    # a new pool, not a fault.
-    return 1 if verdict in ("truncated", "thin", "unknown-db", "unknown-node") else 0
+    return 0 if told else 2
 
 
 if __name__ == "__main__":

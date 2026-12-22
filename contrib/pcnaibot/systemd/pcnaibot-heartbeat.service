@@ -12,6 +12,9 @@
 [Unit]
 Description=PCoin AI bot heartbeat staleness check
 Documentation=https://github.com/pars5555/pcoin/tree/main/contrib/pcnaibot
+# Exit 0 means every alert it had to send is in the channel; 2 means one is not. This
+# check watches the bot and nothing watched the check.
+OnFailure=pcoin-alert@%n.service
 
 [Service]
 # A container stopped by systemd exits 143 (128 + SIGTERM). That is a CLEAN

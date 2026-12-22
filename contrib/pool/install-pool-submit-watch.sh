@@ -5,15 +5,15 @@
 # 2026-09-05. The pool host had exactly two cron entries -- certbot and
 # e2scrub_all -- and nothing at all watching the pool.
 #
-# OnFailure is deliberately NOT wired: the script does its own notifying and
-# exits 0 whether or not it alerted, so a systemd failure here would mean the
-# script itself broke, which is what the CANNOT VERIFY branch already covers.
+# OnFailure: the script does its own notifying and exits 0 whatever it found. A
+# failed unit means the script itself broke, or its alert did not get through.
 set -euo pipefail
 
 install -m 644 /dev/stdin /etc/systemd/system/pcoin-pool-submit-watch.service <<'UNIT'
 [Unit]
 Description=PCoin pool submit watch - can the pool actually get a block to the node
 After=network-online.target
+OnFailure=pcoin-alert@%n.service
 
 [Service]
 Type=oneshot

@@ -37,6 +37,16 @@ function writePlans(plans) {
 function readState() {
   try { return JSON.parse(readFileSync(STATE, 'utf8')); } catch { return null; }
 }
+/** A fall of the core reserve that no plan covers stays open in the watcher and is
+ *  repeated every day. Registering a move of exactly the missing amount closes it.
+ *  → { missing, since } while one is open, else null. */
+function openFall(st) {
+  const d = st && st.drop;
+  if (!d || typeof d.from !== 'number' || typeof st.core_pcn !== 'number') return null;
+  const missing = Math.round((d.from - st.core_pcn) * 1e8) / 1e8;
+  return missing > 0 ? { missing, since: Number(d.since) || 0 } : null;
+}
+const TOLERANCE = 0.01;             // the watcher's PLAN_TOLERANCE
 
 export function reserveMovesAction(form, { verifyCode }) {
   const step = form.get('step');
@@ -60,7 +70,12 @@ export function reserveMovesAction(form, { verifyCode }) {
   if (!(hours >= 1 && hours <= MAX_HOURS)) return { bad: true, flash: `The window must be 1 to ${MAX_HOURS} hours.` };
   if (!noteText) return { bad: true, flash: 'Say what the move is for (e.g. "surplus to market-hot").' };
   const st = readState();
-  if (st && typeof st.total_pcn === 'number' && pcn > st.total_pcn - ISSUED) {
+  // The surplus test is about a move that is still to come. The PCN of an open fall
+  // has already left the total, so an amount that matches it explains the past --
+  // and the watcher accepts that only while the reserve still covers all wPCN.
+  const fall = openFall(st);
+  const explains = fall && st.total_pcn >= ISSUED && Math.abs(pcn - fall.missing) <= TOLERANCE;
+  if (!explains && st && typeof st.total_pcn === 'number' && pcn > st.total_pcn - ISSUED) {
     return { bad: true, flash: `That is more than the surplus above ${ISSUED} wPCN issued (${(st.total_pcn - ISSUED).toFixed(8)} PCN). `
       + 'A move that large breaks backing, and the watcher would page CRITICAL whatever is planned.' };
   }
@@ -70,6 +85,10 @@ export function reserveMovesAction(form, { verifyCode }) {
   r.plans.push({ id: randomBytes(6).toString('hex'), pcn: Math.round(pcn * 1e8) / 1e8, created: now,
     until: now + Math.round(hours * 3600), note: noteText });
   writePlans(r.plans);
+  if (explains) {
+    return { flash: `Registered: this explains the ${fall.missing.toFixed(8)} PCN that left the core reserve on `
+      + `${new Date(fall.since * 1000).toISOString().replace('T', ' ').slice(0, 16)} UTC. The watcher closes it at its next run.` };
+  }
   return { flash: `Registered: a move of ${pcn} PCN from the core reserve in the next ${hours} h will be reported as planned, not CRITICAL.` };
 }
 
@@ -79,6 +98,7 @@ export function reserveMovesPage({ base, result = null }) {
   const used = (st && st.plans_used) || {};
   const now = Date.now() / 1000;
   const surplus = st && typeof st.total_pcn === 'number' ? st.total_pcn - ISSUED : null;
+  const fall = openFall(st);
   const flash = result && result.flash
     ? `<div class="card" style="border-left:3px solid ${result.bad ? 'var(--red)' : 'var(--green)'}"><p class="${result.bad ? 'bad' : 'ok'}">${esc(result.flash)}</p></div>` : '';
   const stateOf = (p) => p.cancelled ? '<span class="muted">cancelled</span>'
@@ -97,6 +117,8 @@ export function reserveMovesPage({ base, result = null }) {
       ['Total reserve', `${Number(st.total_pcn).toFixed(8)} PCN`, 'core plus wrap deposits'],
       ['wPCN outstanding', `${Number(st.supply).toFixed(8)}`, ''],
       ['Surplus above 50,000 issued', surplus === null ? '&mdash;' : `<b>${surplus.toFixed(8)} PCN</b>`, 'the most a move can take and leave backing whole'],
+      ...(fall ? [['Unexplained fall', `<b class="bad">${fall.missing.toFixed(8)} PCN</b>`,
+        `left the core reserve on ${esc(new Date(fall.since * 1000).toISOString().replace('T', ' ').slice(0, 16))} UTC with no plan. If it was you, register exactly this amount below and the watcher closes it.`]] : []),
     ]) : failed('the solvency watcher state', 'unreadable'))
     + card('Register a planned move', `
       <form method="POST" action="${base}/reserve-moves" class="inline" autocomplete="off">

@@ -28,7 +28,8 @@ THE RULES, each the answer to a way this could hurt more than it helps:
   * If the record points at neither pool, somebody changed it by hand: alert
     and do NOT touch it. A human's edit outranks this script.
   * Every DNS write and every failed write goes to the ops channel. A flip
-    nobody heard about is a ledger nobody reconciles.
+    nobody heard about is a ledger nobody reconciles -- so a message Telegram did
+    not take is kept in the state file and tried again every cycle.
   * A failed API call resolves nothing: the state does not advance, the next
     cycle tries again. Unknown is not "still healthy" and not "failed".
 
@@ -99,11 +100,30 @@ def probe(ip):
         return False
 
 
-def notify(subject, body):
-    try:
-        subprocess.run([NOTIFY, subject, body], timeout=30, check=False)
-    except Exception as e:
-        log("notify failed: %s" % e)
+def notify(st, subject, body):
+    """Queue a message; deliver() sends it. Most of these are said once, at the
+    moment something changes, so one refusal must not be the end of them."""
+    st.setdefault("unsent", []).append([time.strftime("%H:%M UTC", time.gmtime()), subject, body])
+    del st["unsent"][:-20]
+
+
+def deliver(st):
+    """Send what is queued, oldest first. Sent means pcoin-notify exited 0."""
+    late = st.get("late", 0)
+    while st.get("unsent"):
+        at, subject, body = st["unsent"][0]
+        try:
+            why = subprocess.run([NOTIFY, subject, body + ("\n(This was at %s; it could not be delivered then.)" % at
+                                                           if late else "")], timeout=40).returncode
+        except Exception as e:
+            why = type(e).__name__
+        if why:
+            log("NOT DELIVERED (%s), tried again next cycle: %s" % (why, subject))
+            st["late"] = len(st["unsent"])
+            return
+        st["unsent"].pop(0)
+        late = max(0, late - 1)
+        st["late"] = late
 
 
 def load_state():
@@ -152,7 +172,7 @@ def cycle(st, dry):
 
     if current not in (PRIMARY, STANDBY):
         if not st.get("warned_manual"):
-            notify("pool.pc.am failover: record edited by hand", "%s points at %s, which is neither pool. Leaving it alone until it points at one of them again." % (RECORD, current))
+            notify(st, "pool.pc.am failover: record edited by hand", "%s points at %s, which is neither pool. Leaving it alone until it points at one of them again." % (RECORD, current))
             st["warned_manual"] = True
         return
     st["warned_manual"] = False
@@ -160,13 +180,13 @@ def cycle(st, dry):
     if current == PRIMARY and st["fail"] >= FAILS:
         if not s_ok:
             if st["fail"] == FAILS:
-                notify("BOTH POOLS DOWN", "pool.pc.am's primary %s has failed %d probes and the standby %s is not answering either. Not flipping onto a dead pool. Miners are stalled." % (PRIMARY, st["fail"], STANDBY))
+                notify(st, "BOTH POOLS DOWN", "pool.pc.am's primary %s has failed %d probes and the standby %s is not answering either. Not flipping onto a dead pool. Miners are stalled." % (PRIMARY, st["fail"], STANDBY))
             return
         point(st, STANDBY, dry)
-        notify("pool.pc.am FAILED OVER to pool2", "Primary %s failed %d consecutive stratum logins. %s now points at %s (TTL %ds). Miners move on their next reconnect. Shares already on the primary are paid by it when it returns. It flips back by itself after the primary answers for %d minutes." % (PRIMARY, st["fail"], RECORD, STANDBY, TTL, RECOVER * INTERVAL // 60))
+        notify(st, "pool.pc.am FAILED OVER to pool2", "Primary %s failed %d consecutive stratum logins. %s now points at %s (TTL %ds). Miners move on their next reconnect. Shares already on the primary are paid by it when it returns. It flips back by itself after the primary answers for %d minutes." % (PRIMARY, st["fail"], RECORD, STANDBY, TTL, RECOVER * INTERVAL // 60))
     elif current == STANDBY and st["ok"] >= RECOVER:
         point(st, PRIMARY, dry)
-        notify("pool.pc.am back on the primary", "Primary %s answered %d consecutive probes (%d min). %s points at %s again." % (PRIMARY, st["ok"], RECOVER * INTERVAL // 60, RECORD, PRIMARY))
+        notify(st, "pool.pc.am back on the primary", "Primary %s answered %d consecutive probes (%d min). %s points at %s again." % (PRIMARY, st["ok"], RECOVER * INTERVAL // 60, RECORD, PRIMARY))
 
 
 def main():
@@ -193,10 +213,16 @@ def main():
             # Resolves nothing: counters do not advance, the record is not touched.
             log("cycle error (state not advanced): %s" % e)
             if not st.get("warned_api"):
-                notify("pool.pc.am failover: cannot read DNS", str(e)[:300])
+                notify(st, "pool.pc.am failover: cannot read DNS", str(e)[:300])
                 st["warned_api"] = True
         else:
             st["warned_api"] = False
+        if st.get("unsent") and not a.dry_run:
+            deliver(st)
+            try:
+                save_state(st)
+            except OSError as e:
+                log("state not saved: %s" % e)
         if a.once:
             return 0
         time.sleep(INTERVAL)

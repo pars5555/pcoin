@@ -397,7 +397,16 @@ def main():
             break
         sp.remove(name)
         log("queued purchase-%s for %s (N=%d): %s" % (oid, DEST, n, detail))
-        subprocess.run([APPROVE, "tick"], capture_output=True, text=True, timeout=60)
+        # Start the gate's own UNIT, never `tick` as our child: that had a 60-second
+        # limit, and a gate killed while it posts is how a post goes out twice. If
+        # this fails, the gate's timer picks the post up within the minute.
+        try:
+            why = subprocess.run(["systemctl", "start", "--no-block", "pcoin-approve.service"],
+                                 capture_output=True, timeout=15).returncode
+        except (OSError, subprocess.SubprocessError) as e:
+            why = type(e).__name__
+        if why:
+            log("could not start the gate (%s); its timer will" % why)
 
     for mtime, oid, why in held:
         log("holding purchase-%s: the purchase count cannot be read (%s)" % (oid, why))

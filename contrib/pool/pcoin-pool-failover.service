@@ -21,7 +21,8 @@ Environment=FAILOVER_RECOVER=20
 Environment=FAILOVER_TTL=60
 StateDirectory=pcoin-pool-failover
 ProtectSystem=strict
-ReadWritePaths=/var/lib/pcoin-pool-failover
+# pcoin-notify runs inside this sandbox and keeps its own log and "already sent" list.
+ReadWritePaths=/var/lib/pcoin-pool-failover /var/lib/pcoin-monitor
 ProtectHome=true
 PrivateTmp=true
 PrivateDevices=true

@@ -438,7 +438,11 @@ class PayoutAnnounce(unittest.TestCase):
         return rc, q
 
     def texts(self):
-        return {c[c.index("--key") + 1]: c[c.index("--text") + 1] for c in self.fake.calls}
+        """What was queued. The other call starts the gate's own unit (never a `tick` child)."""
+        queued = [c for c in self.fake.calls if "--key" in c]
+        self.assertEqual([c for c in self.fake.calls if c not in queued],
+                         [["systemctl", "start", "--no-block", "pcoin-approve.service"]] if queued else [])
+        return {c[c.index("--key") + 1]: c[c.index("--text") + 1] for c in queued}
 
     def test_a_purchase_payout_gets_the_purchase_text_with_the_banners_n(self):
         rc, _ = self.run_with([self.p(2, purchase=True)])
