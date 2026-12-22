@@ -367,3 +367,39 @@ test('the fallback model is validated like any other choice', () => {
   assert.deepEqual(settingsProblems({ ...DEFAULT_SETTINGS, chatModelFallback: 'deepseek-v4.1-flash' }, { offer: OFFER, chatChoices: ['mimo-v2.5', 'deepseek-v4.1-flash'] }), []);
   assert.deepEqual(settingsProblems(DEFAULT_SETTINGS, { offer: OFFER, chatChoices: ['mimo-v2.5'] }), [], 'empty fallback (the default) is never a problem');
 });
+
+test('multi-fallback priority chain walks #1 -> #2 -> #3 on did-not-run errors and stops on UNKNOWN', async () => {
+  const fox = { kind: 'image', prompt: 'A red fox sitting in fresh snow, photorealistic', summary: 'A red fox in the snow', shape: 'wide' };
+  {
+    const db = freshDb();
+    const deps = turnDeps(db, fakeOona([
+      new UpstreamError(Bucket.BACKOFF, 'overloaded'),
+      new UpstreamError(Bucket.NOT_BILLED, 'provider down'),
+      toolAnswer(fox),
+    ]));
+    deps.settings = { ...SETTINGS, chatModel: 'mimo-v2.6-pro', chatModelFallbacks: ['deepseek-v4.1-flash', 'qwen3.8-flash'] };
+    const r = await chatTurn(deps, { chatId: 7, userContent: 'a fox' });
+    assert.equal(r.failed, null);
+    assert.equal(r.model, 'qwen3.8-flash');
+    assert.deepEqual(deps.oona.calls.map((c) => c.model), ['mimo-v2.6-pro', 'deepseek-v4.1-flash', 'qwen3.8-flash']);
+  }
+  {
+    const db = freshDb();
+    const deps = turnDeps(db, fakeOona([
+      new UpstreamError(Bucket.BACKOFF, 'overloaded'),
+      new UpstreamError(Bucket.UNKNOWN, 'timeout mid-flight'),
+      toolAnswer(fox),
+    ]));
+    deps.settings = { ...SETTINGS, chatModel: 'mimo-v2.6-pro', chatModelFallbacks: ['deepseek-v4.1-flash', 'qwen3.8-flash'] };
+    await assert.rejects(() => chatTurn(deps, { chatId: 7, userContent: 'a fox' }));
+    assert.deepEqual(deps.oona.calls.map((c) => c.model), ['mimo-v2.6-pro', 'deepseek-v4.1-flash']);
+  }
+  {
+    const bad = settingsProblems(
+      { ...DEFAULT_SETTINGS, chatModel: 'mimo-v2.6-pro', chatModelFallbacks: ['deepseek-v4.1-flash', 'retired-model'] },
+      { offer: OFFER, chatChoices: [{ id: 'mimo-v2.6-pro' }, { id: 'deepseek-v4.1-flash' }] },
+    );
+    assert.equal(bad.length, 1);
+    assert.match(bad[0], /retired-model/);
+  }
+});

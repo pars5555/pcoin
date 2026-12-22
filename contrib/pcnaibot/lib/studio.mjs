@@ -17,6 +17,7 @@ import { nowSec } from './time.mjs';
 import { takeFreeTurn } from './billing.mjs';
 import { SHAPES, maxInputs, videoDurations, priceFor, usdToMicro, moneyLabel, balanceLabel } from './media.mjs';
 import { item } from './jobs.mjs';
+import { orderedChatModels } from './settings.mjs';
 import { t } from './i18n.mjs';
 import { log } from './log.mjs';
 
@@ -391,22 +392,28 @@ async function chatTurnOnce(deps, { chatId, userContent }, used) {
   const messages = built.messages;
   let body = built;
 
+  const chain = orderedChatModels(settings);
+  if (!chain.length) chain.push(settings.chatModel);
+
   let resp;
-  try {
-    resp = await oona.messages(body);
-  } catch (e) {
-    // ONE fallback model, and only when the gateway says the turn DID NOT RUN (the
-    // PERMANENT / BACKOFF / NOT_BILLED buckets of lib/oonacode.mjs). UNKNOWN means it MAY
-    // have run -- generating again would pay for two turns on one user message, which is
-    // exactly what the client's no-retries contract exists to prevent. Anything without a
-    // bucket (a bug, not a gateway verdict) is treated as UNKNOWN: rethrown, never retried.
-    const fb = settings.chatModelFallback;
-    const didNotRun = e && e.bucket && e.bucket !== 'unknown';
-    if (!fb || fb === settings.chatModel || !didNotRun) throw e;
-    log.warn('chat model failed; falling back', { from: settings.chatModel, to: fb, why: String(e?.message ?? e).slice(0, 160) });
-    used.model = fb;
-    body = { ...body, model: fb };
-    resp = await oona.messages(body);
+  for (let i = 0; i < chain.length; i++) {
+    const m = chain[i];
+    used.model = m;
+    body = { ...body, model: m };
+    try {
+      resp = await oona.messages(body);
+      break;
+    } catch (e) {
+      // Walk the ordered fallback chain ONLY when the gateway says the turn DID NOT RUN (the
+      // PERMANENT / BACKOFF / NOT_BILLED buckets of lib/oonacode.mjs). UNKNOWN means it MAY
+      // have run -- generating again would pay for two turns on one user message, which is
+      // exactly what the client's no-retries contract exists to prevent. Anything without a
+      // bucket (a bug, not a gateway verdict) is treated as UNKNOWN: rethrown, never retried.
+      const nextModel = chain[i + 1];
+      const didNotRun = e && e.bucket && e.bucket !== 'unknown';
+      if (!nextModel || !didNotRun) throw e;
+      log.warn('chat model failed; falling back', { from: m, to: nextModel, why: String(e?.message ?? e).slice(0, 160) });
+    }
   }
   const r = readReply(resp);
   // Cut off mid-answer: a half-written tool call is not a proposal.

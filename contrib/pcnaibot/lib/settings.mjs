@@ -22,11 +22,12 @@ export const DEFAULT_PAY_SUPPORT = 'Problems with a payment? Send a message here
 
 export const DEFAULT_SETTINGS = Object.freeze({
   chatModel: 'mimo-v2.5',
-  // Answered by this model instead when the gateway says the primary turn DID NOT RUN
+  // Answered by fallback models in priority order when the gateway says the turn DID NOT RUN
   // (PERMANENT / BACKOFF / NOT_BILLED). Never on UNKNOWN -- that bucket means the turn may
   // have run, and a second generation would pay for two turns on one user message.
-  // '' = no fallback: a failed primary fails the turn, exactly as before this existed.
+  // '' / [] = no fallback: a failed primary fails the turn.
   chatModelFallback: '',
+  chatModelFallbacks: [],
   chatPrompt: '',
   chatPerHour: 120,
   chatDailyBudget: 5000,
@@ -67,12 +68,38 @@ export function getSettings(db, base = {}) {
 
 const int = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
 
+// Ordered list of [primary, ...uniqueFallbacks] (up to 9), staying compatible with both
+// the multi-fallback `chatModelFallbacks` array and the legacy single `chatModelFallback` string.
+export function orderedChatModels(s) {
+  const out = [];
+  const add = (m) => {
+    const id = String(m || '').trim();
+    if (id && !out.includes(id) && out.length < 9) out.push(id);
+  };
+  add(s?.chatModel);
+  if (Array.isArray(s?.chatModelFallbacks) && s.chatModelFallbacks.length) {
+    for (const m of s.chatModelFallbacks) add(m);
+  } else if (s?.chatModelFallback) {
+    add(s.chatModelFallback);
+  }
+  return out;
+}
+
 // Check a candidate against what can actually be served. `offer` is mediaOffer() of OonaCode's
 // live list; `chatChoices` the chat models the admin may pick. Returns a list of problems.
 export function settingsProblems(s, { offer, chatChoices }) {
   const bad = [];
-  if (!chatChoices.includes(s.chatModel)) bad.push(`chat model ${s.chatModel} is not one of ${chatChoices.join(', ')}`);
-  if (s.chatModelFallback !== '' && !chatChoices.includes(s.chatModelFallback)) bad.push(`fallback chat model ${s.chatModelFallback} is not one of ${chatChoices.join(', ')}`);
+  const ids = (Array.isArray(chatChoices) ? chatChoices : [])
+    .map((c) => (typeof c === 'string' ? c : c?.id))
+    .filter(Boolean);
+  if (!ids.includes(s.chatModel)) bad.push(`chat model ${s.chatModel} is not one of ${ids.join(', ')}`);
+  const fallbacks = Array.isArray(s.chatModelFallbacks) && s.chatModelFallbacks.length
+    ? s.chatModelFallbacks
+    : (s.chatModelFallback ? [s.chatModelFallback] : []);
+  for (const fb of fallbacks) {
+    if (fb && !ids.includes(fb)) bad.push(`fallback chat model ${fb} is not one of ${ids.join(', ')}`);
+  }
+  if (orderedChatModels(s).length > 9) bad.push('at most 9 chat models (1 primary + 8 fallbacks) may be configured');
   if (typeof s.chatPrompt !== 'string' || s.chatPrompt.length > 20000) bad.push('the chat instructions must be text under 20,000 characters (empty = the built-in ones)');
   if (!int(s.chatPerHour, 1, 10000)) bad.push('chat messages per hour must be a whole number from 1 to 10,000');
   if (!int(s.chatDailyBudget, 0, 1000000)) bad.push('the daily free chat budget must be a whole number from 0 to 1,000,000');
@@ -137,6 +164,28 @@ export function mergeSettingsInput(cur, input) {
   for (const k of num) if (input[k] !== undefined && input[k] !== '') next[k] = Number(input[k]);
   for (const k of ['starsEnabled', 'giftEnabled', 'invitesEnabled']) {
     if (input[k] !== undefined) next[k] = input[k] === true || input[k] === 'true' || input[k] === 'on';
+  }
+  if (Array.isArray(input.chatModels)) {
+    const clean = [];
+    for (const raw of input.chatModels) {
+      const id = String(raw ?? '').trim();
+      if (id && !clean.includes(id) && clean.length < 9) clean.push(id);
+    }
+    next.chatModel = clean[0] || '';
+    next.chatModelFallbacks = clean.slice(1);
+    next.chatModelFallback = clean[1] || '';
+  } else if (Array.isArray(input.chatModelFallbacks)) {
+    const clean = [];
+    for (const raw of input.chatModelFallbacks) {
+      const id = String(raw ?? '').trim();
+      if (id && id !== next.chatModel && !clean.includes(id) && clean.length < 8) clean.push(id);
+    }
+    next.chatModelFallbacks = clean;
+    next.chatModelFallback = clean[0] || '';
+  } else if (typeof input.chatModelFallback === 'string') {
+    const fb = input.chatModelFallback.trim();
+    next.chatModelFallback = fb;
+    next.chatModelFallbacks = fb && fb !== next.chatModel ? [fb] : [];
   }
   if (Array.isArray(input.starsPackages)) {
     next.starsPackages = input.starsPackages.map((p) => ({ usd: Number(p?.usd), stars: Number(p?.stars) }));

@@ -31,7 +31,7 @@ import { WpcnService, isTxHash, STATE as WSTATE, FINAL_STATES, recordCheck, note
 import { startAdminApi } from './lib/admin-api.mjs';
 import QRCode from 'qrcode';
 import { MEDIA_MODELS, MediaClient, mediaOffer, priceFor, usdToMicro, moneyLabel, videoDurations } from './lib/media.mjs';
-import { getSettings, saveSettings, settingsProblems, mediaChoices, mergeSettingsInput, DEFAULT_SETTINGS, DEFAULT_PAY_SUPPORT } from './lib/settings.mjs';
+import { getSettings, saveSettings, settingsProblems, mediaChoices, mergeSettingsInput, orderedChatModels, DEFAULT_SETTINGS, DEFAULT_PAY_SUPPORT } from './lib/settings.mjs';
 import {
   quoteSpec, createProposal, sendCard, setCardStatus, cancelProposal, expireCards, beginJob, refusalText,
   runImageJob, startVideoJob, pollVideos, redeliverSweep, sendOriginal, recoverAfterRestart,
@@ -176,12 +176,68 @@ function draftIdFor(updateId) {
 // What is on sale: OonaCode's live list of media models. A failed read keeps the last good one;
 // one older than REGISTRY_MAX_AGE sells nothing -- an unknown price does not bill.
 // ---------------------------------------------------------------------------
+// Extract EVERY chat/text model returned by OonaCode /v1/models using OonaCode's own modality
+// field only (no manual model-name filtering).
+function extractChatModels(all) {
+  const out = [];
+  const seen = new Set();
+  for (const m of (Array.isArray(all) ? all : [])) {
+    if (!m || typeof m.id !== 'string') continue;
+    const id = m.id.trim();
+    if (!id || seen.has(id)) continue;
+    const mod = String(m.modality || '').trim().toLowerCase();
+    if (mod !== 'chat' && mod !== 'text') continue;
+    seen.add(id);
+    const row = {
+      id,
+      label: String(m.display_name || m.name || id).trim() || id,
+      available: m.available !== false,
+      modality: mod,
+    };
+    if (m.pricing && typeof m.pricing === 'object'
+        && (m.pricing.input_per_mtok !== undefined || m.pricing.output_per_mtok !== undefined)) {
+      row.pricing = {
+        input_per_mtok: m.pricing.input_per_mtok ?? null,
+        output_per_mtok: m.pricing.output_per_mtok ?? null,
+      };
+    }
+    out.push(row);
+  }
+  return out;
+}
+
+let lastLiveChatCatalog = { models: [], fetchedAt: null };
+
+async function fetchLiveChatModels({ fresh = true } = {}) {
+  if (!fresh && lastLiveChatCatalog.models.length) {
+    return { ok: true, source: 'cached', fetchedAt: lastLiveChatCatalog.fetchedAt, error: null, models: lastLiveChatCatalog.models };
+  }
+  try {
+    const all = await media.listModels();
+    const entries = all.filter((m) => m.modality === 'image' || m.modality === 'video');
+    if (entries.length) kvSetJson(db, 'media:listing', { at: nowSec(), entries });
+    const models = extractChatModels(all);
+    const fetchedAt = new Date().toISOString();
+    lastLiveChatCatalog = { models, fetchedAt };
+    return { ok: true, source: 'live', fetchedAt, error: null, models };
+  } catch (e) {
+    const err = String(e?.message ?? e).slice(0, 200);
+    log.warn('could not fetch live OonaCode /v1/models for admin', errFields(e));
+    if (lastLiveChatCatalog.models.length) {
+      return { ok: false, source: 'cached', fetchedAt: lastLiveChatCatalog.fetchedAt, error: err, models: lastLiveChatCatalog.models };
+    }
+    return { ok: false, source: 'none', fetchedAt: null, error: err, models: [] };
+  }
+}
+
 async function refreshMedia() {
   try {
     const all = await media.listModels();
     const entries = all.filter((m) => m.modality === 'image' || m.modality === 'video');
     kvSetJson(db, 'media:listing', { at: nowSec(), entries });
-    log.info('media models refreshed', { offered: Object.keys(mediaOffer(entries)).join(',') || '(none)' });
+    const chat = extractChatModels(all);
+    if (chat.length) lastLiveChatCatalog = { models: chat, fetchedAt: new Date().toISOString() };
+    log.info('media models refreshed', { offered: Object.keys(mediaOffer(entries)).join(',') || '(none)', chat: chat.length });
   } catch (e) {
     log.warn('could not list media models; keeping the previous list', errFields(e));
   }
@@ -230,22 +286,21 @@ function scheduleChatRecheck() {
 }
 async function checkChatModel() {
   const s = settings();
-  const model = s.chatModel;
+  const chain = orderedChatModels(s);
+  const model = chain[0] || s.chatModel;
   const r = await testChatModel(oona, model);
   if (r.ok) {
     chatHealth = { model, ok: true, why: null, at: nowSec() };
     log.info('chat model answers with a tool call', { model });
     return;
   }
-  // The primary is down. If a fallback is configured and answers, the studio can still propose
-  // cards -- report that honestly (ok, with the reason) instead of claiming FAILING while chats
-  // work, and keep re-checking so the primary's return (or the fallback's failure) is seen.
-  const fb = s.chatModelFallback;
-  if (fb && fb !== model) {
+  // The primary is down. Walk configured fallbacks in priority order -- if one answers, the studio
+  // can still propose cards, so report that honestly and keep re-checking.
+  for (const fb of chain.slice(1)) {
     const rf = await testChatModel(oona, fb);
     if (rf.ok) {
       chatHealth = { model, ok: true, why: `primary failed (${r.why ?? '?'}); fallback ${fb} answers`, at: nowSec() };
-      log.warn('chat model failing; the configured fallback answers', { model, fallback: fb, why: r.why ?? null });
+      log.warn('chat model failing; configured fallback answers', { model, fallback: fb, why: r.why ?? null });
       scheduleChatRecheck();
       return;
     }
@@ -1314,7 +1369,7 @@ function statsText() {
     `wPCN: ${WPCN_ENABLED ? 'enabled' : 'off'}`,
     '',
     '<b>Studio</b>',
-    `chat: ${escapeHtml(s.chatModel)}${s.chatModelFallback ? ` → ${escapeHtml(s.chatModelFallback)}` : ''} — ${chatHealth.ok === true ? 'OK' : chatHealth.ok === false ? `FAILING (${escapeHtml(chatHealth.why ?? '')})` : `unchecked (${escapeHtml(chatHealth.why ?? '')})`}`,
+    `chat: ${orderedChatModels(s).map((m) => escapeHtml(m)).join(' → ')} — ${chatHealth.ok === true ? 'OK' : chatHealth.ok === false ? `FAILING (${escapeHtml(chatHealth.why ?? '')})` : `unchecked (${escapeHtml(chatHealth.why ?? '')})`}`,
     `picture: ${escapeHtml(s.pictureModel)} ${offer[s.pictureModel] ? 'on sale' : 'NOT ON SALE'}`,
     `video: ${escapeHtml(s.videoModel)} ${s.videoSeconds} s ${escapeHtml(s.videoResolution)} ${offer[s.videoModel] ? 'on sale' : 'NOT ON SALE'}`,
     `running: ${running.length ? running.map((r) => `${r.kind}=${r.n}`).join(' ') : 'nothing'} · open cards: ${openCards}`,
@@ -1325,11 +1380,16 @@ function statsText() {
 // ---------------------------------------------------------------------------
 // The admin's studio settings (admin.pc.am → PcoinAiBot, through lib/admin-api.mjs)
 // ---------------------------------------------------------------------------
-function studioChoices() {
+function studioChoices(chatInfo = null) {
   const offer = currentOffer();
   const label = (micro) => moneyLabel(micro);
+  const chatCatalog = chatInfo && Array.isArray(chatInfo.models) ? chatInfo.models : lastLiveChatCatalog.models;
   return {
-    chat: CHAT_MODEL_CHOICES,
+    chat: chatCatalog.map((m) => m.id),
+    chatCatalog,
+    chatSource: chatInfo ? chatInfo.source : (lastLiveChatCatalog.models.length ? 'cached' : 'none'),
+    chatFetchedAt: chatInfo ? chatInfo.fetchedAt : lastLiveChatCatalog.fetchedAt,
+    chatError: chatInfo ? chatInfo.error : null,
     picture: mediaChoices(offer, 'image').map((id) => ({
       id, label: MEDIA_MODELS[id].label,
       price: label(usdToMicro(priceFor(offer[id], { kind: 'image' }).usd, marginE6())),
@@ -1353,18 +1413,34 @@ async function saveStudioSettings(input) {
   // Instructions saved unchanged from the built-in text are stored as "use the built-in ones", so
   // they keep following the code's version.
   if (next.chatPrompt.trim() === DEFAULT_CHAT_PROMPT.trim()) next.chatPrompt = '';
-  const problems = settingsProblems(next, { offer: currentOffer(), chatChoices: CHAT_MODEL_CHOICES });
-  if (problems.length) return { ok: false, problems };
-  // A new chat model must actually call the tool, or the studio could never propose anything.
-  if (next.chatModel !== cur.chatModel) {
-    const t = await testChatModel(oona, next.chatModel);
-    if (t.ok !== true) return { ok: false, problems: [`${next.chatModel} did not propose anything when tested (${t.why ?? 'no tool call'}); kept ${cur.chatModel}`] };
+  const liveChat = await fetchLiveChatModels({ fresh: true });
+  const liveIds = liveChat.models.map((m) => m.id);
+  const curChain = orderedChatModels(cur);
+  const nextChain = orderedChatModels(next);
+  const chatChanged = JSON.stringify(curChain) !== JSON.stringify(nextChain);
+  // Validate against OonaCode's live /v1/models chat/text list. If the user didn't touch models
+  // (e.g. only saving prompt or payments), keep already-saved models valid even if OonaCode retired one.
+  const chatChoices = chatChanged
+    ? liveIds
+    : [...new Set([...liveIds, ...curChain])];
+  if (chatChanged && !liveIds.length) {
+    return { ok: false, problems: [`could not fetch live OonaCode model list (${liveChat.error || 'empty list'}); nothing changed`] };
   }
-  // The fallback must be able to propose too -- a fallback that cannot would turn a clean
-  // outage into a second, slower one. Tested live on change, exactly like the primary.
-  if (next.chatModelFallback && next.chatModelFallback !== cur.chatModelFallback) {
-    const t = await testChatModel(oona, next.chatModelFallback);
-    if (t.ok !== true) return { ok: false, problems: [`${next.chatModelFallback} (fallback) did not propose anything when tested (${t.why ?? 'no tool call'}); kept ${cur.chatModelFallback || 'no fallback'}`] };
+  const problems = settingsProblems(next, { offer: currentOffer(), chatChoices });
+  if (problems.length) return { ok: false, problems };
+  // Test every newly added primary or fallback model live (in parallel, bounded by OonaCodeClient)
+  // so no model enters the chain unless it actually calls the `propose` tool.
+  const curSet = new Set(curChain);
+  const toTest = nextChain.filter((m) => !curSet.has(m));
+  if (toTest.length) {
+    const results = await Promise.all(toTest.map(async (m) => ({ model: m, res: await testChatModel(oona, m) })));
+    const failedTests = results.filter((r) => r.res.ok !== true);
+    if (failedTests.length) {
+      return {
+        ok: false,
+        problems: failedTests.map((r) => `${r.model} did not propose anything when tested (${r.res.why ?? 'no tool call'}); kept previous models`),
+      };
+    }
   }
   const saved = saveSettings(db, next);
   // What changed, by name (the instructions can be long: their length, not their text).
@@ -1376,15 +1452,16 @@ async function saveStudioSettings(input) {
 }
 
 // Everything the admin pages show about the studio.
-function studioGet() {
+async function studioGet({ fresh = false } = {}) {
   const s = settings();
+  const chatInfo = await fetchLiveChatModels({ fresh });
   const today = new Date().toISOString().slice(0, 10);
   const count = (sql, ...a) => db.prepare(sql).get(...a).n;
   const since = nowSec() - 86400;
   return {
     settings: s,
     defaults: { ...DEFAULT_SETTINGS, margin: SETTINGS_BASE.margin, chatPrompt: DEFAULT_CHAT_PROMPT },
-    choices: studioChoices(),
+    choices: studioChoices(chatInfo),
     chatHealth,
     stats: {
       chatToday: kvGetJson(db, `studio:chatcalls:${today}`)?.n ?? 0,
@@ -1636,6 +1713,7 @@ async function main() {
     names: telegramNames,
     studio: {
       get: studioGet,
+      chatModels: fetchLiveChatModels,
       save: saveStudioSettings,
       preview: studioPreview,
       jobs: studioJobs,

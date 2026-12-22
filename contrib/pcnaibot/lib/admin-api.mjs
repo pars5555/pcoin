@@ -159,7 +159,11 @@ export function startAdminApi({ db, token, port, host = '127.0.0.1', names = asy
         }
       }
       if (studio && req.method === 'GET' && url.pathname === '/admin/settings') {
-        return json(res, 200, studio.get());
+        const fresh = url.searchParams.get('fresh') === '1';
+        return json(res, 200, await studio.get({ fresh }));
+      }
+      if (studio && studio.chatModels && req.method === 'GET' && url.pathname === '/admin/chat-models') {
+        return json(res, 200, await studio.chatModels({ fresh: true }));
       }
       if (studio && req.method === 'POST' && url.pathname === '/admin/settings') {
         const b = await readJson(req);
