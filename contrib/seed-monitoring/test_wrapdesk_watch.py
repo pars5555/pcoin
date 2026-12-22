@@ -323,6 +323,70 @@ else:
     check("another tool is signing: nothing signed", code == 3 and c.signs == 0, out)
     held.close()
 
+# ---- 3b. one deposit is settled on ONE chain: a refund and a payment exclude each other ---
+def cli(m, *args):
+    """The script as a program, on m's own ledger. Returns (exit code, output)."""
+    r = subprocess.run([sys.executable, SCRIPT, *args], capture_output=True, text=True, timeout=60,
+                       env=dict(os.environ, WRAPDESK_STATE=m.path, WPCN_DIR="/nonexistent"))
+    return r.returncode, r.stdout + r.stderr
+
+
+BACK = "pc1qcustomerownaddress"
+m = desk(Chain())
+code, out = cli(m, "--refund-start", KEY, "250", BACK)
+check("a refund is written down before the PCN moves",
+      code == 0 and ledger(m)["seen"].get("wrap:" + KEY, {}).get("refunding", {}).get("to") == BACK, out)
+code, out = cli(m, "--refund-start", KEY, "250.00000000", BACK)
+check("the same refund may be started again (a retry)", code == 0, out)
+code, out = cli(m, "--refund-start", KEY, "250", "pc1qsomebodyelse")
+check("...a different address may not", code == 2 and "already open" in out
+      and ledger(m)["seen"]["wrap:" + KEY]["refunding"]["to"] == BACK, out)
+code, out = cli(m, "--refund-start", KEY, "249", BACK)
+check("...nor a different amount", code == 2 and "already open" in out, out)
+
+c = Chain(); m2 = desk(c, ledger(m))
+if hasattr(m2, "send_command"):
+    code, out = quiet(m2.send_command, TX, False)
+    check("while it is open the wPCN cannot be sent", code == 2 and paid_out(c) == 0 and c.signs == 0, out)
+code, out = cli(m, "--released", TX, "0x" + "ee" * 32)
+check("...nor recorded as sent", code == 2 and "refund" in out and not ledger(m)["seen"]["wrap:" + KEY].get("released"), out)
+code, out = cli(m, "--released", TX, "0x" + "ee" * 32, "--force")
+check("...not even with --force", code == 2 and not ledger(m)["seen"]["wrap:" + KEY].get("released"), out)
+
+m3 = load({"seen": ledger(m)["seen"]})
+code, out = report(m3)
+check("the hourly report asks for the refund to be finished, not for wPCN",
+      code == 1 and "REASON: a refund of 250.0 PCN to " + BACK in out and "ACTION: send" not in out
+      and any("Refund again" in b and "Send 237.50" not in b for _, b in m3.told), out)
+if hasattr(m3, "address_used"):
+    check("...and it already uses up the address's allowance", m3.address_used(ledger(m), ADDR) == 237.5,
+          m3.address_used(ledger(m), ADDR))
+
+code, out = cli(m, "--refund-cancel", KEY)
+check("nothing was sent: the wrap is payable again", code == 0 and ledger(m)["seen"] == {}, ledger(m)["seen"])
+code, out = cli(m, "--refund-cancel", KEY)
+check("cancelling twice changes nothing", code == 0 and ledger(m)["seen"] == {}, out)
+cli(m, "--refund-start", KEY, "250", BACK)
+code, out = cli(m, "--refunded", KEY, "f" * 64, "250")
+rec = ledger(m)["seen"]["wrap:" + KEY]
+check("finished: recorded with its transaction, no longer open",
+      code == 0 and rec.get("refunded") and rec.get("refund_txid") == "f" * 64 and "refunding" not in rec, rec)
+code, out = cli(m, "--refund-start", KEY, "250", BACK)
+check("a finished refund is not started again", code == 2 and "already recorded" in out, out)
+
+m = load({"seen": {"wrap:" + KEY: {"released": True, "send_wpcn": 237.5, "bsc_txhash": "0x" + "1" * 64}}})
+code, out = cli(m, "--refund-start", KEY, "250", BACK)
+check("a wrap paid in wPCN cannot be refunded in PCN", code == 2 and "already paid" in out
+      and "refunding" not in ledger(m)["seen"]["wrap:" + KEY], out)
+m = load({"outstanding": OUT["outstanding"], "seen": {},
+          "sends": {"wrap:" + KEY: {"broadcast": "0x" + "9" * 64, "confirmed": False, "wpcn": 237.5}}})
+code, out = cli(m, "--refund-start", KEY, "250", BACK)
+check("...nor one whose wPCN payment is still open", code == 2 and "may still go through" in out, out)
+for bad in (("nonsense", "250", BACK), (KEY, "0", BACK), (KEY, "-1", BACK), (KEY, "nan", BACK), (KEY, "x", BACK)):
+    m = desk(Chain())
+    code, out = cli(m, "--refund-start", *bad)
+    check("refused: %s %s" % (bad[0][:8], bad[1]), code == 2 and not ledger(m).get("seen"), out)
+
 # ---- 4. one payment closes one wrap ------------------------------------------------------
 m = load({"outstanding": OUT["outstanding"],
           "seen": {f"wrap:{'cd' * 32}:{ADDR}": {"released": True, "send_wpcn": 237.5, "bsc_txhash": "0x" + "AA" * 32}}})

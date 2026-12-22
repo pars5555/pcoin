@@ -714,6 +714,11 @@ def address_used(s, addr):
                 used += min(back, PER_PERSON) * (1 - FEE_PCT / 100.0)
             except (TypeError, ValueError):
                 used += PER_ADDRESS_CEILING
+        elif isinstance(rec.get("refunding"), dict):    # its PCN may already be on the way back
+            try:
+                used += min(float(rec["refunding"].get("pcn")), PER_PERSON) * (1 - FEE_PCT / 100.0)
+            except (TypeError, ValueError):
+                used += PER_ADDRESS_CEILING
     # ...and a payment that was signed and is not settled yet: it may still mine.
     for k, rec in (s.get("sends") or {}).items():
         if (k.endswith(":" + str(addr)) and isinstance(rec, dict) and rec.get("broadcast")
@@ -723,6 +728,23 @@ def address_used(s, addr):
             except (TypeError, ValueError):
                 used += PER_ADDRESS_CEILING
     return used
+
+
+def refunding_text(back, key, pcn):
+    """(task text, Telegram line) for a wrap whose refund was started and never settled.
+    The admin page reads the REASON line, so keep its shape."""
+    when = time.strftime("%Y-%m-%d %H:%M", time.gmtime(float(back.get("at") or 0)))
+    return (("WITHHELD -- do NOT send wPCN for this deposit\n"
+             "%.2f PCN, tx %s...\n"
+             "REASON: a refund of %s PCN to %s was started %s UTC and never confirmed here.\n"
+             "The PCN may already be back with the customer. Press Refund again on the Wrap desk page: "
+             "it finishes the same refund and cannot pay twice.\n"
+             "WHEN REFUNDED, close it out or this repeats hourly forever:\n"
+             "  pcoin-wrapdesk-watch --refunded %s <pcoin_txid>"
+             % (pcn, key[:16], back.get("pcn"), back.get("to"), when, key)),
+            ("A refund of %s PCN (deposit %s) was started %s UTC and its result is not known. Open the "
+             "Wrap desk page and press Refund again: it finishes the same refund and cannot pay twice."
+             % (back.get("pcn"), key[:8], when)))
 
 
 def reconcile():
@@ -1015,6 +1037,13 @@ def main() -> int:
             # wPCN that went out. It is its own state.
             if st["seen"].get(key, {}).get("released") or st["seen"].get(key, {}).get("refunded"):
                 continue
+            # A REFUND UNDER WAY COMES BEFORE EVERYTHING ELSE. The PCN may already be
+            # back with the customer, so no wPCN may be offered for this deposit.
+            back = st["seen"].get(key, {}).get("refunding")
+            if isinstance(back, dict):
+                text, tg[key] = refunding_text(back, f"{txid}:{watch_addr}", amt)
+                tasks.append((key, "action", text))
+                continue
             if CLOSED_AT_HEIGHT > 0 and h > CLOSED_AT_HEIGHT:
                 # Arrived after the desk shut. No wPCN is owed and none may be
                 # sent -- but the PCN is real and it is ours to give back. This
@@ -1212,6 +1241,11 @@ def main() -> int:
     # because somebody ran --make-test-wrap.
     for _k, _v in sorted(_kept_tests.items()):
         _amt = float(_v.get("send_wpcn") or 0)
+        _back = (_seen_now.get(f"wrap:{_k}") or {}).get("refunding")
+        if isinstance(_back, dict):
+            _text, tg[_k] = refunding_text(_back, _k, float(_v.get("pcn") or 0))
+            tasks.append((_k, "action", _text))
+            continue
         tasks.append((_k, "action",
                       f"ACTION: send {_amt:.2f} wPCN   [TEST WRAP -- not a customer]\n"
                       f"  SEND     : {_amt:.2f} wPCN\n"
@@ -1510,6 +1544,82 @@ def main() -> int:
     return 0
 
 
+def refund_open(key, back):
+    return (f"REFUSED: a refund of {back.get('pcn')} PCN to {back.get('to')} was started for {key} and is not "
+            f"settled, so the PCN may already be back with the customer. Press Refund again to finish it.")
+
+
+def refund_start(key, pcn, to):
+    """--refund-start KEY PCN TO: write down that this deposit's PCN is about to go
+    back, BEFORE it does. Returns the exit code: 0 go ahead, 2 refused.
+
+    The panel refunds in two steps on two machines: the market host sends the PCN,
+    then --refunded records it here. Until 2026-12-22 nothing was written between
+    the two, so when the answer to the first step was lost this ledger still said
+    the customer was owed, the page still offered Send, and one deposit could be
+    paid on both chains. While this note stands, --send and --released refuse. It
+    ends in one of two ways: --refunded, or --refund-cancel once the market host
+    has said that nothing was sent.
+    """
+    if key.startswith("wrap:"):
+        key = key[5:]
+    try:
+        amount = round(float(pcn), 8)
+    except ValueError:
+        amount = 0.0
+    if not re.fullmatch(r"[0-9a-f]{64}:[0-9a-z]+", key) or not 0 < amount < 21e6 or not to:
+        print("REFUSED: usage is --refund-start <txid>:<deposit-address> <pcn> <pcoin-address>. Nothing recorded.")
+        return 2
+    take_state_lock()
+    s = load_state()
+    rec = s["seen"].get(f"wrap:{key}") or {}
+    if rec.get("released"):
+        print(f"REFUSED: wrap:{key} was already paid in wPCN ({rec.get('bsc_txhash')}). No PCN may go back for it.")
+        return 2
+    if rec.get("refunded"):
+        print(f"REFUSED: wrap:{key} is already recorded as refunded ({rec.get('refund_txid')}).")
+        return 2
+    pay = (s.get("sends") or {}).get(f"wrap:{key}") or {}
+    if pay.get("broadcast") or (pay.get("tx") or {}).get("hash"):
+        print(f"REFUSED: a wPCN payment for wrap:{key} was started ({pay.get('broadcast') or pay['tx']['hash']}) and "
+              f"may still go through. Press Send again to finish or clear it first.")
+        return 2
+    back = rec.get("refunding")
+    if isinstance(back, dict) and (back.get("to") != to or abs(float(back.get("pcn") or 0) - amount) > 1e-9):
+        print(f"REFUSED: a refund of {back.get('pcn')} PCN to {back.get('to')} is already open for wrap:{key}. "
+              f"Finish that one; it cannot be changed to {amount} PCN to {to}.")
+        return 2
+    if isinstance(back, dict):
+        # The caller must be able to tell this from a new one: an earlier try may have paid.
+        print(f"refund already open: wrap:{key}, {amount} PCN to {to}")
+        return 0
+    rec["refunding"] = {"at": int(time.time()), "pcn": amount, "to": to}
+    s["seen"][f"wrap:{key}"] = rec
+    save_state(s)
+    print(f"refund open: wrap:{key}, {amount} PCN to {to}")
+    return 0
+
+
+def refund_cancel(key):
+    """--refund-cancel KEY: the market host said that nothing was sent."""
+    if key.startswith("wrap:"):
+        key = key[5:]
+    take_state_lock()
+    s = load_state()
+    rec = s["seen"].get(f"wrap:{key}") or {}
+    if not rec.get("refunding"):
+        print(f"no refund is open for wrap:{key}; nothing changed")
+        return 0
+    del rec["refunding"]
+    if rec:
+        s["seen"][f"wrap:{key}"] = rec
+    else:
+        del s["seen"][f"wrap:{key}"]
+    save_state(s)
+    print(f"refund cancelled: wrap:{key}")
+    return 0
+
+
 def send_command(txid, dry):
     """--send KEY [--dry-run]: pay one outstanding wrap, once. Returns the exit code:
     0 paid and closed, 2 refused and nothing was sent, 3 unknown -- press it again.
@@ -1551,6 +1661,9 @@ def send_command(txid, dry):
         return 2
     if closed.get("refunded"):
         print(f"REFUSED: {key} was given back in PCN. Nothing sent.")
+        return 2
+    if closed.get("refunding"):
+        print(refund_open(key, closed["refunding"]) + " Nothing sent.")
         return 2
 
     # AN ATTEMPT THAT WAS NEVER CONFIRMED IS FINISHED, NOT REPEATED. If an earlier
@@ -1689,6 +1802,7 @@ if __name__ == "__main__":
             sys.exit(2)
         key = f"wrap:{txid}"
         s.setdefault("seen", {}).setdefault(key, {})
+        s["seen"][key].pop("refunding", None)       # settled: this is what it was waiting for
         s["seen"][key]["refunded"] = True
         s["seen"][key]["at"] = int(time.time())
         s["seen"][key]["refund_txid"] = sys.argv[3] if len(sys.argv) > 3 else None
@@ -1708,6 +1822,11 @@ if __name__ == "__main__":
                   "checkable against the chain later.")
         sys.exit(0)
 
+
+    if len(sys.argv) >= 5 and sys.argv[1] == "--refund-start":
+        sys.exit(refund_start(sys.argv[2], sys.argv[3], sys.argv[4]))
+    if len(sys.argv) >= 3 and sys.argv[1] == "--refund-cancel":
+        sys.exit(refund_cancel(sys.argv[2]))
 
     # --not-a-deposit closes out money that arrived at a watched address without
     # anybody having deposited it.
@@ -1949,6 +2068,10 @@ if __name__ == "__main__":
             print(f"REFUSED: {txid!r} has no address part. A released wrap is recorded "
                   f"as <txid>:<deposit-address>; copy the key from the ACTION alert, "
                   f"or give a txid prefix that resolves against an outstanding wrap.")
+            sys.exit(2)
+        _open = (s["seen"].get(f"wrap:{txid}") or {}).get("refunding")
+        if isinstance(_open, dict):
+            print(refund_open(f"wrap:{txid}", _open) + " Nothing was changed.")
             sys.exit(2)
         # ---- CHECK THE CHAIN BEFORE WRITING ANYTHING DOWN -------------------
         #
