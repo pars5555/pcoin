@@ -9,6 +9,7 @@
 
 import { makePasswordReset, hashToken, PER_EMAIL_PER_HOUR, PER_IP_PER_HOUR } from './password-reset.mjs';
 import { buildMessage, makeMailer } from './mailer.mjs';
+import { VALID_EMAIL, sameAccount } from './email-rule.mjs';
 
 let pass = 0, fail = 0;
 const ok = (name, got, want) => {
@@ -17,20 +18,24 @@ const ok = (name, got, want) => {
   console.log(`  ${good ? 'ok  ' : 'FAIL'} ${name}${good ? '' : `\n         got ${JSON.stringify(got)} want ${JSON.stringify(want)}`}`);
 };
 
-const VALID_EMAIL = /^[^@\s|]+@[^@\s|]+\.[^@\s|]+$/;
 const hashPw = (pw, salt) => `h(${pw},${salt})`;
 const SESSION_MS = 7 * 864e5;
 
+// The live tables are utf8mb4_unicode_ci: accents and control characters do not
+// count when two addresses are compared. The fake has to do the same, or it
+// hides exactly the bug the "look-alike" section below is about.
+const fold = s => String(s).normalize('NFD').replace(/[\u0300-\u036f\u0000-\u0008]/g, '').toLowerCase();
 function fakeDb({ schema = true } = {}) {
   const db = { users: new Map(), resets: new Map(), failNext: false };
+  const find = e => { for (const k of db.users.keys()) if (fold(k) === fold(e)) return k; return null; };
   db.users.set('alice@example.com', { salt: 's0', hash: 'h0', sva: null });
   const query = async (sql, a = []) => {
     if (db.failNext) { db.failNext = false; throw new Error('db down'); }
     if (/LIMIT 0/.test(sql)) { if (!schema) throw new Error("Unknown column 'sessions_valid_after'"); return [[]]; }
     if (/^SELECT sessions_valid_after AS v FROM users/.test(sql)) {
-      const u = db.users.get(a[0]); return [u ? [{ v: u.sva }] : []];
+      const u = db.users.get(find(a[0])); return [u ? [{ v: u.sva }] : []];
     }
-    if (/^SELECT email FROM users/.test(sql)) return [db.users.has(a[0]) ? [{ email: a[0] }] : []];
+    if (/^SELECT email FROM users/.test(sql)) return [find(a[0]) ? [{ email: find(a[0]) }] : []];
     if (/^SELECT COUNT\(\*\) AS n FROM password_resets/.test(sql)) {
       return [[{ n: [...db.resets.values()].filter(r => r.email === a[0] && r.created_ms > a[1]).length }]];
     }
@@ -42,7 +47,7 @@ function fakeDb({ schema = true } = {}) {
       const r = db.resets.get(a[0]); return [r ? [{ ...r }] : []];
     }
     if (/^UPDATE users SET salt/.test(sql)) {
-      const u = db.users.get(a[3]); if (!u) return [{ affectedRows: 0 }];
+      const u = db.users.get(find(a[3])); if (!u) return [{ affectedRows: 0 }];
       Object.assign(u, { salt: a[0], hash: a[1], sva: a[2] }); return [{ affectedRows: 1 }];
     }
     if (/^UPDATE password_resets SET used_ms/.test(sql)) {
@@ -60,12 +65,12 @@ function fakeDb({ schema = true } = {}) {
   return db;
 }
 
-function setup({ schema = true, mail = true } = {}) {
+function setup({ schema = true, mail = true, validEmail = VALID_EMAIL } = {}) {
   const db = fakeDb({ schema });
   const sent = [], alerts = [];
   let t = 1_790_000_000_000;
   const mailer = mail ? { from: 'noreply@pc.am', send: async m => { sent.push(m); return { ok: true }; } } : null;
-  const PR = makePasswordReset({ pool: db.pool, hashPw, validEmail: VALID_EMAIL, mailer, sessionMs: SESSION_MS,
+  const PR = makePasswordReset({ pool: db.pool, hashPw, validEmail, mailer, sessionMs: SESSION_MS,
     notify: async m => { alerts.push(m); }, now: () => t, log: { log() {}, warn() {}, error() {} } });
   return { db, PR, sent, alerts, tick: ms => { t += ms; }, now: () => t };
 }
@@ -97,6 +102,35 @@ console.log('\nasking for a link');
   ok('only the token HASH is stored', a.db.resets.has(hashToken(tok)) && !a.db.resets.has(tok), true);
   ok('bad email format -> 400', (await a.PR.request('not-an-email', '1.1.1.3')).status, 400);
   ok('email with | -> 400', (await a.PR.request('a|b@example.com', '1.1.1.3')).status, 400);
+}
+
+console.log('\na look-alike address never reaches somebody else\'s account');
+{
+  const LOOKS = ['alice@ex\u00e0mple.com', '\u00e0lice@example.com', 'alice@example.c\u00f4m', 'alice@example.com\u0001'];
+  // The table really does treat them as the same address -- otherwise this proves nothing.
+  const probe = setup(); await probe.PR.init();
+  for (const e of LOOKS) ok(`the table finds alice when asked for ${JSON.stringify(e)}`,
+    (await probe.db.pool.query('SELECT email FROM users WHERE email = ?', [e]))[0].length, 1);
+  for (const e of LOOKS) {
+    const a = setup(); await a.PR.init();
+    const r = await a.PR.request(e, '1.1.1.1'); await flush();
+    ok(`${JSON.stringify(e)} is refused, no link, no mail`, [r.status, a.db.resets.size, a.sent.length], [400, 0, 0]);
+  }
+  // Second lock: even with the old, looser rule the link must not go out.
+  const LOOSE = /^[^@\s|]+@[^@\s|]+\.[^@\s|]+$/;
+  for (const e of LOOKS) {
+    const a = setup({ validEmail: LOOSE }); await a.PR.init();
+    const r = await a.PR.request(e, '1.1.1.1'); await flush();
+    ok(`loose rule, ${JSON.stringify(e)}: same answer as unknown, no link, no mail`, [r.status, a.db.resets.size, a.sent.length], [200, 0, 0]);
+  }
+  // A link already issued to a look-alike before the fix opens nothing.
+  const a = setup(); await a.PR.init();
+  const tok = 'T'.repeat(43);
+  a.db.resets.set(hashToken(tok), { token_hash: hashToken(tok), email: LOOKS[0], created_ms: a.now(), expires_ms: a.now() + 60_000, used_ms: null });
+  ok('an old look-alike link does not change the password', [(await a.PR.reset(tok, 'longenough', '1.1.1.1')).status, a.db.users.get('alice@example.com').hash], [400, 'h0']);
+  ok('sameAccount: exact, or nothing', [sameAccount([{ email: 'alice@example.com' }], 'Alice@Example.com'), sameAccount([{ email: 'alice@example.com' }], LOOKS[0]), sameAccount([], 'a@b.co')], ['alice@example.com', null, null]);
+  ok('ordinary addresses still pass', ['a.b+c@ex-ample.co.uk', "o'neil_1@x.io"].map(e => VALID_EMAIL.test(e)), [true, true]);
+  ok('space, tab, | and no dot do not', ['a b@x.io', 'a\t@x.io', 'a|b@x.io', 'a@x'].map(e => VALID_EMAIL.test(e)), [false, false, false, false]);
 }
 
 console.log('\nlimits');

@@ -33,6 +33,7 @@
 // exchange's 2FA, not this file, is what guards withdrawals there.
 
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { sameAccount } from './email-rule.mjs';
 
 export const LINK_MINUTES = 30;
 const LINK_MS = LINK_MINUTES * 60_000;
@@ -118,8 +119,11 @@ export function makePasswordReset({
     if (!validEmail.test(email)) return { status: 400, body: { error: 'invalid email' } };
     if (!ipLimit(ip || '?')) return { status: 429, body: { error: 'too many reset requests from this connection; try again in an hour' } };
 
-    const acc = await q('SELECT email FROM users WHERE email = ?', [email]);
-    if (!acc.length) { log.log?.(`[password-reset] request for unknown ${email} from ${ip}`); return SENT; }
+    // The link goes to the STORED address, and only when it is the one that was
+    // typed: the table compares loosely (email-rule.mjs), so a row coming back
+    // is not proof that this address owns the account.
+    const acc = sameAccount(await q('SELECT email FROM users WHERE email = ?', [email]), email);
+    if (!acc) { log.log?.(`[password-reset] request for unknown ${email} from ${ip}`); return SENT; }
 
     const t = now();
     const [{ n }] = await q('SELECT COUNT(*) AS n FROM password_resets WHERE email = ? AND created_ms > ?', [email, t - HOUR_MS]);
@@ -168,6 +172,8 @@ export function makePasswordReset({
         return bad;
       }
       email = row.email;
+      // A link issued under an older, looser address rule opens nothing.
+      if (!validEmail.test(email)) { await conn.rollback(); return bad; }
       const salt = randomBytes(16).toString('hex');
       const [u] = await conn.query(
         'UPDATE users SET salt = ?, hash = ?, sessions_valid_after = ? WHERE email = ?',

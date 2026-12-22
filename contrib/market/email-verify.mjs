@@ -26,6 +26,7 @@
 
 import { timingSafeEqual } from 'node:crypto';
 import { hashToken, newToken, makeLimiter, TOKEN_RE, esc } from './password-reset.mjs';
+import { sameAccount } from './email-rule.mjs';
 
 export const LINK_HOURS = 24;
 const LINK_MS = LINK_HOURS * 3_600_000;
@@ -106,8 +107,10 @@ export function makeEmailVerify({
     if (!validEmail.test(email)) return { status: 400, body: { error: 'invalid email' } };
     if (!ipLimit(ip || '?')) return { status: 429, body: { error: 'too many requests from this connection; try again in an hour' } };
 
-    const acc = await q('SELECT email_verified_at AS v FROM users WHERE email = ?', [email]);
-    if (!acc.length) { log.log?.(`[email-verify] request for unknown ${email} from ${ip}`); return SENT; }
+    // Exact match only, for the reason in email-rule.mjs: the table compares
+    // loosely, and this link signs its holder in.
+    const acc = await q('SELECT email, email_verified_at AS v FROM users WHERE email = ?', [email]);
+    if (!sameAccount(acc, email)) { log.log?.(`[email-verify] request for unknown ${email} from ${ip}`); return SENT; }
     if (acc[0].v !== null && acc[0].v !== undefined) return SENT;
 
     const t = now();
@@ -155,6 +158,8 @@ export function makeEmailVerify({
         return bad;
       }
       email = row.email;
+      // A link issued under an older, looser address rule opens nothing.
+      if (!validEmail.test(email)) { await conn.rollback(); return bad; }
       // COALESCE keeps the FIRST confirmation time if one already exists.
       const [u] = await conn.query(
         'UPDATE users SET email_verified_at = COALESCE(email_verified_at, ?) WHERE email = ?', [t, email]);

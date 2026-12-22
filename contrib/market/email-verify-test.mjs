@@ -7,6 +7,8 @@
 // accounts are refused at sign-in, and a failed read never counts as confirmed.
 
 import { makeEmailVerify, PER_EMAIL_PER_HOUR, PER_IP_PER_HOUR, LINK_HOURS } from './email-verify.mjs';
+import { VALID_EMAIL } from './email-rule.mjs';
+import { hashToken } from './password-reset.mjs';
 
 let pass = 0, fail = 0;
 const ok = (name, got, want) => {
@@ -15,10 +17,12 @@ const ok = (name, got, want) => {
   console.log(`  ${good ? 'ok  ' : 'FAIL'} ${name}${good ? '' : `\n         got ${JSON.stringify(got)} want ${JSON.stringify(want)}`}`);
 };
 
-const VALID_EMAIL = /^[^@\s|]+@[^@\s|]+\.[^@\s|]+$/;
 
+// Compares addresses the way the live table does (utf8mb4_unicode_ci).
+const fold = s => String(s).normalize('NFD').replace(/[\u0300-\u036f\u0000-\u0008]/g, '').toLowerCase();
 function fakeDb({ schema = true } = {}) {
   const db = { users: new Map(), links: new Map(), failNext: false };
+  const find = e => { for (const k of db.users.keys()) if (fold(k) === fold(e)) return k; return null; };
   db.users.set('old@example.com', { req: 0, v: null });   // opened before this went live
   db.users.set('new@example.com', { req: 1, v: null });   // opened after
   db.users.set('done@example.com', { req: 1, v: 123 });   // already confirmed
@@ -26,10 +30,13 @@ function fakeDb({ schema = true } = {}) {
     if (db.failNext) { db.failNext = false; throw new Error('db down'); }
     if (/LIMIT 0/.test(sql)) { if (!schema) throw new Error("Unknown column 'email_verified_at'"); return [[]]; }
     if (/^SELECT email_verified_at AS v FROM users/.test(sql)) {
-      const u = db.users.get(a[0]); return [u ? [{ v: u.v }] : []];
+      const u = db.users.get(find(a[0])); return [u ? [{ v: u.v }] : []];
+    }
+    if (/^SELECT email, email_verified_at AS v FROM users/.test(sql)) {
+      const k = find(a[0]); return [k ? [{ email: k, v: db.users.get(k).v }] : []];
     }
     if (/^SELECT verify_required AS r, email_verified_at AS v FROM users/.test(sql)) {
-      const u = db.users.get(a[0]); return [u ? [{ r: u.req, v: u.v }] : []];
+      const u = db.users.get(find(a[0])); return [u ? [{ r: u.req, v: u.v }] : []];
     }
     if (/^SELECT COUNT\(\*\) AS n FROM email_verifications/.test(sql)) {
       return [[{ n: [...db.links.values()].filter(r => r.email === a[0] && r.created_ms > a[1]).length }]];
@@ -42,7 +49,7 @@ function fakeDb({ schema = true } = {}) {
       const r = db.links.get(a[0]); return [r ? [{ ...r }] : []];
     }
     if (/^UPDATE users SET email_verified_at = COALESCE/.test(sql)) {
-      const u = db.users.get(a[1]); if (!u) return [{ affectedRows: 0 }];
+      const u = db.users.get(find(a[1])); if (!u) return [{ affectedRows: 0 }];
       if (u.v === null) u.v = a[0]; return [{ affectedRows: 1 }];
     }
     if (/^UPDATE email_verifications SET used_ms/.test(sql)) {
@@ -60,12 +67,12 @@ function fakeDb({ schema = true } = {}) {
   return db;
 }
 
-function setup({ schema = true, mail = true } = {}) {
+function setup({ schema = true, mail = true, validEmail = VALID_EMAIL } = {}) {
   const db = fakeDb({ schema });
   const sent = [], alerts = [];
   let t = 1_790_000_000_000;
   const mailer = mail ? { from: 'pcoinpcn@gmail.com', send: async m => { sent.push(m); return { ok: true }; } } : null;
-  const EV = makeEmailVerify({ pool: db.pool, validEmail: VALID_EMAIL, mailer,
+  const EV = makeEmailVerify({ pool: db.pool, validEmail, mailer,
     notify: async m => { alerts.push(m); }, now: () => t, log: { log() {}, warn() {}, error() {} } });
   return { db, EV, sent, alerts, tick: ms => { t += ms; } };
 }
@@ -93,6 +100,25 @@ console.log('\na database blip at startup does not leave it off');
   ok('ensure() later re-probes and turns it on', [await a.EV.ensure(), a.EV.enabled()], [true, true]);
   const b = setup(); b.db.failNext = true; await b.EV.init(); b.tick(30_001);
   ok('sign-in check re-probes on its own, so a new account is still refused', await b.EV.mustConfirmToSignIn('new@example.com'), true);
+}
+
+console.log('\na look-alike address never confirms somebody else\'s account');
+{
+  const LOOKS = ['new@ex\u00e0mple.com', 'n\u00e9w@example.com', 'new@example.com\u0001'];
+  const LOOSE = /^[^@\s|]+@[^@\s|]+\.[^@\s|]+$/;
+  for (const e of LOOKS) {
+    const a = setup(); await a.EV.init();
+    ok(`the table finds new@ when asked for ${JSON.stringify(e)}`, await a.EV.mustConfirmToSignIn(e), true);
+    const r = await a.EV.send(e, '1.1.1.1'); await flush();
+    ok(`${JSON.stringify(e)} is refused, no link, no mail`, [r.status, a.db.links.size, a.sent.length], [400, 0, 0]);
+    const b = setup({ validEmail: LOOSE }); await b.EV.init();
+    const s = await b.EV.send(e, '1.1.1.1'); await flush();
+    ok('and with the old loose rule: no link, no mail', [s.status, b.db.links.size, b.sent.length], [200, 0, 0]);
+  }
+  const a = setup(); await a.EV.init();
+  const tok = 'T'.repeat(43);
+  a.db.links.set(hashToken(tok), { token_hash: hashToken(tok), email: LOOKS[0], created_ms: 0, expires_ms: 9e15, used_ms: null });
+  ok('an old look-alike link signs nobody in', [(await a.EV.confirm(tok, '1.1.1.1')).status, a.db.users.get('new@example.com').v], [400, null]);
 }
 
 console.log('\nwho must confirm to sign in');

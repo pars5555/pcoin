@@ -286,6 +286,7 @@ import { makeNotifier, readNotifyConfig } from './notify.mjs';
 import { makeMailer } from './mailer.mjs';
 import { makePasswordReset } from './password-reset.mjs';
 import { makeEmailVerify } from './email-verify.mjs';
+import { VALID_EMAIL, sameAccount } from './email-rule.mjs';
 import { clientIp } from './clientip.mjs';
 import { geoFor, geoLine, ensureSchema as ensureGeoSchema } from './geoip.mjs';
 import { makeIpn, readRawBody, REQUIRED_COLUMNS } from './ipn.mjs';
@@ -675,12 +676,11 @@ async function saleGate(usd = null, email = null) {
 }
 
 // ── auth ───────────────────────────────────────────────────────────────────
-// '|' is the session-token delimiter, so it must not appear in an identity.
-// Without that exclusion, registering `victim@example.com|9999999999999` yields
-// a correctly-signed token that parses back as `victim@example.com` — a full
-// account takeover with no forgery and no stolen secret. The delimiter is also
-// parsed from the right now; either fix alone closes it, and both are cheap.
-const VALID_EMAIL = /^[^@\s|]+@[^@\s|]+\.[^@\s|]+$/;
+// VALID_EMAIL (email-rule.mjs) refuses two things that were each an account
+// takeover. '|' is the session-token delimiter: registering
+// `victim@example.com|9999999999999` yielded a correctly-signed token that
+// parsed back as `victim@example.com`. And anything outside plain ASCII, because
+// the customer table finds `victim@gmail.com` when asked for `victim@gmàil.com`.
 
 const SCRYPT = { N: 1 << 15, r: 8, p: 1, maxmem: 96 * 1024 * 1024 };
 const hashPw = (pw, salt) => scryptSync(pw, salt, 64, SCRYPT).toString('hex');
@@ -766,10 +766,16 @@ const freshCookie = (em) => {
   return `mkt_fresh=${encodeURIComponent(`${p}.${freshMac(p)}`)}; Path=/; Max-Age=${FRESH_MS / 1000}; HttpOnly; Secure; SameSite=Lax`;
 };
 const clearFresh = 'mkt_fresh=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax';
-function freshOf(req) {
-  const c = (req.headers.cookie || '').split(/;\s*/).find(x => x.startsWith('mkt_fresh='));
+// A cookie is whatever the client sent: `mkp=%` makes decodeURIComponent throw.
+// An undecodable one is no cookie, never an exception inside a request.
+function cookieValue(req, name) {
+  const c = (req.headers.cookie || '').split(/;\s*/).find(x => x.startsWith(name + '='));
   if (!c) return null;
-  const t = decodeURIComponent(c.slice('mkt_fresh='.length));
+  try { return decodeURIComponent(c.slice(name.length + 1)); } catch { return null; }
+}
+function freshOf(req) {
+  const t = cookieValue(req, 'mkt_fresh');
+  if (!t) return null;
   const i = t.lastIndexOf('.');
   if (i < 0) return null;
   const p = t.slice(0, i), got = t.slice(i + 1), want = freshMac(p);
@@ -780,9 +786,8 @@ function freshOf(req) {
   return em;
 }
 function pendingOf(req) {
-  const c = (req.headers.cookie || '').split(/;\s*/).find(x => x.startsWith('mkp='));
-  if (!c) return null;
-  const t = decodeURIComponent(c.slice(4));
+  const t = cookieValue(req, 'mkp');
+  if (!t) return null;
   const i = t.lastIndexOf('.');
   if (i < 0) return null;
   const p = t.slice(0, i), got = t.slice(i + 1), want = pendMac(p);
@@ -1669,8 +1674,11 @@ createServer(async (req, res) => {
       if (f === null) return;
       if (!(await captchaGate(req, res, f))) return;
       const em = String(f.email || '').trim().toLowerCase();
-      const accRows = await q(`SELECT salt, hash FROM users WHERE email = ?`, [em]);
-      const acc = accRows[0];
+      if (!VALID_EMAIL.test(em)) return json(res, 401, { error: 'wrong email or password' });
+      const accRows = await q(`SELECT email, salt, hash FROM users WHERE email = ?`, [em]);
+      // The session below is signed for `em`, so it must BE the account's address,
+      // not one the database merely considers equal to it.
+      const acc = sameAccount(accRows, em) ? accRows[0] : null;
       // Same generic message either way, so this cannot be used to enumerate
       // which emails have accounts.
       const bad = () => json(res, 401, { error: 'wrong email or password' });
