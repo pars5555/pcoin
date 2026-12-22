@@ -1,162 +1,569 @@
-#!/bin/bash
-# Nightly PULL backup (exchange DB, admin data, wrapdesk, price state) of the state that cannot be rebuilt from the chain.
-# Runs on 152.53.171.190 (largest disk, already holds the fleet key), so no
-# production host gets a new key or a new outbound path.
-# The market DB and pool are backed up by their own existing encrypted jobs on this host.
+#!/usr/bin/env python3
+# Hourly copies of everything in PCoin that cannot be rebuilt from the chain.
 #
-#   pcoin-backup-pull run     take every backup, verify each, prune, alert on failure
-#   pcoin-backup-pull check   alert if any target's newest good backup is too old
+#   pcoin-backup-pull run      take every copy, open it, keep it only if it is good
+#   pcoin-backup-pull check    raise an alarm when a good copy is missing or too old
+#   pcoin-backup-pull list     how many copies there are of each set, how old, how big
 #
-# A backup is only counted if it was VERIFIED after it arrived here:
-#   sqlite -> PRAGMA integrity_check == ok and the accounts table is not empty
-#   tar -> gzip -t and tar -t both pass
-# "The command returned" proves nothing (CLAUDE.md 7.6, 7.12).
-set -u
-umask 077
-DEST="${DEST:-/var/backups/pcoin}"
-KEY=/root/.ssh/pcam-panel
-SSH="ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -i $KEY"
-KEEP=30
-MAX_AGE_H=27
-NOTIFY=/usr/local/bin/pcoin-notify
-STAMP=$(date -u +%Y%m%dT%H%M%SZ)
-EXCH=152.53.36.236
-H351=178.105.3.51
-H178=178.105.178.27
-mkdir -p "$DEST"
-FAILED=""
-
-# One job at a time. A wedged remote used to leave this running forever and the
-# next timer tick would start a second copy into the same files.
+# This host PULLS. No production host gets a key or a way in, so a production
+# host that is broken into cannot delete its own history.
 #
-# A MISSING flock must not look like "already running": that would skip a night
-# of backups and print a sentence that reads like a healthy no-op. If the tool is
-# unavailable, run without the lock and say so -- losing the lock is not a reason
-# to lose the backup (CLAUDE.md 7.1: a failed read resolves nothing, and never
-# into a comfortable answer).
-if command -v flock >/dev/null 2>&1; then
-    exec 9>"$DEST/.lock"
-    if ! flock -n 9; then
-        echo "another pcoin-backup-pull is still running; nothing done"
-        exit 0
-    fi
-else
-    echo "WARN: flock unavailable; running without the single-instance lock"
-fi
+# A COPY COUNTS ONLY AFTER IT WAS OPENED HERE:
+#   a database   integrity_check says ok, and the tables that matter have rows
+#   files        the archive reads to its end, every .json in it parses, and the
+#                files the set is about are in it
+# Only then does it get its final name. A finished name therefore means "good",
+# and `check` relies on nothing else. "The command returned" proves nothing.
+#
+# ONE FAILED HOUR IS NOT AN ALARM, A MISSING COPY IS. `run` writes down why a
+# set failed and goes on with the next one; `check` speaks up when the newest
+# good copy is too old, and passes the reason on. The main pool's ledger and the
+# market database are taken by pcoin-vault-pull, which writes its failures down
+# in the same way, so `check` answers for them too.
+#
+# THE SECOND COPY. The exchange and the second pool live with the same hosting
+# company as this host. One closed account would take the original and the copy
+# with it, so these two also go, encrypted, to a host at another company. That
+# covers losing a host or a provider. It is not a copy nobody can delete.
+#
+# WHAT IS NOT HERE: wallets, seed phrases, service passwords. These are ledgers.
+#
+# How to put a copy back: README.md beside this file.
+#
+# EXIT CODES: 0 = done, and `check` has told whoever has to know. 2 = there was
+# something to say and it could not be delivered; the next check says it again.
+# 1 = this script itself broke, and systemd says so (OnFailure in the units).
+import gzip
+import hashlib
+import io
+import json
+import os
+import re
+import shlex
+import sqlite3
+import subprocess
+import sys
+import tarfile
+import time
+import traceback
+import zlib
+from datetime import datetime, timezone
+from pathlib import Path
 
-alert() { [ -x "$NOTIFY" ] && "$NOTIFY" "PCoin backup problem" "$1" || true; }
+DEST = Path(os.environ.get("BACKUP_DIR", "/var/backups/pcoin"))
+CONF = os.environ.get("BACKUP_CONF", "/etc/pcoin-vault.conf")          # ENC_PASS, 0600 root
+NOTIFY = os.environ.get("PCOIN_NOTIFY", "/usr/local/bin/pcoin-notify")
+SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15",
+       "-o", "ServerAliveCountMax=4", "-i", os.environ.get("BACKUP_KEY", "/root/.ssh/pcam-panel")]
+PAUSE = float(os.environ.get("BACKUP_PAUSE", "5"))                     # before the one retry
 
-keep_newest() { # dir
-    # Visible names only: those are the FINISHED backups. Work files and partial
-    # downloads are dot/`.part` names and are swept by sweep_tmp instead.
-    ls -1t "$1" 2>/dev/null | tail -n +$((KEEP + 1)) | while read -r f; do rm -f "$1/$f"; done
-}
+H_EXCHANGE, H_PANEL, H_MARKET = "152.53.36.236", "178.105.3.51", "178.105.178.27"
+SECOND_HOST, SECOND_DIR = H_MARKET, "/var/backups/pcoin-second"
 
-sweep_tmp() { # dir
-    # Leftovers from a run that died mid-flight. `.work-*.sqlite` is a FULL
-    # decompressed copy of the exchange database, and `*.part` is an unverified
-    # download; neither is a backup, neither is listed by `ls` (so keep_newest
-    # never saw them), and the first one is also a copy of everybody's balance
-    # sitting on disk indefinitely. Anything older than an hour is safe to drop
-    # -- a live run's files are younger than that.
-    find "$1" -maxdepth 1 -mmin +60 \( -name '.work-*' -o -name '*.part' \) -delete 2>/dev/null
-    true
-}
+KEEP_NEWEST = 48        # two days of hourly copies,
+KEEP_DAYS = 30          # then the first one of each day for a month
+MAX_AGE_H = 4
 
-# finish name file verified  -- `verified` is 0 when the check PASSED (it is
-# captured from `$?`). The name is misleading; the value is "exit status".
-finish() {
-    local name="$1" f="$2" ok="$3"
-    if [ "$ok" = 0 ]; then
-        echo "OK   $name $(du -h "$f" | cut -f1) $f"
-        keep_newest "$DEST/$name"
-    else
-        echo "FAIL $name (verification failed, file removed)"
-        rm -f "$f" "$f.part"
-        FAILED="$FAILED $name"
-    fi
-}
+# The exchange names its own database file. Ask it, so that a move to another
+# file is followed; without an answer it is the file it has always been.
+EXCHANGE_DB = (
+    "$(p=$(docker exec pcoin-exchange node --input-type=module -e "
+    "\"import('file:///app/lib/config.mjs').then(m => process.stdout.write(m.loadConfig().dbPath))\""
+    " </dev/null 2>/dev/null); case \"$p\" in (/data/*) ;; (*) p=/data/exchange.sqlite ;; esac;"
+    " printf %s \"/var/lib/pcoin-exchange/data/${p#/data/}\")")
 
-backup_exchange() {
-    local d="$DEST/exchange"; mkdir -p "$d"; sweep_tmp "$d"
-    # With `set -u`, declarations expand their whole RHS before `local` assigns
-    # any name. Keep dependent paths separate: `local f=… part="$f.part"`
-    # expands an unset f and aborts the backup before its first remote read.
-    local f="$d/exchange-$STAMP.sqlite.gz"
-    local part="$f.part"
-    local t="$d/.work-$STAMP.sqlite"
-    : > "$d/.err"
-    # VACUUM INTO gives a consistent copy of a live WAL database; a plain file copy would not.
-    # The path comes from the app's own config, not from this script: a hardcoded
-    # path that the exchange does not actually use would back up the wrong file
-    # (or nothing), and the failure would read as "backup broken" rather than
-    # "backing up the wrong file". Falls back to the default if config cannot be
-    # read, so this can never be worse than the hardcoded path it replaces.
-    $SSH root@$EXCH 'docker exec -i pcoin-exchange node --input-type=module -' <<'JS' >/dev/null 2>>"$d/.err" || { FAILED="$FAILED exchange(dump)"; cat "$d/.err"; return; }
-import { openDb } from 'file:///app/lib/db.mjs';
-import { loadConfig } from 'file:///app/lib/config.mjs';
-import { unlinkSync, existsSync } from 'node:fs';
-let dbPath = '/data/exchange.sqlite';
-try { dbPath = loadConfig().dbPath || dbPath; } catch { /* keep the default */ }
-const p = '/data/.backup-work.sqlite';
-if (existsSync(p)) unlinkSync(p);
-openDb(dbPath).exec(`VACUUM INTO '${p}'`);
-JS
-    $SSH root@$EXCH 'gzip -c /var/lib/pcoin-exchange/data/.backup-work.sqlite; rm -f /var/lib/pcoin-exchange/data/.backup-work.sqlite' > "$part" 2>>"$d/.err"
-    gzip -dc "$part" > "$t" 2>/dev/null
-    local ic n ok=1
-    ic=$(sqlite3 "$t" 'PRAGMA integrity_check' 2>&1); n=$(sqlite3 "$t" 'SELECT COUNT(*) FROM accounts' 2>&1)
-    rm -f "$t"
-    [ "$ic" = ok ] && [ "${n:-0}" -gt 0 ] 2>/dev/null && ok=0
-    # Rename ONLY on success. A finished name therefore means "verified", which
-    # is the whole contract `check` relies on -- see the comment there.
-    [ "$ok" = 0 ] && mv -f "$part" "$f"
-    finish exchange "$f" "$ok"
-}
+# One entry is one set of copies. `says` is how a person would call it; it ends
+# up in the alarm. `rows` are tables that must not be empty, `grows` are tables
+# that never lose a row in normal work, `need` are files that must be there.
+SETS = [
+    dict(name="exchange", says="the exchange: accounts, balances, orders, withdrawals", second=True,
+         kind="sqlite", host=H_EXCHANGE, path=EXCHANGE_DB, rows=("accounts", "balances", "ledger"),
+         grows=("ledger", "trades", "withdrawals", "pcn_deposits", "audit_log")),
+    dict(name="pool2", says="the second pool: blocks it found and who is paid for them", second=True,
+         kind="sqlite", host=None, path="/opt/pcoin-pool/pool.sqlite",
+         # Shares are nearly all of that file, and the pool itself drops them after a day.
+         last_day={"shares": "at"}, rows=("blocks", "payouts"), grows=("blocks",)),
+    dict(name="pcnaibot", says="the chat bot: users, balances, deposit addresses",
+         kind="sqlite", host=H_PANEL, path="/var/lib/pcnaibot/pcnaibot.db",
+         rows=("users", "ledger", "pcn_addresses"), grows=("users", "ledger")),
+    dict(name="wrapdesk", says="the wrap desk, the keeper and wPCN payments: who is owed what, what was paid",
+         kind="tar", host=H_PANEL,
+         paths="var/lib/wrapdesk var/lib/pcoin-wrapdesk var/lib/pcoin-wpcn-pay/claims etc/pcoin/control",
+         need=("var/lib/wrapdesk/requests.json", "var/lib/wrapdesk/returns.json",
+               "var/lib/pcoin-wrapdesk/state.json", "var/lib/pcoin-wrapdesk/redeem.json",
+               "var/lib/pcoin-wrapdesk/keeper.json", "var/lib/pcoin-wrapdesk/keeper-usdt-payouts.json",
+               "etc/pcoin/control/keeper-tuning.json")),
+    dict(name="admin-data", says="the admin panel: contacts, sends, tasks, bounty decisions, price history",
+         kind="tar", host=H_PANEL,
+         paths="opt/pcoin-admin/data opt/pcoin-admin/credential.json opt/pcoin-admin/allowed-ips.json"
+               " var/lib/pcoin-programs var/lib/pcoin-index-shadow",
+         need=("opt/pcoin-admin/data/contacts.json", "opt/pcoin-admin/data/sends.json",
+               "opt/pcoin-admin/data/tasks.json", "opt/pcoin-admin/credential.json",
+               "var/lib/pcoin-programs/claims.json")),
+    dict(name="price-state", says="the price service: its history and settings",
+         kind="tar", host=H_MARKET, paths="opt/pcoin-price/state.json", need=("opt/pcoin-price/state.json",)),
+    dict(name="bots", says="the Telegram and Discord bots: waiting posts, answers given, removed messages",
+         kind="tar", host=H_MARKET,
+         paths="var/lib/pcoin-approve var/lib/pcoin-group-answer var/lib/pcoin-group-watch"
+               " var/lib/pcoin-discord-watch var/lib/pcoin-payout-announce var/lib/pcoin-pool-report",
+         need=("var/lib/pcoin-approve/queue.json", "var/lib/pcoin-group-answer/actions.jsonl",
+               "var/lib/pcoin-group-watch/state.json")),
+    dict(name="labels", says="the names given by hand to miners, machines and accounts",
+         kind="json", host=H_PANEL, need=("fleet", "machines", "dependencies"),
+         # Only the typed-in tables: that file also holds passwords, and those stay where they are.
+         program="import json\n"
+                 "c = json.load(open('/opt/pcoin-ops/config.json'))\n"
+                 "d = {k: c.get(k) for k in ('fleet', 'machines', 'peerLabels')}\n"
+                 "d['dependencies'] = json.load(open('/opt/pcoin-ops/dependencies.json'))\n"
+                 "print(json.dumps(d))\n"),
+]
 
-backup_tar() { # name host "tar args" ; stdout of remote tar, gzip'd
-    local name="$1" host="$2" args="$3"; local d="$DEST/$name"; mkdir -p "$d"; sweep_tmp "$d"
-    # See backup_exchange: a dependent `local` assignment is unsafe under -u.
-    local f="$d/$name-$STAMP.tar.gz"
-    local part="$f.part"
-    $SSH root@$host "tar czf - $args 2>/dev/null" > "$part" 2>/dev/null
-    local ok=1
-    gzip -t "$part" 2>/dev/null && [ "$(tar tzf "$part" 2>/dev/null | wc -l)" -gt 0 ] && ok=0
-    [ "$ok" = 0 ] && mv -f "$part" "$f"
-    finish "$name" "$f" "$ok"
-}
+# Taken by pcoin-vault-pull into the same folder; only watched here.
+ELSEWHERE = [
+    dict(name="pool", says="the main pool: shares, blocks it found and who is paid for them"),
+    dict(name="market", says="the market: customers, orders, sign-ins", max_age_h=14),     # every 6 hours
+]
 
-case "${1:-}" in
-run)
-    backup_exchange
-    backup_tar admin-data "$H351" "-C /opt/pcoin-admin --exclude='*.bak*' data credential.json allowed-ips.json"
-    backup_tar wrapdesk "$H351" "-C /var/lib wrapdesk"
-    backup_tar price-state "$H178" "-C /opt/pcoin-price state.json"
-    date -u +%s > "$DEST/.last-run"
-    if [ -n "$FAILED" ]; then alert "Nightly backup FAILED for:$FAILED. The previous good copies are still in $DEST on 152.53.171.190."; exit 1; fi
-    echo "all backups verified"
-    ;;
-check)
-    now=$(date +%s); bad=""
-    for name in exchange admin-data wrapdesk price-state; do
-        # Only a FINISHED name counts as a backup. `run` downloads to `<name>.part`
-        # and renames after verification passes, so a file that reached its final
-        # name is verified by construction -- and a run that died mid-download or
-        # mid-verify leaves only a `.part` or a `.work-*`, which `ls` either hides
-        # or this filter drops.
-        #
-        # That was the bug: `check` used to take the newest file by mtime whatever
-        # it was, so a killed run's unverified download read as "the newest good
-        # copy", `check` printed "backups fresh", and the staleness alert stayed
-        # silent at exactly the moment there was no good copy at all. The old
-        # `grep -v '^\.'` never did anything -- plain `ls` does not list dotfiles.
-        newest=$(ls -1t "$DEST/$name" 2>/dev/null | grep -v '\.part$' | head -1)
-        if [ -z "$newest" ]; then bad="$bad $name(none)"; continue; fi
-        age=$(( (now - $(stat -c %Y "$DEST/$name/$newest")) / 3600 ))
-        [ "$age" -gt "$MAX_AGE_H" ] && bad="$bad $name(${age}h)"
-    done
-    if [ -n "$bad" ]; then alert "Backup is STALE (newest verified copy older than ${MAX_AGE_H}h):$bad"; echo "STALE:$bad"; exit 1; fi
-    echo "backups fresh"
-    ;;
-*) echo "usage: $0 run|check"; exit 2 ;;
-esac
+EXT = {"sqlite": "sqlite.gz", "tar": "tar.gz", "json": "json.gz"}
+FINISHED = re.compile(r"[a-z0-9-]+-(\d{8}T\d{6}Z)\.(?:sqlite|tar|json|sql)\.gz(?:\.enc)?")
+
+# Runs beside the live database and writes one consistent copy of it to stdout,
+# compressed. It opens the file read-only, and nothing touches the disk there.
+DUMP = r'''
+import gzip, sqlite3, sys, time
+path, last_day = sys.argv[1], dict(p.split(":") for p in sys.argv[2:] if p)
+src = sqlite3.connect("file:" + path + "?mode=ro", uri=True, timeout=30)
+out = sqlite3.connect(":memory:")
+if not last_day:
+    src.backup(out)
+else:
+    # Everything inside one read transaction, so all tables are of one moment.
+    src.isolation_level = None
+    src.execute("BEGIN")
+    since = int((time.time() - 86400) * 1000)
+    made = src.execute("SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL"
+                       " AND name NOT LIKE 'sqlite~_%' ESCAPE '~' ORDER BY type = 'table' DESC").fetchall()
+    for kind, name, sql in made:
+        out.execute(sql)
+        if kind != "table":
+            continue
+        q = '"' + name.replace('"', '""') + '"'
+        width = len(src.execute("PRAGMA table_info(" + q + ")").fetchall())
+        where = ' WHERE "%s" >= %d' % (last_day[name], since) if name in last_day else ""
+        out.executemany("INSERT INTO " + q + " VALUES (" + ",".join("?" * width) + ")",
+                        src.execute("SELECT * FROM " + q + where))
+    # Row numbers go on where they were, or a restored pool would hand out old ones again.
+    if src.execute("SELECT 1 FROM sqlite_master WHERE name = 'sqlite_sequence'").fetchone():
+        out.execute("DELETE FROM sqlite_sequence")
+        out.executemany("INSERT INTO sqlite_sequence VALUES (?, ?)", src.execute("SELECT * FROM sqlite_sequence"))
+    out.execute("PRAGMA user_version = %d" % src.execute("PRAGMA user_version").fetchone()[0])
+    out.commit()
+data = bytearray(out.serialize())
+if data[18:20] == b"\x02\x02":      # "open me with a write-ahead log". The copy is complete without
+    data[18:20] = b"\x01\x01"       # one, and whoever opens it turns the log on again if it wants it.
+sys.stdout.buffer.write(gzip.compress(bytes(data), 6))
+'''
+
+
+class Failed(Exception):
+    """This copy could not be taken, or is not good. The text says why."""
+
+
+def log(*words):
+    print(*words, flush=True)
+
+
+def last_line(raw):
+    lines = raw.decode("utf-8", "replace").strip().splitlines()
+    return lines[-1].strip()[:200] if lines else "it gave no reason"
+
+
+def call(argv, stdin=b"", env=None, limit=300):
+    try:
+        return subprocess.run(argv, input=stdin, capture_output=True, timeout=limit, env=env)
+    except subprocess.TimeoutExpired:
+        raise Failed("no answer within %d seconds" % limit) from None
+    except OSError as e:
+        raise Failed("%s could not be started: %s" % (argv[0], e.strerror)) from None
+
+
+def remote(host, command, stdin=b"", ok=(0,)):
+    """What `command` writes to stdout on that host. host=None is this one."""
+    r = call(["bash", "-c", command] if host is None else [*SSH, "root@" + host, command], stdin)
+    if host is not None and r.returncode == 255:
+        raise Failed("the server %s did not answer: %s" % (host, last_line(r.stderr)))
+    if r.returncode not in ok:
+        raise Failed("the copy stopped with code %d: %s" % (r.returncode, last_line(r.stderr)))
+    return r.stdout
+
+
+# ---- one kind of set each: fetch it, open it, say what is in it -------------------
+
+def take_sqlite(s):
+    args = " ".join(shlex.quote("%s:%s" % p) for p in s.get("last_day", {}).items())
+    data = remote(s["host"], 'python3 - "%s" %s' % (s["path"], args), DUMP.encode())
+    db = sqlite3.connect(":memory:")
+    try:
+        db.deserialize(unpack(data))
+        verdict = db.execute("PRAGMA integrity_check").fetchone()[0]
+        if verdict != "ok":
+            raise Failed("the copied database is damaged: %s" % verdict[:150])
+        tables = {n for (n,) in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        rows = {}
+        for t in dict.fromkeys((*s["rows"], *s.get("grows", ()))):
+            rows[t] = db.execute('SELECT count(*) FROM "%s"' % t).fetchone()[0] if t in tables else 0
+    except sqlite3.Error as e:
+        raise Failed("the copied database does not open: %s" % e) from None
+    finally:
+        db.close()
+    empty = [t for t in s["rows"] if not rows[t]]
+    if empty:
+        raise Failed("the copy has nothing in: %s" % ", ".join(empty))
+    return data, rows
+
+
+def take_tar(s):
+    # 1 is "a file changed while it was read". Every file is read again below, and
+    # half a .json does not parse.
+    data = remote(s["host"], "tar -C / -czf - --exclude='*.bak*' --exclude='*.pre-*' --exclude='*.lock'"
+                             " --exclude='*.tmp' " + s["paths"], ok=(0, 1))
+    found = {}
+    try:
+        with tarfile.open(fileobj=io.BytesIO(unpack(data)), mode="r:") as t:
+            for m in t:
+                if m.isfile():
+                    found[m.name] = t.extractfile(m).read()
+    except tarfile.TarError as e:
+        raise Failed("the archive is damaged: %s" % e) from None
+    missing = [n for n in s["need"] if not found.get(n)]
+    if missing:
+        raise Failed("the archive came without: %s" % ", ".join(missing))
+    for name, body in found.items():
+        if name.endswith(".json"):
+            parse(body, name)
+    return data, {"files": len(found)}
+
+
+def take_json(s):
+    raw = remote(s["host"], "python3 -", s["program"].encode())
+    d = parse(raw, "the answer")
+    missing = [k for k in s["need"] if not d.get(k)]
+    if missing:
+        raise Failed("the answer came without: %s" % ", ".join(missing))
+    return gzip.compress(raw), {k: len(d[k]) for k in s["need"]}
+
+
+def unpack(data):
+    if not data:
+        raise Failed("nothing arrived")
+    try:
+        return gzip.decompress(data)            # reads to the end and checks the sum
+    except (OSError, EOFError, zlib.error) as e:
+        raise Failed("what arrived is cut short or damaged: %s" % e) from None
+
+
+def parse(raw, name):
+    try:
+        return json.loads(raw)
+    except ValueError:
+        raise Failed("%s is not whole: it does not parse" % name) from None
+
+
+TAKE = {"sqlite": take_sqlite, "tar": take_tar, "json": take_json}
+
+
+# ---- the folders ------------------------------------------------------------------
+
+def moment(stamp):
+    try:
+        return datetime.strptime(stamp, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc).timestamp()
+    except ValueError:
+        return None
+
+
+def when(name):
+    """The time in the name of a finished copy; None for a work file, a link or a note."""
+    m = FINISHED.fullmatch(name)
+    return moment(m.group(1)) if m else None
+
+
+def finished(folder):
+    """Names of the good copies, newest first."""
+    try:
+        names = [e.name for e in os.scandir(folder) if e.is_file(follow_symlinks=False) and when(e.name)]
+    except FileNotFoundError:
+        return []
+    return sorted(names, key=when, reverse=True)
+
+
+def too_many(names, now):
+    """Which of these copies are not needed any more."""
+    newest = sorted((n for n in names if when(n)), key=when, reverse=True)
+    old, first = newest[KEEP_NEWEST:], {}
+    for n in newest:                            # newest first, so the last one written wins: the
+        first[int(when(n) // 86400)] = n        # first of its day, and the same one on every run
+    return [n for n in old if now - when(n) > KEEP_DAYS * 86400 or first[int(when(n) // 86400)] != n]
+
+
+def write(path, data):
+    """All of it or nothing: a killed run leaves a .part, never half a copy under a good name."""
+    part = path.with_name(path.name + ".part")
+    try:
+        with open(part, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(part, path)
+    except OSError as e:
+        part.unlink(missing_ok=True)
+        raise Failed("it could not be written here: %s" % e.strerror) from None
+
+
+def note(folder, name):
+    try:
+        return (folder / name).read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return ""
+
+
+def note_failure(folder, why, name=".last-error"):
+    """"<since> <how many in a row> <why>". pcoin-vault-pull writes the same line."""
+    since, n = str(int(time.time())), 0
+    m = re.match(r"(\d+) (\d+) ", note(folder, name) + " ")
+    if m:
+        since, n = m.group(1), int(m.group(2))
+    write(folder / name, ("%s %d %s\n" % (since, n + 1, " ".join(why.split())[:300])).encode())
+
+
+def size(n):
+    return "%.1f MB" % (n / 1e6) if n >= 1e6 else "%d KB" % (n // 1000 + 1)
+
+
+# ---- the second copy --------------------------------------------------------------
+
+def passphrase():
+    """ENC_PASS from root's own file, read by bash exactly as pcoin-vault-pull reads it."""
+    r = call(["bash", "-c", '. "$1" && printf %s "${ENC_PASS:-}"', "bash", CONF])
+    return r.stdout.decode() if r.returncode == 0 else ""
+
+
+def crypt(data, secret, *how):
+    r = call(["openssl", "enc", *how, "-aes-256-cbc", "-pbkdf2", "-iter", "200000", "-pass", "env:ENC_PASS"],
+             data, {**os.environ, "ENC_PASS": secret})
+    if r.returncode:
+        raise Failed("openssl refused: " + last_line(r.stderr))
+    return r.stdout
+
+
+def send_second(s, name, data):
+    secret = passphrase()
+    if not secret:
+        raise Failed("no ENC_PASS in %s, and it does not leave this host unencrypted" % CONF)
+    sealed = crypt(data, secret, "-salt")
+    if crypt(sealed, secret, "-d") != data:
+        raise Failed("the encrypted copy does not open again")
+    folder, name = "%s/%s" % (SECOND_DIR, s["name"]), name + ".enc"
+    there = remote(SECOND_HOST,
+                   "umask 077 && mkdir -p {d} && cd {d} && rm -f -- *.part && cat > {n}.part"
+                   " && echo '{h}  {n}.part' | sha256sum -c --status && mv {n}.part {n} && ls -1".format(
+                       d=folder, n=name, h=hashlib.sha256(sealed).hexdigest()), sealed).decode().split()
+    if name not in there:
+        raise Failed("it was sent, but it is not in the folder over there")
+    drop = too_many(there, time.time())
+    if drop:
+        remote(SECOND_HOST, "cd %s && rm -f -- %s" % (folder, " ".join(drop)))
+    return len(there) - len(drop)
+
+
+# ---- run ---------------------------------------------------------------------------
+
+def attempt(s):
+    """Once more after a short pause: a file caught half written or a dropped line is over by then."""
+    try:
+        return TAKE[s["kind"]](s)
+    except Failed as e:
+        log("     %s: %s -- trying once more" % (s["name"], e))
+        time.sleep(PAUSE)
+        return TAKE[s["kind"]](s)
+
+
+def one_set(s):
+    folder = DEST / s["name"]
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # Leftovers of a run that was killed. The old version of this script also left
+    # whole decompressed databases behind under .work-*.
+    for f in folder.iterdir():
+        if (f.name.endswith(".part") or f.name.startswith(".work-")) and time.time() - f.stat().st_mtime > 3600:
+            f.unlink(missing_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    try:
+        data, inside = attempt(s)
+        name = "%s-%s.%s" % (s["name"], stamp, EXT[s["kind"]])
+        write(folder / name, data)
+    except Failed as e:
+        note_failure(folder, str(e))
+        log("FAIL %s: %s" % (s["name"], e))
+        return
+    (folder / ".last-error").unlink(missing_ok=True)
+    log("OK   %s %s %s" % (name, size(len(data)), " ".join("%s=%d" % i for i in inside.items())))
+    fewer(s, folder, name, inside)
+    for old in too_many(finished(folder), time.time()):
+        (folder / old).unlink(missing_ok=True)
+    if not s.get("second"):
+        return
+    try:
+        n = send_second(s, name, data)
+        write(folder / ".second", stamp.encode())
+        (folder / ".second-error").unlink(missing_ok=True)
+        log("     second copy arrived, %d there" % n)
+    except Failed as e:
+        note_failure(folder, str(e), ".second-error")
+        log("FAIL %s, second copy: %s" % (s["name"], e))
+
+
+def fewer(s, folder, name, inside):
+    """A ledger that lost rows since the last copy: write it down, `check` tells it."""
+    before = json.loads(note(folder, ".rows") or "{}")
+    lost = {t: [before[t], inside[t]] for t in s.get("grows", ()) if inside[t] < before.get(t, 0)}
+    if lost:
+        log("WARN %s has fewer rows than an hour ago: %s" % (s["name"], lost))
+        older = finished(folder)[1:]
+        write(folder / ".fewer", json.dumps({**json.loads(note(folder, ".fewer") or "{}"),
+                                             name: {"lost": lost, "before": older[0] if older else "an older copy"}}).encode())
+    write(folder / ".rows", json.dumps(inside).encode())
+
+
+def run():
+    import fcntl
+    DEST.mkdir(mode=0o700, parents=True, exist_ok=True)
+    lock = open(DEST / ".lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        log("another pcoin-backup-pull is still running; nothing done")
+        return 0
+    broken = 0
+    for s in SETS:
+        try:
+            one_set(s)
+        except Exception as e:                  # a mistake in here costs one set, not the ones after it
+            traceback.print_exc()
+            log("FAIL %s: this script broke on it (%s)" % (s["name"], e))
+            broken = 1
+    return broken
+
+
+# ---- check --------------------------------------------------------------------------
+
+def ago(hours):
+    return "%d hours ago" % hours if hours < 48 else "%d days ago" % (hours // 24)
+
+
+def tell(subject, body, key):
+    """True only when the message is in the channel."""
+    try:
+        r = subprocess.run([NOTIFY, subject, body], timeout=60, env={**os.environ, "ALERT_KEY": key},
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return r.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def lost_rows():
+    """Say once that a ledger got shorter. False when that did not get through."""
+    said = True
+    for s in SETS:
+        folder = DEST / s["name"]
+        for name, d in json.loads(note(folder, ".fewer") or "{}").items():
+            what = ", ".join("%s had %d rows, now %d" % (t, a, b) for t, (a, b) in d["lost"].items())
+            log("FEWER %s: %s" % (name, what))
+            if not tell("🔴 A ledger lost rows: " + s["name"],
+                        "The hourly backup compared the last two copies of %s.\n%s. Rows there are never"
+                        " deleted in normal work.\nCustomers affected: possibly -- what they own may be shown"
+                        " wrong.\nWhat to do: pay nothing out from it until this is explained. If somebody put an"
+                        " older database back or cleaned it up on purpose, that is the explanation.\n—\n"
+                        "tech: %s/%s on the backup server still has the rows."
+                        % (s["says"], what, folder, d["before"]), "backup-fewer " + name):
+                said = False
+                continue
+            rest = json.loads(note(folder, ".fewer") or "{}")       # `run` may have added one meanwhile
+            rest.pop(name, None)
+            if rest:
+                write(folder / ".fewer", json.dumps(rest).encode())
+            else:
+                (folder / ".fewer").unlink(missing_ok=True)
+    return said
+
+
+def behind(now):
+    """Every copy that is missing or too old."""
+    late = []
+    for s in [*SETS, *ELSEWHERE]:
+        folder, limit = DEST / s["name"], s.get("max_age_h", MAX_AGE_H) * 3600
+        newest = finished(folder)
+        copies = [(s["says"], when(newest[0]) if newest else None, ".last-error")]
+        if s.get("second"):
+            copies.append((s["says"] + " (the encrypted second copy)", moment(note(folder, ".second")), ".second-error"))
+        for says, at, errors in copies:
+            if at is None or now - at > limit:
+                late.append(dict(
+                    set=s["name"], says=says, last=ago((now - at) / 3600) if at else "never",
+                    why=re.sub(r"^\d+ \d+ ", "", note(folder, errors))
+                    or "no reason was written down, so the job that takes it did not run",
+                    key="%s%s@%d" % (s["name"], errors, at or 0)))
+    return late
+
+
+def check():
+    late = behind(time.time())
+    for l in late:
+        log("LATE %s -- last good copy: %s (%s)" % (l["says"], l["last"], l["why"]))
+    said, alarm = lost_rows(), DEST / ".alarm"
+    if late:
+        told = tell(
+            "🟡 Backups are behind",
+            "The backup server takes a copy of these every hour (of the market every six). Now they are too old:\n"
+            + "\n".join("• %(says)s\n   last good copy: %(last)s\n   why: %(why)s" % l for l in late)
+            + "\nCustomers affected: no. But if one of these servers is lost now, everything since its last good"
+              " copy is lost with it.\nWhat to do: on the backup server run `pcoin-backup-pull run` and read what"
+              " it says. The older copies are still there.\n—\ntech: pcoin-backup-pull check, folder %s" % DEST,
+            "backup-late " + " ".join(sorted(l["key"] for l in late)))
+        if told:
+            write(alarm, b"told\n")
+        said = said and told
+    elif alarm.exists():
+        told = tell("🟢 The backups are complete again",
+                    "There is a fresh, tested copy of everything again.\nCustomers affected: no.\nWhat to do: nothing.",
+                    "backup-fine %d" % alarm.stat().st_mtime)
+        if told:
+            alarm.unlink(missing_ok=True)
+        said = said and told
+    every = len(SETS) + len(ELSEWHERE)
+    log("%d of %d sets have a fresh copy" % (every - len({l["set"] for l in late}), every))
+    if not said:
+        log("NOT DELIVERED: Telegram did not take a message about the backups; the next check sends it again")
+        return 2
+    return 0
+
+
+def show():
+    now = time.time()
+    for s in [*SETS, *ELSEWHERE]:
+        folder = DEST / s["name"]
+        names = finished(folder)
+        newest = "%5.1f h old, %s" % ((now - when(names[0])) / 3600, size((folder / names[0]).stat().st_size)) if names else "none"
+        second = moment(note(folder, ".second"))
+        extra = ", second copy %.1f h old" % ((now - second) / 3600) if second else ""
+        log("%-12s %3d copies, newest %s%s   %s" % (s["name"], len(names), newest, extra, note(folder, ".last-error")))
+    return 0
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="replace")      # under systemd the locale may be C
+    job = {"run": run, "check": check, "list": show}.get(sys.argv[1] if len(sys.argv) == 2 else "")
+    if not job:
+        print("usage: pcoin-backup-pull run|check|list", file=sys.stderr)
+        sys.exit(1)
+    sys.exit(job())

@@ -87,7 +87,7 @@ print(json.dumps({
         "inbound": sum(1 for p in peers if p.get("inbound")),
         "outbound": sum(1 for p in peers if not p.get("inbound")),
         "byIp": rows,
-        "at": datetime.datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC"),
+        "at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
     },
     "tips": {
         "total": len(tips),

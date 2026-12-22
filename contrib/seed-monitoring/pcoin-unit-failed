@@ -176,11 +176,9 @@ case "${UNIT%.service}" in
         IMPACT="not yet -- but a full disk stops the node and every service on this server."
         TODO="free space on this server (old logs, old backups) before it fills." ;;
     pcoin-vault-pull)
-        NAME="Backup pull"; KIND=check; SEV_FOUND="🟡"
-        WHAT="copies the pool ledger (hourly) and the market database (daily) into the backup vault"
-        FOUND_TITLE="a backup is behind"
-        IMPACT="no -- customers are unaffected; the backup copy is just older than it should be."
-        TODO="nothing if the next hourly run succeeds. If it repeats, look at the vault server." ;;
+        NAME="Backup of the main pool and the market"; SEV_BROKE="🔴"
+        WHAT="copies the main pool's ledger (hourly) and the market database (every 6 hours) to the backup server"
+        IMPACT_BROKE="no -- but there is no fresh backup of these two until it runs again." ;;
     pcoin-fork-watch|pcoin-fork-day)
         NAME="Chain-split check"; KIND=check; FOUND_CODES="1 2"
         WHAT="compares our nodes to make sure they all follow the same chain"
@@ -308,10 +306,14 @@ case "${UNIT%.service}" in
         IMPACT="possibly -- see the line above."
         TODO="open admin.pc.am, Exchange, and read what it says is wrong."
         IMPACT_BROKE="nobody is checking the exchange until it runs again." ;;
-    pcoin-backup-pull|pcoin-backup-check)
-        NAME="Nightly backup"; SEV_BROKE="🔴"
-        WHAT="copies the exchange, the admin panel and the wrap desk to the backup server and checks the copies"
-        IMPACT_BROKE="no -- but there is no fresh backup until it runs again." ;;
+    pcoin-backup-pull)
+        NAME="Hourly backup"; SEV_BROKE="🔴"
+        WHAT="copies the exchange, the second pool, the wrap desk, the bots and the admin panel to the backup server and tests every copy"
+        IMPACT_BROKE="no -- but there may be no fresh backup until it runs again." ;;
+    pcoin-backup-check)
+        NAME="Backup check"
+        WHAT="checks that there is a fresh, tested copy of everything that cannot be rebuilt"
+        IMPACT_BROKE="no -- the copies are still taken, only nobody checks them until it runs again." ;;
     pcoin-contact-sync)
         NAME="Contact form copy"
         WHAT="copies messages from pc.am/contact to the admin panel"

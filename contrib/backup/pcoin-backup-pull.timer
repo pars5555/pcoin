@@ -1,8 +1,8 @@
 [Unit]
-Description=Nightly pcoin backup pull
+Description=Hourly tested copies of everything that cannot be rebuilt from the chain
 
 [Timer]
-OnCalendar=*-*-* 03:30:00 UTC
+OnCalendar=*-*-* *:40:00 UTC
 RandomizedDelaySec=120
 Persistent=true
 

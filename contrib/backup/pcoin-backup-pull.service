@@ -1,9 +1,13 @@
 [Unit]
-Description=Nightly verified pull backup (exchange DB, admin data, wrap desk, price state)
+Description=Hourly tested copies of everything that cannot be rebuilt from the chain
 After=network-online.target
+Wants=network-online.target
 OnFailure=pcoin-alert@%n.service
 
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/pcoin-backup-pull run
+# A hanging copy is stopped and reported; without a limit it would hold up every run after it.
+TimeoutStartSec=20min
 Nice=10
+IOSchedulingClass=idle

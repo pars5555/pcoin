@@ -11,21 +11,39 @@
 # and rpcauth secrets. Copying key material to a second machine doubles the
 # number of places it can leak from, and the treasury phrase is already held
 # off-line. This vault holds LEDGERS, not KEYS.
+#
+# IT RAISES NO ALARM ITSELF. A failure goes into <set>/.last-error, and
+# `pcoin-backup-pull check` -- one check for every set on this box -- speaks up
+# when the newest good copy is too old, with that line as the reason. It used to
+# post on its own on the first dropped connection, with the bot token among
+# curl's arguments, and systemd's OnFailure then posted the same thing again.
+# Exit 1 is left for this script itself being broken.
 set -uo pipefail
 
-VAULT=/var/backups/pcoin
-CONF=/etc/pcoin-vault.conf
+VAULT=${VAULT:-/var/backups/pcoin}
+CONF=${VAULT_CONF:-/etc/pcoin-vault.conf}
 KEY=/root/.ssh/id_vault
 SSHO="-i $KEY -o BatchMode=yes -o ConnectTimeout=20 -o StrictHostKeyChecking=accept-new"
 MARKET=root@178.105.178.27
 
 # shellcheck disable=SC1090
 [ -r "$CONF" ] && . "$CONF"
-TG_TOKEN=${TG_TOKEN:-}; TG_CHAT=${TG_CHAT:-}; ENC_PASS=${ENC_PASS:-}
+ENC_PASS=${ENC_PASS:-}
 
 log()  { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*"; }
-fails=()
-alert() { fails+=("$*"); log "FAIL $*"; }
+
+# "<since> <how many in a row> <why>", the line pcoin-backup-pull writes too.
+failed() { # set why
+  local f="$VAULT/$1/.last-error" since="" n=""
+  [ -r "$f" ] && read -r since n _ < "$f"
+  case "$since-$n" in -*|*-|*[!0-9-]*) since=$(date +%s) n=0 ;; esac
+  printf '%s %s %s\n' "$since" "$((n + 1))" "$(printf '%s' "$2" | tr '\n' ' ' | cut -c1-300)" > "$f"
+  log "FAIL $1: $2"
+}
+
+# The passphrase goes to openssl through its environment. As an argument every
+# local user could read it off the process list, on a box shared with websites.
+crypt() { ENC_PASS="$ENC_PASS" openssl enc "$@" -aes-256-cbc -pbkdf2 -iter 200000 -pass env:ENC_PASS; }
 
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 
@@ -37,7 +55,7 @@ pull_pool() {
   tmp="$out.part"
 
   if ! ssh $SSHO "$MARKET" pool > "$tmp" 2>"$tmp.err"; then
-    alert "pool: ssh/VACUUM failed -- $(head -c 200 "$tmp.err" 2>/dev/null)"
+    failed pool "the snapshot did not arrive: $(head -c 200 "$tmp.err" 2>/dev/null)"
     rm -f "$tmp" "$tmp.err"; return 1
   fi
   rm -f "$tmp.err"
@@ -48,13 +66,13 @@ pull_pool() {
   # is a broken transfer, not a small backup.
   local sz; sz=$(stat -c %s "$tmp")
   if [ "$sz" -lt 1000000 ]; then
-    alert "pool: snapshot only $sz bytes -- refusing it"; rm -f "$tmp"; return 1
+    failed pool "the snapshot has only $sz bytes, so it was refused"; rm -f "$tmp"; return 1
   fi
 
   # OPEN IT. This is the step that separates a backup from a file.
   local ic; ic=$(sqlite3 -readonly "$tmp" "PRAGMA integrity_check;" 2>&1 | head -1)
   if [ "$ic" != "ok" ]; then
-    alert "pool: integrity_check said '$ic' -- refusing it"; rm -f "$tmp"; return 1
+    failed pool "the copied database is damaged: $ic"; rm -f "$tmp"; return 1
   fi
 
   # And compare it to the source, so a consistent-but-EMPTY copy is caught too.
@@ -70,7 +88,7 @@ pull_pool() {
     # an error. Growth means the pool took shares while we copied.
     local m t; m=${mine#shares=}; m=${m%% *}; t=${theirs#shares=}; t=${t%% *}
     if [ "$m" -lt "$t" ] && [ $((t - m)) -gt 5000 ]; then
-      alert "pool: backup far behind source (backup $mine / source $theirs)"
+      failed pool "the copy is far behind the pool (copy $mine / pool $theirs)"
       rm -f "$tmp"; return 1
     fi
     log "pool: counts differ slightly, expected on a live pool (backup $mine / source $theirs)"
@@ -85,10 +103,10 @@ pull_pool() {
   # and printed "ok ... verified" -- a failed backup announced as a verified
   # one. CLAUDE.md 7.2: the failure must not resolve into "ok".
   if ! gzip -9 < "$tmp" > "$out.gz"; then
-    alert "pool: gzip failed -- refusing the compressed copy"
+    failed pool "it could not be compressed; is the disk full?"
     rm -f "$tmp" "$out.gz"; return 1
   fi
-  rm -f "$tmp"
+  rm -f "$tmp" "$dir/.last-error"
   ln -sfn "$(basename "$out.gz")" "$dir/latest.sqlite.gz"
   log "pool: ok $(du -h "$out.gz" | cut -f1) verified [$mine]"
 }
@@ -101,45 +119,45 @@ pull_market() {
   tmp="$out.part"
 
   if ! ssh $SSHO "$MARKET" marketdb 2>"$tmp.err" | gzip -9 > "$tmp"; then
-    alert "market: mysqldump failed -- $(head -c 200 "$tmp.err" 2>/dev/null)"
+    failed market "the database dump did not arrive: $(head -c 200 "$tmp.err" 2>/dev/null)"
     rm -f "$tmp" "$tmp.err"; return 1
   fi
   rm -f "$tmp.err"
 
   # A dump that does not end in the completion marker was truncated mid-stream.
   if ! zcat "$tmp" | tail -5 | grep -q "Dump completed"; then
-    alert "market: dump has no completion marker -- truncated, refusing it"
+    failed market "the database dump was cut short, so it was refused"
     rm -f "$tmp"; return 1
   fi
   local tables; tables=$(zcat "$tmp" | grep -c "^CREATE TABLE")
   if [ "$tables" -lt 3 ]; then
-    alert "market: only $tables tables in the dump -- refusing it"; rm -f "$tmp"; return 1
+    failed market "only $tables tables in the dump, so it was refused"; rm -f "$tmp"; return 1
   fi
 
   # This one holds customer emails and order history, so it does not sit in the
   # clear on a shared box. Passphrase lives in /etc/pcoin-vault.conf (0600) and
   # in D:\pc.am\PCOIN-SECRETS.md -- without it this file is unrecoverable, which
   # is the point and also the risk.
-  if [ -n "$ENC_PASS" ]; then
-    if openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass pass:"$ENC_PASS" -in "$tmp" -out "$out.enc"; then
-      # prove it round-trips before throwing the plaintext away
-      if openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass pass:"$ENC_PASS" -in "$out.enc" 2>/dev/null | zcat 2>/dev/null | tail -3 | grep -q "Dump completed"; then
-        rm -f "$tmp"
-        log "market: ok $(du -h "$out.enc" | cut -f1) encrypted, decrypt verified, $tables tables"
-        ln -sfn "$(basename "$out.enc")" "$dir/latest.sql.gz.enc"
-        return 0
-      fi
-      alert "market: encrypted copy did NOT decrypt back -- keeping plaintext instead"
-      rm -f "$out.enc"
-    else
-      alert "market: encryption failed -- keeping plaintext"
-    fi
+  local why
+  if [ -z "$ENC_PASS" ]; then
+    why="there is no ENC_PASS in $CONF"
+  elif ! crypt -salt -in "$tmp" -out "$out.enc"; then
+    why="openssl could not encrypt it"
+  # prove it round-trips before throwing the plaintext away
+  elif ! crypt -d -in "$out.enc" 2>/dev/null | zcat 2>/dev/null | tail -3 | grep -q "Dump completed"; then
+    why="the encrypted copy does not open again"
   else
-    log "market: ENC_PASS unset, storing unencrypted"
+    rm -f "$tmp" "$dir/.last-error"
+    ln -sfn "$(basename "$out.enc")" "$dir/latest.sql.gz.enc"
+    log "market: ok $(du -h "$out.enc" | cut -f1) encrypted, decrypt verified, $tables tables"
+    return 0
   fi
-  mv "$tmp" "$out"
-  ln -sfn "$(basename "$out")" "$dir/latest.sql.gz"
-  log "market: ok $(du -h "$out" | cut -f1) UNENCRYPTED, $tables tables"
+  # A copy in the clear is better than none, but it is not a good copy: under
+  # this name the check does not count it, so somebody hears about it.
+  rm -f "$out.enc"
+  mv "$tmp" "$out.plain"
+  failed market "$why, so the copy lies unencrypted in $out.plain"
+  return 1
 }
 
 # ------------------------------------------------------------------ retention
@@ -162,17 +180,14 @@ rotate() {
 }
 
 pull_pool
-[ "$(date -u +%H)" = "03" ] || [ "${1:-}" = "--all" ] && pull_market
+# Every six hours, and right after an outage rather than at a fixed hour: whether
+# the newest good copy is old decides, not the clock.
+if [ "${1:-}" = "--all" ] || [ -z "$(find "$VAULT/market" -name 'market-*.sql.gz.enc' -type f -mmin -345 2>/dev/null | head -1)" ]; then
+  pull_market
+fi
 rotate
 
 used=$(du -sh "$VAULT" 2>/dev/null | cut -f1)
 free=$(df -h "$VAULT" | awk 'NR==2{print $4}')
 log "vault $used used, $free free, $(find "$VAULT" -type f | wc -l) files"
-
-if [ ${#fails[@]} -gt 0 ] && [ -n "$TG_TOKEN" ] && [ -n "$TG_CHAT" ]; then
-  msg="🗄️ PCoin vault (seed4) FAILED:%0A$(printf '%s%%0A' "${fails[@]}")"
-  curl -s --max-time 15 -o /dev/null \
-    "https://api.telegram.org/bot$TG_TOKEN/sendMessage" \
-    --data-urlencode "chat_id=$TG_CHAT" --data-urlencode "text=$(printf '%b' "${msg//%0A/$'\n'}")" || true
-fi
-[ ${#fails[@]} -eq 0 ]
+exit 0

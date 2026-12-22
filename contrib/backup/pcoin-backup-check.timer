@@ -1,5 +1,5 @@
 [Unit]
-Description=Hourly pcoin backup staleness check
+Description=Hourly check that every backup is fresh
 
 [Timer]
 OnCalendar=*-*-* *:17:00 UTC

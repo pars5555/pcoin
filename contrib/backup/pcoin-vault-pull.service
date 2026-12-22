@@ -1,0 +1,15 @@
+[Unit]
+Description=Pull PCoin backups into this box (pool ledger hourly, market database every six hours)
+After=network-online.target
+Wants=network-online.target
+OnFailure=pcoin-alert@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/pcoin-vault-pull
+TimeoutStartSec=40min
+Nice=15
+IOSchedulingClass=idle
+# This box also serves websites and is a PCoin seed. A backup must never be the
+# reason either of them is slow.
+CPUQuota=50%
