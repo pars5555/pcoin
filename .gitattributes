@@ -133,3 +133,6 @@ contrib/pool/*.timer            text eol=lf
 # The ops collector runs on a seed host. git said "LF will be replaced by CRLF"
 # about it on 2026-12-23, the same gap as the directories above.
 contrib/ops-dashboard/collector/*     text eol=lf
+# The two Linux miner programs are downloaded as they are from pc.am/dl and run
+# by their "#!/usr/bin/env python3" line.
+contrib/linux-gui/*                   text eol=lf

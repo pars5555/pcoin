@@ -3,7 +3,8 @@
 
 One command sets everything and starts mining, then shows it live, htop-style:
 
-    pcoin-miner --address pc1q... --pool pool2.pc.am:3333 --cores auto --fast
+    pcoin-miner --address pc1q... --cores auto                   alone (solo)
+    pcoin-miner --address pc1q... --cores auto --pool host:port  for a pool
 
 Nothing is installed and nothing is left behind. It drives the node over RPC,
 so it works on a desktop, a headless server or an SSH session, with or without
@@ -136,6 +137,55 @@ def address_problem(call, addr):
             "can take coins paid to one. Use one that starts with pc1q for now.")
 
 
+def read_conf():
+    """The systemd miner's settings: the user's own file, else the system's."""
+    for path in (os.path.expanduser("~/.config/pcoin/miner.conf"),
+                 "/etc/pcoin/miner.conf"):
+        conf = {}
+        try:
+            with open(path) as fh:
+                for line in fh:
+                    key, sep, value = line.strip().partition("=")
+                    if sep and not key.startswith("#"):
+                        conf[key] = value
+        except OSError:
+            continue
+        if conf.get("PAYOUT_ADDRESS"):
+            return conf
+    return {}
+
+
+def solo_problem(call):
+    """Why this machine must not mine alone yet, or "" when it may.
+
+    A node that has not synced, or that nobody is connected to, builds blocks on
+    a chain nobody else has, and they are thrown away. An unanswered question is
+    not a yes.
+    """
+    chain = call("getblockchaininfo")
+    if not isinstance(chain, dict):
+        return "the node does not answer"
+    if chain.get("initialblockdownload") is not False:
+        return "the node is still syncing (block %s of %s)" % (
+            chain.get("blocks", "?"), chain.get("headers", "?"))
+    peers = call("getconnectioncount")
+    if not isinstance(peers, int) or peers < 1:
+        return "the node is not connected to any other node"
+    return ""
+
+
+def pool_problem(info):
+    """Why the pool gives no work, in its own words, or "" when it does.
+
+    "mining": true only means that the threads exist. They stay up, idle, while
+    a pool is unreachable or refuses the address; poolstate tells the truth.
+    """
+    state = info.get("poolstate")
+    if not info.get("pool") or state is None or state == "mining":
+        return ""
+    return info.get("poolstatus") or "state: %s" % state
+
+
 def find_datadir(explicit):
     if explicit:
         return explicit
@@ -198,6 +248,10 @@ class Miner:
             res = self.node("startpoolmining", self.pool, self.address,
                             self.cores, TTL)
         else:
+            why = solo_problem(self.node)
+            if why:
+                self.note = "not mining alone yet: " + why
+                return False
             res = self.node("startmining", self.address, self.cores, TTL)
         if res is None:
             self.note = "start failed: " + (self.node.last_error or "?")
@@ -299,7 +353,9 @@ def draw(ui, st):
 
     ui.put(0, 2, "PCoin Miner", 1, True)
     ui.put(0, 14, st["host"], 5)
-    if st["mining"]:
+    if st["mining"] and st["nowork"]:
+        badge, pair = " NO WORK ", 4
+    elif st["mining"]:
         badge, pair = " MINING ", 2
     elif st["syncing"]:
         badge, pair = " SYNCING ", 4
@@ -373,7 +429,7 @@ def prompt(ui, question, current):
 def run(scr, node, miner, args, total):
     ui = Ui(scr)
     started = time.time()
-    hist, best, note = [], 0.0, ""
+    hist, best, note, retry_at = [], 0.0, "", 0
     host = "%s - %s cores" % (os.uname().nodename, total)
     while True:
         info = node("getcpuminerinfo") or {}
@@ -385,10 +441,16 @@ def run(scr, node, miner, args, total):
             hist.append(rate)
             del hist[:-HIST]
             best = max(best, rate)
+        if info and not mining and time.time() >= retry_at:
+            # The node was restarted, or this machine was not ready to mine alone.
+            retry_at = time.time() + 10
+            miner.start()
+        nowork = pool_problem(info)
 
         st = {
             "host": host,
             "mining": mining,
+            "nowork": nowork,
             "syncing": bool(chain.get("initialblockdownload")),
             "rate": rate if mining else None,
             "hist": hist,
@@ -408,7 +470,8 @@ def run(scr, node, miner, args, total):
             "uptime": time.time() - started,
             "avg": statistics.fmean(hist) if hist else None,
             "best": best or None,
-            "note": note or miner.note,
+            "note": miner.note or
+                    ("the pool gives no work: " + nowork if nowork else note),
         }
         draw(ui, st)
 
@@ -468,10 +531,12 @@ def main():
     ap = argparse.ArgumentParser(
         prog="pcoin-miner",
         description="Mine PCoin in a terminal. One command, live display.",
-        epilog="example: pcoin-miner -a pc1q... -p pool2.pc.am:3333 -c auto")
+        epilog="example: pcoin-miner -a pc1q... -c auto")
     ap.add_argument("-a", "--address", help="payout address (pc1...)")
-    ap.add_argument("-p", "--pool", default="pool2.pc.am:3333",
-                    help="pool host:port, or '' for solo (default: %(default)s)")
+    ap.add_argument("-p", "--pool",
+                    help="pool host:port, or '' to mine alone (default: "
+                         "POOL_URL in miner.conf, else alone). Pools that take "
+                         "new miners: https://pc.am/mining/#pools")
     ap.add_argument("-c", "--cores", default="auto",
                     help="number of cores, or 'auto' to benchmark (default: auto)")
     ap.add_argument("--bench-secs", type=int, default=12,
@@ -496,17 +561,9 @@ def main():
     info = node("getcpuminerinfo") or {}
     total = info.get("cores") or os.cpu_count() or 1
 
-    address = args.address
-    if not address:
-        for path in (os.path.expanduser("~/.config/pcoin/miner.conf"),
-                     "/etc/pcoin/miner.conf"):
-            try:
-                with open(path) as fh:
-                    for line in fh:
-                        if line.startswith("PAYOUT_ADDRESS="):
-                            address = line.strip().split("=", 1)[1]
-            except OSError:
-                pass
+    conf = read_conf()
+    address = args.address or conf.get("PAYOUT_ADDRESS")
+    pool = conf.get("POOL_URL", "") if args.pool is None else args.pool
     if not address:
         sys.exit("pcoin-miner: --address is required (no miner.conf to read one from)")
 
@@ -529,8 +586,22 @@ def main():
         except ValueError:
             sys.exit("pcoin-miner: --cores wants a number or 'auto'")
 
+    said = ""
+    while not pool:
+        why = solo_problem(node)
+        if not why:
+            break
+        if why != said:
+            print("not mining alone yet: %s" % why, flush=True)
+            said = why
+        try:
+            time.sleep(10)
+        except KeyboardInterrupt:
+            sys.exit("\npcoin-miner: nothing was started")
+
     # Take mining over from the systemd supervisor for the length of this
-    # session, and hand it back on the way out.
+    # session, and hand it back on the way out: after q, Ctrl-C, a kill, or a
+    # terminal that was closed.
     scope = supervisor_scope()
     if scope is not None:
         print("taking over from the systemd miner (%s); it is restarted when "
@@ -539,21 +610,43 @@ def main():
                        capture_output=True, timeout=30)
         time.sleep(1.5)
 
-    def hand_back():
+    miner = Miner(node, address, pool, cores)
+
+    def leave(*_a):
+        sys.exit(0)
+    signal.signal(signal.SIGTERM, leave)
+    signal.signal(signal.SIGHUP, leave)
+    try:
+        session(node, miner, args, total)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        miner.stop()
         if scope is not None:
             subprocess.run(["systemctl"] + scope + ["start", "pcoin-miner"],
                            capture_output=True, timeout=30)
+        print("stopped mining." + ("  systemd miner restarted."
+                                   if scope is not None else ""))
 
-    miner = Miner(node, address, args.pool or "", cores)
+
+def session(node, miner, args, total):
+    """Mine until the user quits. The caller cleans up, whatever happens here."""
     if not miner.start():
-        hand_back()
         sys.exit("pcoin-miner: " + miner.note)
 
-    def bye(*_a):
-        miner.stop()
-        hand_back()
-        sys.exit(0)
-    signal.signal(signal.SIGTERM, bye)
+    if miner.pool:
+        # Ask before measuring anything: a refused address hashes nothing.
+        why = "no answer yet"
+        for _ in range(30):
+            info = node("getcpuminerinfo") or {}
+            why = pool_problem(info)
+            if info and (not why or info.get("poolstate") == "refused"):
+                break
+            time.sleep(1)
+        if why:
+            sys.exit("pcoin-miner: %s gives no work: %s\n"
+                     "  Pools that take new miners: https://pc.am/mining/#pools\n"
+                     "  To mine alone: --pool ''" % (miner.pool, why))
 
     if str(args.cores).lower() in ("auto", "a"):
         print("benchmarking %d core counts at %ds each (%ds total)..."
@@ -578,19 +671,11 @@ def main():
               % (info.get("mining"), info.get("threads"),
                  hrate(info.get("hashespersec")), miner.pool or "solo",
                  info.get("mode")))
-        print("NOTE: mining stops ~%ds after this process exits (dead-man's "
-              "switch). Use the systemd units for mining that persists." % TTL)
-        miner.stop()
-        hand_back()
+        print("NOTE: mining stops when this process exits. Use the systemd "
+              "units for mining that persists.")
         return
 
-    try:
-        curses.wrapper(run, node, miner, args, total)
-    finally:
-        miner.stop()
-        hand_back()
-        print("stopped mining." + ("  systemd miner restarted."
-                                   if scope is not None else ""))
+    curses.wrapper(run, node, miner, args, total)
 
 
 if __name__ == "__main__":

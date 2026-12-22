@@ -1,18 +1,20 @@
 #!/bin/sh
-# PCoin: install and start POOL mining, in one command.
+# PCoin: install and start mining, alone or for a pool, in one command.
 #
 #   curl -fsSL https://pc.am/dl/mine.sh | sudo sh
 #
-# pcoin-setup configures SOLO mining. This is its pool counterpart: it installs
-# if needed, waits for the node, asks where to pay you, and saves the pool in
-# miner.conf. The pcoin-miner service does the mining, the same service that
-# pcoin-setup uses, so pool mining comes back after a reboot.
+# It installs if needed and asks which pool to mine for. Enter means none: then
+# this machine mines alone, which pcoin-setup configures. For a pool it asks
+# where to pay you and saves the pool in miner.conf. The pcoin-miner service does
+# the mining in both cases, so it comes back after a reboot.
+#
+# POOL=host:port in the environment answers the question; POOL=solo means alone.
 #
 # READS FROM /dev/tty, NOT STDIN. Piped into sh, stdin IS this script -- reading
 # it would swallow the rest of the file. install.sh has the same rule.
 set -eu
 
-POOL="${POOL:-pool.pc.am:3333}"
+POOL="${POOL:-}"
 DATADIR="${DATADIR:-/var/lib/pcoin}"
 CLI="/opt/pcoin/bin/bitcoin-cli -datadir=$DATADIR"
 CONF=/etc/pcoin/miner.conf
@@ -25,7 +27,7 @@ die()  { printf '  %s%s%s\n' "$R" "$1" "$N"; exit 1; }
 [ "$(id -u)" = 0 ] || die "Run with sudo:  curl -fsSL https://pc.am/dl/mine.sh | sudo sh"
 [ -r /dev/tty ] || die "No terminal available. This asks questions; run it interactively."
 
-printf '\n  %sPCoin pool miner setup%s\n\n' "$B" "$N"
+printf '\n  %sPCoin miner setup%s\n\n' "$B" "$N"
 
 # ---- 1. install if the node is not here ----------------------------------
 if [ ! -x /opt/pcoin/bin/bitcoin-cli ]; then
@@ -50,7 +52,61 @@ until $CLI getblockchaininfo >/dev/null 2>&1; do
 done
 say "Node is up."
 
-# ---- 3. payout address, validated BY THE NODE ----------------------------
+# ---- 3. alone or for a pool ----------------------------------------------
+OLD_UNIT=/etc/systemd/system/pcoin-poolminer.service
+CUR_POOL=$(sed -n 's/^POOL_URL=//p' "$CONF" 2>/dev/null | tail -1)
+[ -n "$CUR_POOL" ] || [ ! -f "$OLD_UNIT" ] \
+    || CUR_POOL=$(sed -n 's/^POOL=//p' /etc/pcoin/poolminer.conf 2>/dev/null | tail -1)
+ASK=no
+[ -n "$POOL" ] || ASK=yes
+while :; do
+    if [ "$ASK" = yes ]; then
+        printf '\n  Mine alone (solo), or for a pool? Alone, every block you find is yours,\n'
+        printf '  but that is rare. A pool pays small amounts often and takes a fee.\n'
+        printf '  Pools that take new miners: https://pc.am/mining/#pools\n'
+        if [ -n "$CUR_POOL" ]; then
+            printf '  Pool as host:port, solo, or Enter for %s: ' "$CUR_POOL"
+        else
+            printf '  Pool as host:port, or Enter for solo: '
+        fi
+        IFS= read -r POOL < /dev/tty || die "No input."
+        POOL=$(printf '%s' "$POOL" | tr -d '[:space:]')
+        POOL="${POOL:-${CUR_POOL:-solo}}"
+    fi
+    POOL="${POOL#stratum+tcp://}"
+    case "$POOL" in
+        solo) break ;;
+        *[!A-Za-z0-9.:_-]* | :* | *: | *:*[!0-9]*) : ;;
+        *:*) break ;;
+    esac
+    warn "That is not a pool address. It looks like this: pool.example.com:3333"
+    ASK=yes
+done
+
+if [ "$POOL" = solo ]; then
+    if grep -q '^PAYOUT_ADDRESS=.' "$CONF" 2>/dev/null; then
+        # The wizard has been here, perhaps a moment ago. Only the pool can differ.
+        sed -i 's/^POOL_URL=.*/POOL_URL=/' "$CONF"
+        if [ -f "$OLD_UNIT" ]; then
+            systemctl disable --now pcoin-poolminer >/dev/null 2>&1 || true
+            rm -f "$OLD_UNIT" /etc/pcoin/poolminer.conf
+            systemctl daemon-reload
+        fi
+        systemctl enable pcoin-miner >/dev/null 2>&1 \
+            || warn "Could not enable pcoin-miner, so mining will not start after a reboot."
+        systemctl restart pcoin-miner || die "pcoin-miner did not start. Check: journalctl -u pcoin-miner -n 50"
+        printf '\n'
+        say "This machine mines alone (solo), as soon as its node has synced."
+        say "Paid to: $(sed -n 's/^PAYOUT_ADDRESS=//p' "$CONF" | tail -1)"
+        say "Watch:   sudo pcoin-mine"
+        say "Change:  sudo pcoin-setup"
+        printf '\n'
+        exit 0
+    fi
+    exec /opt/pcoin/bin/pcoin-setup </dev/tty >/dev/tty 2>&1
+fi
+
+# ---- 4. payout address, validated BY THE NODE ----------------------------
 # Coins on a pc1z address (witness v2) can be taken by ANYONE until the network
 # switches the pqv2 rules on, at block 24000. Only a clear "active" from the node
 # counts; no answer, or a node that does not know the rules, is a no.
@@ -102,7 +158,7 @@ while :; do
 done
 say "Address checked by the node, and of a type the pool can pay: $ADDR"
 
-# ---- 4. threads ----------------------------------------------------------
+# ---- 5. threads ----------------------------------------------------------
 CORES=$(nproc 2>/dev/null || echo 1)
 SUGGEST=$(( CORES / 2 )); [ "$SUGGEST" -lt 1 ] && SUGGEST=1
 case "$CUR_THREADS" in ''|0|*[!0-9]*) : ;; *) SUGGEST="$CUR_THREADS" ;; esac
@@ -118,7 +174,7 @@ esac
 [ "$THREADS" -lt 1 ] && THREADS="$SUGGEST"
 say "Using $THREADS thread(s) of $CORES."
 
-# ---- 5. mine, and keep mining after a reboot -----------------------------
+# ---- 6. mine, and keep mining after a reboot -----------------------------
 # Everything is in miner.conf, which the pcoin-miner service reads when it starts.
 # No wait for the chain to sync: the pool supplies the block being worked on.
 mkdir -p /etc/pcoin
@@ -134,7 +190,6 @@ EOF
 
 # Older versions of this script kept the pool in a service of its own, which
 # never mined again after a reboot. Remove it, so that one service does the job.
-OLD_UNIT=/etc/systemd/system/pcoin-poolminer.service
 if [ -f "$OLD_UNIT" ]; then
     systemctl disable --now pcoin-poolminer >/dev/null 2>&1 || true
     rm -f "$OLD_UNIT" /etc/pcoin/poolminer.conf

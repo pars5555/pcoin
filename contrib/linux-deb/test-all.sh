@@ -149,6 +149,10 @@ supervise() {   # for $1 seconds of the fake clock
         "$SH" "$DIR/pcoin-miner-supervisor" > "$M/log" 2>&1
 }
 mine() { copy mine.sh; on env "$@" "$SH" "$M/mine.sh" > "$M/out" 2>&1; }
+wizard() {      # stands in for pcoin-setup, which has its own tests below
+    printf '#!/bin/sh\ntouch "%s"\n' "$M/wizard-ran" > "$M/opt/pcoin/bin/pcoin-setup"
+    chmod +x "$M/opt/pcoin/bin/pcoin-setup"
+}
 setup() { copy pcoin-setup; printf '%s\n' "$@" | on "$SH" "$M/pcoin-setup" > "$M/out" 2>&1; }
 
 # --- what to look at ---------------------------------------------------------
@@ -246,7 +250,7 @@ X
 # --- mine.sh -----------------------------------------------------------------
 case_11_mine() {
     machine; installed; old_unit $POOL; conf "$LEGACY"
-    mine ADDRESS="$KEY" THREADS=3
+    mine POOL=$POOL ADDRESS="$KEY" THREADS=3
     ck "mine.sh: writes the pool, the address and the threads into miner.conf" \
         eval 'has "POOL_URL=$POOL" && has "PAYOUT_ADDRESS=$KEY" && has THREADS=3'
     ck "mine.sh: enables and starts pcoin-miner" eval 'asked "enable pcoin-miner" && asked "restart pcoin-miner"'
@@ -265,33 +269,64 @@ case_12_mine_new_pc() {
     echo "cp $M/bin/bitcoin-cli $DIR/pcoin-miner-supervisor $M/opt/pcoin/bin/
 printf 'PAYOUT_ADDRESS=$KEY\nTHREADS=5\nPOOL_URL=\n' > $M/etc/pcoin/miner.conf" > "$M/installer"
     echo > "$M/tty"         # Enter at every question
+    cp -r "$M" "$M.pool"
     mine
-    ck "mine.sh on a new PC: turns the wizard's solo setup into pool mining" \
+    ck "mine.sh on a new PC: Enter means solo, as the wizard set it up" \
+        eval 'has POOL_URL= && has "PAYOUT_ADDRESS=$KEY" && has THREADS=5 && asked "restart pcoin-miner"'
+    ck "mine.sh: and says so" printed 'mines alone'
+    M=$M.pool; sed -i "s|^M=.*|M=$M|" "$M"/bin/*; sed -i "s|${M%.pool}/|$M/|g" "$M/installer"
+    mine POOL=$POOL
+    ck "mine.sh on a new PC: with a pool, turns the wizard's solo setup into pool mining" \
         eval 'has "POOL_URL=$POOL" && has "PAYOUT_ADDRESS=$KEY" && has THREADS=5'
+}
+case_16_mine_which_pool() {
+    machine; installed; conf "$KEY" other.example:4444; echo > "$M/tty"
+    mine
+    ck "mine.sh: Enter keeps the pool that is set" has POOL_URL=other.example:4444
+    machine; installed; conf "$KEY"; old_unit $POOL; echo > "$M/tty"
+    mine
+    ck "mine.sh: Enter keeps the pool of an old mine.sh" has "POOL_URL=$POOL"
+    machine; installed; conf "$KEY" $POOL; old_unit $POOL
+    mine POOL=solo
+    ck "mine.sh: solo takes the pool out of the settings" eval 'has POOL_URL= && has "PAYOUT_ADDRESS=$KEY"'
+    ck "mine.sh: solo removes the old unit too" \
+        eval 'asked "disable --now pcoin-poolminer" && [ ! -e "$M/etc/systemd/system/pcoin-poolminer.service" ]'
+    machine; installed; wizard
+    mine POOL=solo
+    ck "mine.sh: solo on a PC that was never set up starts the wizard" [ -e "$M/wizard-ran" ]
+    local p
+    for p in pool.example.com pool.example.com: :3333 pool.example.com:33x3 'a b:3333' 'x;reboot:1'; do
+        machine; installed; echo other.example:4444 > "$M/tty"
+        mine POOL="$p" ADDRESS="$KEY" THREADS=3
+        ck "mine.sh: does not take '$p' for a pool, and asks" has POOL_URL=other.example:4444
+    done
+    machine; installed
+    mine POOL=stratum+tcp://other.example:4444 ADDRESS="$KEY" THREADS=3
+    ck "mine.sh: takes a stratum+tcp:// address" has POOL_URL=other.example:4444
 }
 case_13_mine_addresses() {
     local a
     for a in "$PQ" "$SHORT" "$SCRIPT" "$TAPROOT" "$LEGACY" "$FUTURE" "$ANCHOR" nonsense; do
         machine; installed; echo "$KEY" > "$M/tty"
-        mine ADDRESS="$a" THREADS=3
+        mine POOL=$POOL ADDRESS="$a" THREADS=3
         ck "mine.sh: refuses ${a:0:8}, ${#a} characters, and asks again" \
             eval 'pays "$KEY" && not grep -rq -- "$a" "$M/etc" "$M/calls"'
     done
     machine; installed; world <<< 'TIP=24010 PQ=true'
-    mine ADDRESS="$PQ" THREADS=3
+    mine POOL=$POOL ADDRESS="$PQ" THREADS=3
     ck "mine.sh: accepts pc1z when the rules are active" pays "$PQ"
 }
 case_14_mine_refused() {
     machine; installed
     world <<< 'STATE=refused STATUS="pool refused this address: This pool is closed to NEW miners"'
-    mine ADDRESS="$KEY" THREADS=3
+    mine POOL=$POOL ADDRESS="$KEY" THREADS=3
     ck "mine.sh: shows the pool's reason and does not claim to mine" \
         eval 'printed "closed to NEW miners" && not printed "MINING.*pool="'
 }
 case_15_mine_old_package() {
     machine; installed
     echo '# solo only' > "$M/opt/pcoin/bin/pcoin-miner-supervisor"
-    mine ADDRESS="$KEY" THREADS=3
+    mine POOL=$POOL ADDRESS="$KEY" THREADS=3
     ck "mine.sh: asks for an upgrade when the service cannot use a pool" \
         eval 'printed "too old for pool mining" && [ ! -e "$M/etc/pcoin/miner.conf" ]'
 }

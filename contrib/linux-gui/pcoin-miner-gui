@@ -516,9 +516,12 @@ class Win(Gtk.ApplicationWindow):
 
         prow3 = Gtk.Box(spacing=6)
         prow3.set_margin_top(7)
-        for name, url in (("pool.pc.am", "pool.pc.am:3333"),
-                          ("pool2.pc.am", "pool2.pc.am:3333"),
-                          ("solo", "")):
+        # Pools that take new miners; both answered on 22 December 2026. Our own
+        # two refuse new addresses since 5 December. Whoever mines there already
+        # can type the address. The current list: https://pc.am/mining/#pools
+        for name, url in (("solo", ""),
+                          ("ChatLab", "pcoin.chatlab.rocks:3333"),
+                          ("Rabid Mining", "pcn.rabidmining.com:6333")):
             preset = Gtk.Button(label=name)
             preset.add_css_class("ghost")
             preset.connect("clicked", self._pool_preset, url)
@@ -866,7 +869,14 @@ class App(Gtk.Application):
 
         for cls in ("on", "off", "sync"):
             win.pill.remove_css_class(cls)
-        if mining:
+        # "mining" only means that the threads exist. They stay up, idle, while a
+        # pool is unreachable or refuses this address; poolstate tells the truth.
+        state = miner.get("poolstate")
+        nowork = bool(mining and state and state != "mining")
+        if nowork:
+            win.pill.add_css_class("sync")
+            win.pill.set_text("NO WORK")
+        elif mining:
             win.pill.add_css_class("on")
             win.pill.set_text("MINING")
         elif ibd:
@@ -881,7 +891,18 @@ class App(Gtk.Application):
         win.rows["CPU ceiling"].set_text(
             "-" if qcores is None
             else "%.0f%% of this PC" % share_pct(qcores))
-        win.rows["Pool"].set_text(conf.get("POOL_URL") or "solo")
+        wanted = conf.get("POOL_URL") or ""
+        if wanted and mining and miner.get("pool") is False:
+            # The service mines alone while the pool gives no work.
+            win.rows["Pool"].set_text("solo until %s gives work" % wanted)
+        else:
+            win.rows["Pool"].set_text(wanted or "solo")
+        if not win.busy:
+            if nowork:
+                win.phint.set_text("The pool gives no work: %s"
+                                   % (miner.get("poolstatus") or state))
+            elif win.phint.get_text().startswith("The pool gives no work"):
+                win.phint.set_text("")
         # Never overwrite what someone is typing.
         if not win.busy and not win.pool_entry.has_focus():
             current = conf.get("POOL_URL") or ""
