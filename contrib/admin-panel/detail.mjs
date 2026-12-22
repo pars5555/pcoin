@@ -105,11 +105,13 @@ async function renderMarket(c) {
   const d = sum.data, l = d.ladder || {}, st = state.ok ? state.data : {},
         g = gate.ok ? gate.data : null;
   const open = !!(g && g.open);
+  const merged = !!(g && g.open === false && g.divergencePct == null
+    && typeof g.reason === 'string' && /exchange\.pc\.am/i.test(g.reason));
   const capped = l.askCapUsd && l.marginalPrice >= l.askCapUsd - 1e-9;
 
   const body = tiles([
     ['Ask price', USD(l.marginalPrice, 6)],
-    ['Sale gate', g ? (open ? '<span class="ok">OPEN</span>' : '<span class="bad">CLOSED</span>') : DASH],
+    ['Sale gate', g ? (open ? '<span class="ok">OPEN</span>' : merged ? '<span class="muted">MERGED</span>' : '<span class="bad">CLOSED</span>') : DASH],
     ['Sellable now', N(l.sellableNowPcn, 0) + ' <span class="muted" style="font-size:14px">PCN</span>'],
     ['Hot wallet', d.float
       ? N(d.float.hotWalletPcn, 0) + ' <span class="muted" style="font-size:14px">PCN</span>' : DASH],
@@ -146,9 +148,9 @@ async function renderMarket(c) {
       : '')) +
 
   (g ? card('Sale gate', kv([
-    ['Selling', open ? '<span class="ok">OPEN</span>' : '<span class="bad">CLOSED</span>'],
-    ['Divergence', PCT(g.divergencePct, 2),
-      'of a ' + esc(String(d.settings?.maxDivergencePct ?? '?')) + '% limit'],
+    ['Selling', open ? '<span class="ok">OPEN</span>' : merged ? '<span class="muted">MERGED → exchange.pc.am</span>' : '<span class="bad">CLOSED</span>'],
+    ['Divergence', merged ? '<span class="muted">n/a (merged)</span>' : PCT(g.divergencePct, 2),
+      merged ? esc(g.reason) : 'of a ' + esc(String(d.settings?.maxDivergencePct ?? '?')) + '% limit'],
     ['Buyback', YN(st.buybackOpen, 'open', 'closed')],
   ]) + note(
     'Divergence is how far the posted ask has drifted above the pool: ' +
@@ -197,7 +199,7 @@ async function renderMarket(c) {
     ['Snapshot taken', when(d.at), agoIso(d.at)],
   ]));
 
-  return { status: open ? 'ok' : 'bad', body };
+  return { status: (open || merged) ? 'ok' : 'bad', body };
 }
 
 // -- wpcnpay ----------------------------------------------------------------

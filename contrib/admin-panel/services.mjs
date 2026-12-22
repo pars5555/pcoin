@@ -73,13 +73,20 @@ export async function collect() {
     const s = { slug: 'market', name: 'market.pc.am', host: '178.105.178.27', rows: [], notes: [] };
     if (mkt.ok) {
       const d = mkt.data, l = d.ladder || {}, b = d.backing, f = d.float, o = d.orders;
-      s.status = (gate.ok && gate.data.open) ? 'ok' : 'bad';
+      const gateMerged = !!(gate.ok && gate.data.open === false
+        && gate.data.divergencePct == null
+        && typeof gate.data.reason === 'string'
+        && /exchange\.pc\.am/i.test(gate.data.reason));
+      s.status = (gate.ok && (gate.data.open || gateMerged)) ? 'ok' : 'bad';
       s.rows.push(['Ask price', '$' + num(l.marginalPrice, 6),
         l.askCapUsd && l.marginalPrice >= l.askCapUsd - 1e-9
           ? 'held at the cap (rung $' + num(l.rungMarginalPrice, 6) + ')' : '']);
-      if (gate.ok) s.rows.push(['Sale gate', gate.data.open ? 'OPEN' : 'CLOSED',
-        'divergence ' + num(gate.data.divergencePct) + '% of ' +
-        (d.settings?.maxDivergencePct ?? '?') + '% limit']);
+      if (gate.ok) s.rows.push(['Sale gate',
+        gate.data.open ? 'OPEN' : (gateMerged ? 'MERGED' : 'CLOSED'),
+        gateMerged
+          ? 'direct buying moved to exchange.pc.am (SSO & order history active)'
+          : 'divergence ' + num(gate.data.divergencePct) + '% of ' +
+            (d.settings?.maxDivergencePct ?? '?') + '% limit']);
       s.rows.push(['Available to buy', or(num(l.sellableNowPcn, 0)) + ' PCN',
         num(l.remainingPcn, 0) + ' on the ladder, ' + or(num(l.deliverablePcn, 0)) + ' deliverable']);
       s.rows.push(['Hot wallet', f ? num(f.hotWalletPcn, 2) + ' PCN' : 'unreadable',
@@ -107,6 +114,7 @@ export async function collect() {
         sellableNowPcn: l.sellableNowPcn ?? null,
         hotWalletPcn: f ? f.hotWalletPcn : null,
         gateOpen: gate.ok ? !!gate.data.open : null,
+        gateMerged,
         divergencePct: gate.ok ? gate.data.divergencePct : null,
         maxDivergencePct: d.settings?.maxDivergencePct ?? null,
         // true = the backing figure is a number somebody typed, not one measured

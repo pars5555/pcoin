@@ -34,8 +34,11 @@ import { jobsPage, loadJobs, EXPECTED } from './jobs.mjs';
 import { overviewPage } from './overview.mjs';
 import { dependenciesPage, loadDependencies } from './dependencies.mjs';
 import { reserveMovesPage, reserveMovesAction } from './reserve-moves.mjs';
-import { pcnaibotPage, pcnaibotAction, PCNAIBOT_SECTIONS } from './pcnaibot.mjs';
-import { aiPage } from './ai.mjs';
+import { pcnaibotPage, pcnaibotAction, PCNAIBOT_SECTIONS, fetchLiveOonaChatModels } from './pcnaibot.mjs';
+import {
+  aiPage, aiPendingStatus, parseGroupAnswerConfigForm,
+  parseGroupAnswerPromptForm, MODEL_ID_RE,
+} from './ai.mjs';
 import { exchangesPage } from './exchanges.mjs';
 import { approvalsPage } from './approvals.mjs';
 import { wrapdeskPage, wrapdeskState, wrapdeskWork, wrapReqNoFn, markReleased, sendWrap, refundWrap, CLOSED_FILE } from './wrapdesk.mjs';
@@ -52,6 +55,7 @@ import { exchangeSection, exchangeCall } from './exchange.mjs';
 import { needsYou, needsYouCard } from './needs-you.mjs';
 import { programsPage, programsData, programsAction } from './programs.mjs';
 import { reportsPage, loadReports, saveReports, answeredReplies } from './reports.mjs';
+import { contactsPage, loadContacts, saveContacts, mergeContacts, applyContactAction } from './contacts.mjs';
 import { cachedVerdicts, verdictCell, vtKey } from './virustotal.mjs';
 import { CONFIRM_CSS, CONFIRM_JS } from './confirm-modal.mjs';
 
@@ -228,6 +232,10 @@ async function releaseScans() {
 }
 
 // ── pages ──────────────────────────────────────────────────────────────────
+const AI_UI_JS = (() => {
+  try { return readFileSync(new URL('./ai-ui.js', import.meta.url), 'utf8'); }
+  catch { return ''; }
+})();
 const NAV = [
   // Grouped by what the owner is looking after, not by which host runs it
   // (admin.pc.am, 2026-09-24). Every subsystem is one click from here, and
@@ -254,12 +262,13 @@ const NAV = [
                      ['releases', '\u{1F4E6} Releases & scans']]],
   ['Operations',    [['jobs', '\u{1F553} Scheduled jobs'],
                      ['approvals', '\u2705 Approvals'],
-                     ['ai', '\u{1F916} AI activity'],
+                     ['ai', '\u{1F916} AI & Auto-replies'],
                      ['telegram', '\u{1F4AC} Telegram'],
                      ['exchanges', '\u{1F4B1} Exchange listings'],
                      ['dependencies', '\u{1F517} Dependencies']]],
   ['Work',          [['programs', '\u{1F381} Programs'],
                      ['tasks', '\u{1F4CB} Tasks'],
+                     ['contacts', '\u{1F4E9} Contacts'],
                      ['user-reports', '\u{1F41E} User reports']]],
   ['Settings',      [['security', '\u{1F512} Security (2FA)'],
                      ['vault', '\u{1F511} Vault commands']]],
@@ -560,9 +569,25 @@ const codePage = (ticket, msg = '') => shell('Two-factor', `
 </div>`, null);
 
 // ── request handling ───────────────────────────────────────────────────────
-const readBody = req => new Promise(resolve => {
-  let b = ''; req.on('data', c => { b += c; if (b.length > 1e5) req.destroy(); });
-  req.on('end', () => resolve(new URLSearchParams(b)));
+const readBody = (req, limit = 1e5) => new Promise((resolve, reject) => {
+  let n = 0;
+  let over = false;
+  const chunks = [];
+  req.on('data', c => {
+    if (over) return;
+    n += c.length;
+    if (n > limit) {
+      over = true;
+      reject(new Error('request body too large'));
+      req.destroy();
+      return;
+    }
+    chunks.push(c);
+  });
+  req.on('end', () => {
+    if (!over) resolve(new URLSearchParams(Buffer.concat(chunks).toString('utf8')));
+  });
+  req.on('error', e => { if (!over) reject(e); });
 });
 
 const cookies = req => Object.fromEntries(
@@ -640,7 +665,7 @@ async function handle(req, res) {
       return res.end('not found\n');
     }
     let payload;
-    try { payload = await readJson(req); }
+    try { payload = await readJson(req, kind === 'ai' ? 2 * 1024 * 1024 : 512 * 1024); }
     catch (e) {
       res.writeHead(400, { 'content-type': 'text/plain' });
       return res.end('bad payload: ' + e.message + '\n');
@@ -668,7 +693,8 @@ async function handle(req, res) {
       // reach the gate host and the gate never accepts an inbound connection.
       const c = loadControls();
       if ((payload.ack && Array.isArray(payload.ack))
-          || (payload.announced && Array.isArray(payload.announced))) {
+          || (payload.announced && Array.isArray(payload.announced))
+          || (payload.ai_acks && typeof payload.ai_acks === 'object')) {
         for (const d of (c.decisions || [])) {
           if (Array.isArray(payload.ack) && payload.ack.includes(d.id)) d.applied = true;
         }
@@ -676,8 +702,36 @@ async function handle(req, res) {
         // offer it again -- see markAnnounced() for why this is the second
         // guard rather than the only one.
         const n = Array.isArray(payload.announced) ? markAnnounced(c, payload.announced) : 0;
+        let aiAckCount = 0;
+        if (payload.ai_acks && typeof payload.ai_acks === 'object') {
+          const aa = payload.ai_acks;
+          const nowIso = new Date().toISOString();
+          if (aa.config_rev && c.group_answer_config && c.group_answer_config.rev === String(aa.config_rev)) {
+            c.group_answer_config.applied = true;
+            c.group_answer_config.applied_at = nowIso;
+            aiAckCount++;
+          }
+          if (aa.prompt_rev && c.group_answer_prompt && c.group_answer_prompt.rev === String(aa.prompt_rev)) {
+            c.group_answer_prompt.applied = true;
+            c.group_answer_prompt.applied_at = nowIso;
+            // Drop the 100KB+ prompt copy from controls.json once applied; the host
+            // already pushed the updated prompt into ai.json before sending ai_acks.
+            delete c.group_answer_prompt.prompt;
+            aiAckCount++;
+          }
+          if (aa.test_id && c.group_answer_test && c.group_answer_test.id === String(aa.test_id)) {
+            c.group_answer_test.applied = true;
+            c.group_answer_test.applied_at = nowIso;
+            aiAckCount++;
+          }
+          if (aa.refresh_id && c.group_answer_refresh_models && c.group_answer_refresh_models.id === String(aa.refresh_id)) {
+            c.group_answer_refresh_models.applied = true;
+            c.group_answer_refresh_models.applied_at = nowIso;
+            aiAckCount++;
+          }
+        }
         saveControls(c);
-        return ok(`acknowledged ${(payload.ack || []).length}, announced ${n}`);
+        return ok(`acknowledged ${(payload.ack || []).length}, announced ${n}, ai_acks ${aiAckCount}`);
       }
       // THE WRAP DESK'S ANNOUNCEMENTS RIDE ON THIS EXISTING PULL. There is no
       // SSH between this host and the gate in either direction, so a response
@@ -697,6 +751,14 @@ async function handle(req, res) {
       return res.end(JSON.stringify({
         decisions: (c.decisions || []).filter(d => !d.applied),
         agents: c.agents || {},
+        group_answer_config: (c.group_answer_config && !c.group_answer_config.applied)
+          ? c.group_answer_config : null,
+        group_answer_prompt: (c.group_answer_prompt && !c.group_answer_prompt.applied)
+          ? c.group_answer_prompt : null,
+        group_answer_test: (c.group_answer_test && !c.group_answer_test.applied)
+          ? c.group_answer_test : null,
+        group_answer_refresh_models: (c.group_answer_refresh_models && !c.group_answer_refresh_models.applied)
+          ? c.group_answer_refresh_models : null,
         announce: announce.items,
         announce_backlog: announce.backlog,
         announce_loud_at: BACKLOG_LOUD_AT,
@@ -783,6 +845,13 @@ async function handle(req, res) {
       }
       saveReports(DATA, rows);
       return ok(`filed ${added} new, ${incoming.length - added} already known`);
+    }
+
+    if (kind === 'contacts') {
+      const existing = loadContacts(DATA);
+      const { state, added, updated } = mergeContacts(existing, payload, who);
+      saveContacts(DATA, state);
+      return ok(`contacts synced: ${added} new, ${updated} updated, ${state.items.length} total, spamCount=${state.spamCount ?? 'unknown'}`);
     }
 
     res.writeHead(404, { 'content-type': 'text/plain' });
@@ -1251,12 +1320,94 @@ async function handle(req, res) {
       approvalsPage(loadApprovals(), loadControls())));
   }
 
+  if (sub === '/ai-ui.js' && req.method === 'GET') {
+    res.writeHead(200, {
+      'content-type': 'application/javascript; charset=utf-8',
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+    });
+    return res.end(AI_UI_JS);
+  }
+
+  if (sub === '/ai/status' && req.method === 'GET') {
+    res.writeHead(200, {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+    });
+    return res.end(JSON.stringify(aiPendingStatus(loadAiFile(), loadControls())));
+  }
+
   if (sub === '/ai' && req.method === 'POST') {
-    const form = await readBody(req);
+    const form = await readBody(req, 1024 * 1024);
+    const action = String(form.get('action') || '').trim();
+    const c = loadControls();
+
+    if (action === 'save_config') {
+      const parsed = parseGroupAnswerConfigForm(form);
+      if (!parsed.ok) {
+        return send(res, 400, shell2('ai', 'AI & Auto-replies',
+          aiPage(loadAiFile(), loadJobsFile(), c, { base: BASE, flash: { kind: 'bad', text: parsed.error } })));
+      }
+      c.group_answer_config = {
+        rev: randomBytes(6).toString('hex'),
+        at: new Date().toISOString(),
+        by: 'admin-panel',
+        applied: false,
+        ...parsed.config,
+      };
+      saveControls(c);
+      return send(res, 303, '', { location: BASE + '/ai?saved=config#ga-models' });
+    }
+
+    if (action === 'save_prompt') {
+      const parsed = parseGroupAnswerPromptForm(form);
+      if (!parsed.ok) {
+        return send(res, 400, shell2('ai', 'AI & Auto-replies',
+          aiPage(loadAiFile(), loadJobsFile(), c, { base: BASE, flash: { kind: 'bad', text: parsed.error } })));
+      }
+      c.group_answer_prompt = {
+        rev: randomBytes(6).toString('hex'),
+        at: new Date().toISOString(),
+        by: 'admin-panel',
+        applied: false,
+        prompt: parsed.prompt,
+      };
+      saveControls(c);
+      return send(res, 303, '', { location: BASE + '/ai?saved=prompt#ga-prompt' });
+    }
+
+    if (action === 'test_model') {
+      const model = String(form.get('test_model') || '').trim();
+      if (!model || !MODEL_ID_RE.test(model)) {
+        return send(res, 400, shell2('ai', 'AI & Auto-replies',
+          aiPage(loadAiFile(), loadJobsFile(), c, { base: BASE, flash: { kind: 'bad', text: 'Invalid model ID to test.' } })));
+      }
+      c.group_answer_test = {
+        id: randomBytes(6).toString('hex'),
+        at: new Date().toISOString(),
+        by: 'admin-panel',
+        applied: false,
+        model,
+      };
+      saveControls(c);
+      return send(res, 303, '', { location: BASE + '/ai?saved=test#ga-models' });
+    }
+
+    if (action === 'refresh_models') {
+      c.group_answer_refresh_models = {
+        id: randomBytes(6).toString('hex'),
+        at: new Date().toISOString(),
+        by: 'admin-panel',
+        applied: false,
+      };
+      saveControls(c);
+      return send(res, 303, '', { location: BASE + '/ai?saved=refresh#ga-models' });
+    }
+
     const key = String(form.get('agent') || '').slice(0, 40);
     const want = String(form.get('state') || '');
     if (key && (want === 'on' || want === 'off')) {
-      const c = loadControls();
       c.agents = c.agents || {};
       // Recorded as a WISH. The page renders it as "requested" until the agent's
       // own report says the change actually took -- an off switch that shows OFF
@@ -1264,8 +1415,7 @@ async function handle(req, res) {
       c.agents[key] = { enabled: want === 'on', at: new Date().toISOString(), by: 'admin-panel' };
       saveControls(c);
     }
-    res.writeHead(302, { location: 'ai' });
-    return res.end();
+    return send(res, 303, '', { location: BASE + '/ai' });
   }
 
   if (sub === '/exchanges') {
@@ -1274,13 +1424,45 @@ async function handle(req, res) {
   }
 
   if (sub === '/ai') {
-    return send(res, 200, shell2('ai', 'AI activity',
-      aiPage(loadAiFile(), loadJobsFile(), loadControls())));
+    const saved = url.searchParams.get('saved');
+    const savedMsg = {
+      config: 'Models & auto-reply settings queued — applying to 178.105.178.27 within ~15 seconds.',
+      prompt: 'System prompt update queued — backing up and writing /opt/pcoin-answer/prompt.md within ~15 seconds.',
+      test: 'Live model probe queued — running against OonaCode on 178.105.178.27 (~15 seconds).',
+      refresh: 'Live model catalog refresh queued — fetching /v1/models on 178.105.178.27 (~15 seconds).',
+    }[saved];
+    const flash = savedMsg ? { kind: 'ok', text: savedMsg } : null;
+    // Fetch fresh OonaCode chat/text models on every page load (non-fatal fallback to 178.105.178.27 feed).
+    const liveCatalog = await fetchLiveOonaChatModels(upstreamCreds()).catch(() => null);
+    return send(res, 200, shell2('ai', 'AI & Auto-replies',
+      aiPage(loadAiFile(), loadJobsFile(), loadControls(), { base: BASE, flash, liveCatalog })));
   }
 
   if (sub === '/jobs') {
     return send(res, 200, shell2('jobs', 'Scheduled jobs',
       jobsPage(DATA)));
+  }
+
+  if (sub === '/contacts' && req.method === 'POST') {
+    const form = await readBody(req);
+    const id = form.get('id');
+    const action = form.get('action');
+    const ret = String(form.get('return') || '');
+    const safeRet = ret.startsWith(BASE + '/contacts') && !ret.startsWith('//') ? ret : (BASE + '/contacts');
+    const state = loadContacts(DATA);
+    if (!state.unreadable) {
+      saveContacts(DATA, applyContactAction(state, { id, action }));
+    }
+    return send(res, 303, '', { location: safeRet });
+  }
+
+  if (sub === '/contacts') {
+    return send(res, 200, shell2('contacts', 'Contacts',
+      contactsPage(DATA, BASE, {
+        filter: url.searchParams.get('filter') || 'all',
+        q: url.searchParams.get('q') || '',
+        showSpam: url.searchParams.get('spam') === '1',
+      })));
   }
 
   if (sub === '/user-reports' && req.method === 'POST') {

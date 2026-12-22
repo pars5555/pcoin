@@ -19,6 +19,7 @@
 import { randomBytes } from 'node:crypto';
 import { esc, card, note, tbl, tiles, failed, DASH } from './ui.mjs';
 import { codeOnce } from './send.mjs';
+import { AI_PAGE_CSS, safeJsonScript, MODEL_ID_RE } from './ai.mjs';
 
 const usd = (micro, dp = 2) => (typeof micro === 'number' && isFinite(micro))
   ? '$' + (micro / 1e6).toLocaleString('en-US', { minimumFractionDigits: dp, maximumFractionDigits: dp }) : DASH;
@@ -55,13 +56,52 @@ const tabsBar = (base, section) => `<div class="xtabs sub" style="margin-bottom:
 const flashOf = (result) => (result && result.flash
   ? `<div class="card" style="border-left:3px solid ${result.bad ? 'var(--red)' : 'var(--green)'}"><p class="${result.bad ? 'bad' : 'ok'}">${esc(result.flash)}</p></div>` : '');
 
+export async function fetchLiveOonaChatModels(creds) {
+  const r = await call(creds, '/admin/chat-models', null, 8000);
+  if (!r.ok || !r.data) return null;
+  return r.data;
+}
+
 // ---- actions --------------------------------------------------------------------------------
 
 async function saveSettings(creds, body, what) {
-  // A new chat model is tested live by the bot (5-20 s), hence the longer wait.
-  const r = await call(creds, '/admin/settings', body, 60000);
+  // Newly added chat models are tested live by the bot (parallel, 5-25 s), hence the longer wait.
+  const r = await call(creds, '/admin/settings', body, 120000);
   if (!r.ok) return { bad: true, flash: `${what} not saved: ${r.error}.` };
   return { flash: `${what} saved.` };
+}
+
+function parseChatModelsFromForm(form) {
+  let raw = [];
+  const mj = String(form.get('models_json') || '').trim();
+  if (mj) {
+    try {
+      const parsed = JSON.parse(mj);
+      if (Array.isArray(parsed)) raw = parsed;
+      else return { ok: false, error: 'Malformed models_json payload' };
+    } catch {
+      return { ok: false, error: 'Malformed models_json payload' };
+    }
+  } else {
+    const plain = String(form.get('models_text') || '').trim();
+    if (plain) {
+      raw = plain.split(/[\s,]+/);
+    } else {
+      const m1 = String(form.get('chatModel') || '').trim();
+      const m2 = String(form.get('chatModelFallback') || '').trim();
+      if (m1) raw.push(m1);
+      if (m2) raw.push(m2);
+    }
+  }
+  const models = [];
+  for (const item of raw) {
+    const id = String(item || '').trim();
+    if (!id) continue;
+    if (!MODEL_ID_RE.test(id)) return { ok: false, error: `Invalid model ID "${id.slice(0, 40)}"` };
+    if (!models.includes(id) && models.length < 9) models.push(id);
+  }
+  if (!models.length) return { ok: false, error: 'Select at least 1 primary model' };
+  return { ok: true, models };
 }
 
 export async function pcnaibotAction(form, { verifyCode, creds }) {
@@ -69,8 +109,13 @@ export async function pcnaibotAction(form, { verifyCode, creds }) {
   const g = (k) => String(form.get(k) ?? '');
 
   if (kind === 'chat') {
+    const parsedModels = parseChatModelsFromForm(form);
+    if (!parsedModels.ok) return { bad: true, flash: `Chat agent settings not saved: ${parsedModels.error}.` };
     const body = {
-      chatModel: g('chatModel'), chatPerHour: g('chatPerHour'), chatDailyBudget: g('chatDailyBudget'),
+      chatModels: parsedModels.models,
+      chatModel: parsedModels.models[0],
+      chatModelFallback: parsedModels.models[1] || '',
+      chatPerHour: g('chatPerHour'), chatDailyBudget: g('chatDailyBudget'),
       chatMaxChars: g('chatMaxChars'), historyMax: g('historyMax'),
     };
     // The instructions travel only with their own form; the model form leaves them alone.
@@ -103,10 +148,12 @@ export async function pcnaibotAction(form, { verifyCode, creds }) {
     }, 'Gift and invite settings');
   }
   if (kind === 'test-chat') {
-    const r = await call(creds, '/admin/test-chat', { model: g('model') }, 60000);
+    const model = g('model').trim();
+    if (!model || !MODEL_ID_RE.test(model)) return { bad: true, flash: 'Enter a valid model ID to test.' };
+    const r = await call(creds, '/admin/test-chat', { model }, 60000);
     if (!r.ok) return { bad: true, flash: `Test failed: ${r.error}.` };
-    return r.data.ok === true ? { flash: `${g('model')} answered with a tool call — it can run the studio.` }
-      : { bad: true, flash: `${g('model')} did not propose anything (${r.data.why || 'no tool call'}).` };
+    return r.data.ok === true ? { flash: `${model} answered with a tool call — it can run the studio.` }
+      : { bad: true, flash: `${model} did not propose anything (${r.data.why || 'no tool call'}).` };
   }
   if (kind === 'refund') {
     if (!codeOnce(form.get('code'), verifyCode)) return { bad: true, flash: 'Wrong or reused authenticator code. Nothing was refunded.' };
@@ -269,11 +316,43 @@ function healthLine(h, model) {
 }
 
 async function chatPage({ base, creds, query }) {
-  const [st, us] = await Promise.all([call(creds, '/admin/settings'), call(creds, '/admin/users')]);
+  // Always fetch fresh from OonaCode /v1/models on every page load (?fresh=1).
+  const [st, us] = await Promise.all([call(creds, '/admin/settings?fresh=1', null, 20000), call(creds, '/admin/users')]);
   if (!st.ok) return failed('the chat agent settings', st.error);
   const { settings: s, defaults: d, choices: c, chatHealth: h } = st.data;
   const users = us.ok ? us.data.users || [] : [];
   const prompt = s.chatPrompt || d.chatPrompt;
+
+  // Ordered priority chain: primary + all unique fallbacks (up to 9).
+  const selectedModels = [];
+  const addSel = (m) => {
+    const id = String(m || '').trim();
+    if (id && !selectedModels.includes(id) && selectedModels.length < 9) selectedModels.push(id);
+  };
+  addSel(s.chatModel);
+  if (Array.isArray(s.chatModelFallbacks) && s.chatModelFallbacks.length) {
+    for (const fb of s.chatModelFallbacks) addSel(fb);
+  } else if (s.chatModelFallback) {
+    addSel(s.chatModelFallback);
+  }
+
+  // Strictly OonaCode API chat/text catalog (no hardcoded fallback list).
+  const catalog = Array.isArray(c.chatCatalog) && c.chatCatalog.length
+    ? c.chatCatalog
+    : (Array.isArray(c.chat) ? c.chat.map((id) => ({ id, label: id, available: true })) : []);
+
+  const catalogBadge = c.chatSource === 'live'
+    ? `Live from OonaCode API (${catalog.length} chat/text models \u00B7 fetched fresh on page load)`
+    : c.chatSource === 'cached'
+      ? `OonaCode API unreachable (${c.chatError || 'error'}) \u2014 showing cached ${catalog.length} models`
+      : `OonaCode API returned no models (${c.chatError || 'check OONACODE_KEY'})`;
+
+  const pickerState = {
+    catalog,
+    selected: selectedModels,
+    pending: false,
+    statusUrl: '',
+  };
 
   const pvChat = query && query.get('pv_chat');
   let preview = '';
@@ -286,31 +365,82 @@ async function chatPage({ base, creds, query }) {
       : failed('the preview', p.error);
   }
 
-  return card('Model', `
-      <form method="POST" action="${base}/pcnaibot/chat" autocomplete="off">
+  return AI_PAGE_CSS
+    + card('Chat Models & Fallback Priority', `
+      <div class="ga-section-head">
+        <span>Primary health: <code>${esc(s.chatModel)}</code> &mdash; ${healthLine(h, s.chatModel)}</span>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <span class="${c.chatSource === 'live' ? 'ok' : 'warn'} small">${esc(catalogBadge)}</span>
+          <a href="${esc(base)}/pcnaibot/chat" class="ghost small" style="padding:4px 10px;border:1px solid var(--border);border-radius:6px;text-decoration:none">\u21BB Refresh from OonaCode</a>
+        </div>
+      </div>
+      ${c.chatError ? `<div class="ga-flash warn-f">OonaCode /v1/models fetch warning: ${esc(c.chatError)}</div>` : ''}
+      <form method="POST" action="${esc(base)}/pcnaibot/chat" id="ga-config-form" autocomplete="off">
         <input type="hidden" name="form" value="chat">
-        <p><label>Chat model (free for users) <select name="chatModel">${(c.chat || []).map((m) => opt(m, s.chatModel, m)).join('')}</select></label>
-          ${healthLine(h, s.chatModel)}</p>
-        <p><label>If the chat model fails, fall back to <select name="chatModelFallback"><option value=""${s.chatModelFallback ? '' : ' selected'}>(no fallback)</option>${(c.chat || []).map((m) => opt(m, s.chatModelFallback, m)).join('')}</select></label></p>
-        <p><label>Messages per user per hour <input name="chatPerHour" type="number" min="1" max="10000" value="${esc(s.chatPerHour)}" style="width:6em"></label>
-          <label>Free chat messages per day, whole bot <input name="chatDailyBudget" type="number" min="0" max="1000000" value="${esc(s.chatDailyBudget)}" style="width:8em"></label></p>
-        <p><label>Longest message (characters) <input name="chatMaxChars" type="number" min="100" max="10000" value="${esc(s.chatMaxChars)}" style="width:7em"></label>
-          <label>Conversation remembered (messages) <input name="historyMax" type="number" min="2" max="100" value="${esc(s.historyMax)}" style="width:5em"></label></p>
-        <button type="submit">Save</button>
+        <input type="hidden" name="models_json" id="ga-models-json" value="${esc(JSON.stringify(selectedModels))}">
+
+        <div class="model-picker">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+            <strong>Chat models priority (free for users)</strong>
+            <span id="ga-model-count" class="muted small"></span>
+          </div>
+          <div id="ga-model-chips" class="model-order-chips" aria-label="Chat model execution order"></div>
+          <input type="search" id="ga-model-search" placeholder="Search models: id, name, provider\u2026" autocomplete="off">
+          <select id="ga-model-select" multiple size="9" class="model-multiselect"></select>
+          <div class="model-picker-custom">
+            <input id="ga-model-custom" type="text" placeholder="Add custom model ID\u2026">
+            <button type="button" id="ga-model-add" class="ghost" style="padding:6px 14px">Add</button>
+          </div>
+          <div id="ga-model-status" class="muted small"></div>
+          <noscript>
+            <label class="small">Models (comma-separated, primary first):
+              <input name="models_text" type="text" value="${esc(selectedModels.join(', '))}" style="width:100%">
+            </label>
+          </noscript>
+        </div>
+
+        <div class="ga-grid" style="margin-top:12px">
+          <div class="ga-field">
+            <label for="pb-per-hour">Messages per user / hour</label>
+            <input id="pb-per-hour" name="chatPerHour" type="number" min="1" max="10000" value="${esc(s.chatPerHour)}">
+          </div>
+          <div class="ga-field">
+            <label for="pb-daily">Free chat msgs / day (whole bot)</label>
+            <input id="pb-daily" name="chatDailyBudget" type="number" min="0" max="1000000" value="${esc(s.chatDailyBudget)}">
+          </div>
+          <div class="ga-field">
+            <label for="pb-chars">Longest message (chars)</label>
+            <input id="pb-chars" name="chatMaxChars" type="number" min="100" max="10000" value="${esc(s.chatMaxChars)}">
+          </div>
+          <div class="ga-field">
+            <label for="pb-hist">Conversation remembered (msgs)</label>
+            <input id="pb-hist" name="historyMax" type="number" min="2" max="100" value="${esc(s.historyMax)}">
+          </div>
+        </div>
+
+        <div class="ga-actions-bar">
+          <button type="submit">Save Models &amp; Chat Limits</button>
+          <span id="ga-config-dirty" class="warn small" style="display:none">Unsaved model order changes</span>
+          <span class="muted small">Every newly added model is tested live (tool call) before saving.</span>
+        </div>
       </form>
-      <form method="POST" action="${base}/pcnaibot/chat" class="inline" style="margin-top:8px">
+
+      <form method="POST" action="${esc(base)}/pcnaibot/chat" class="ga-test-bar" autocomplete="off">
         <input type="hidden" name="form" value="test-chat">
-        <select name="model">${(c.chat || []).map((m) => opt(m, s.chatModel, m)).join('')}</select>
-        <button type="submit">Test a model</button>
-      </form>`
-    + note('The chat is free to users. After the daily budget, only users with a balance can chat. A new chat model — or fallback — is tested live when '
-      + 'you save it and kept only if it proposes a card. The fallback answers only when the gateway says the primary turn did not run (never when it '
-      + 'may have run, so one message is never generated twice). "Test a model" asks it once without changing anything.'))
+        <label for="ga-test-model" class="small muted" style="font-weight:600">Test a model live:</label>
+        <input id="ga-test-model" name="model" type="text" value="${esc(selectedModels[0] || '')}" placeholder="model id (e.g. mimo-v2.6-pro)">
+        <button type="submit" class="ghost">Test model live</button>
+        <span class="muted small">Asks the model to propose a card once without changing saved settings.</span>
+      </form>
+      <script type="application/json" id="ga-picker-data">${safeJsonScript(pickerState)}</script>
+      <script src="${esc(base)}/ai-ui.js" defer></script>`
+    + note('Models are fetched fresh from OonaCode /v1/models on every page refresh (all chat/text models, unfiltered). '
+      + 'The chat is free to users; after the daily budget, only users with a balance can chat. Newly added models are tested live on save and kept only if '
+      + 'they propose a card. Fallbacks run in priority order ONLY when the gateway confirms the turn did not run (never on UNKNOWN, so one message is never generated twice).'))
     + card('Instructions (system prompt)', `
-      <form method="POST" action="${base}/pcnaibot/chat" autocomplete="off">
+      <form method="POST" action="${esc(base)}/pcnaibot/chat" autocomplete="off">
         <input type="hidden" name="form" value="chat">
-        <input type="hidden" name="chatModel" value="${esc(s.chatModel)}">
-        <input type="hidden" name="chatModelFallback" value="${esc(s.chatModelFallback)}">
+        <input type="hidden" name="models_json" id="ga-models-json-mirror" value="${esc(JSON.stringify(selectedModels))}">
         <input type="hidden" name="chatPerHour" value="${esc(s.chatPerHour)}"><input type="hidden" name="chatDailyBudget" value="${esc(s.chatDailyBudget)}">
         <input type="hidden" name="chatMaxChars" value="${esc(s.chatMaxChars)}"><input type="hidden" name="historyMax" value="${esc(s.historyMax)}">
         <textarea name="chatPrompt" rows="26" style="width:100%;font-family:monospace;font-size:12px">${esc(prompt)}</textarea>
@@ -322,7 +452,7 @@ async function chatPage({ base, creds, query }) {
       + 'the open card, and the language of the user\'s latest message — so an edit here can never make it quote a stale price. '
       + 'Whatever the instructions say, nothing is charged until the user presses ✅, a card is checked by the bot before it is shown, and the card\'s language is checked too.'))
     + card('Preview — exactly what the model receives', `
-      <form method="GET" action="${base}/pcnaibot/chat" class="inline">
+      <form method="GET" action="${esc(base)}/pcnaibot/chat" class="inline">
         <select name="pv_chat" required><option value="">user…</option>${users.map((u) => opt(u.chat_id, pvChat, `${u.name || u.chat_id} — ${u.chat_id}`)).join('')}</select>
         <input name="pv_text" type="text" placeholder="their next message" value="${esc((query && query.get('pv_text')) || '')}" style="width:22em">
         <button type="submit">Show</button>

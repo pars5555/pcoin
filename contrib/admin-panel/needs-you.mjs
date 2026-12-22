@@ -112,7 +112,10 @@ export function needsYou({ svcs = [], tasks = [], exOver = null, wrap = null, wo
         'The backing read is failing and sales are continuing on a stale number. '
         + 'When the cache expires, sales stop.', `${base}/services/market`);
     }
-    if (f.gateOpen === false) {
+    // Direct buying on market.pc.am was intentionally merged into exchange.pc.am
+    // (market.pc.am stays online for shared SSO and past order history). Only
+    // alert if the gate closes unexpectedly rather than for the merged state.
+    if (f.gateOpen === false && !f.gateMerged) {
       add('action', 'Market sale gate is CLOSED — nobody can buy',
         `Divergence ${n2(f.divergencePct)}% against a ${f.maxDivergencePct}% limit.`,
         `${base}/services/market`);
