@@ -51,6 +51,9 @@ import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync, statSyn
 import { createHmac, timingSafeEqual, randomBytes } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { dirname } from 'node:path';
+// The market's own address rules: ONE source, contrib/market/address.mjs, installed
+// beside this file like qr.mjs. Checksum, version, and pc1z only from block 24,000.
+import { validatePcnAddress, isPqV2Active } from './address.mjs';
 
 const PORT       = Number(process.env.WRAPDESK_PORT || 8791);
 const POOL_FILE  = process.env.WRAPDESK_POOL  || '/opt/wrapdesk/reserve-pool.txt';
@@ -211,10 +214,11 @@ function parseSigned(tok, key) {
   const i = tok.lastIndexOf('.');
   if (i < 0) return null;
   const payload = tok.slice(0, i);
-  const want = createHmac('sha256', key).update(payload).digest('hex');
-  const got = tok.slice(i + 1);
-  if (got.length !== want.length) return null;
-  if (!timingSafeEqual(Buffer.from(got), Buffer.from(want))) return null;
+  // BYTE lengths, not string lengths: 64 accented letters are 64 characters and
+  // 128 bytes, and timingSafeEqual throws when the two buffers differ in size.
+  const want = Buffer.from(createHmac('sha256', key).update(payload).digest('hex'));
+  const got = Buffer.from(tok.slice(i + 1));
+  if (got.length !== want.length || !timingSafeEqual(got, want)) return null;
   if (payload.startsWith('v2|')) {
     const f = payload.split('|');
     if (f.length !== 4 || !f[1] || (f[2] !== '0' && f[2] !== '1')) return null;
@@ -312,19 +316,24 @@ function claimCookieFor(key) {
          `Max-Age=${180 * 86400}; HttpOnly; Secure; SameSite=Lax`;
 }
 
+// A cookie is whatever the client sent. `wd=%` makes decodeURIComponent throw,
+// and this used to run outside every try block: until 2026-12-22 one anonymous
+// request with that header stopped the whole desk. Undecodable means absent.
+function cookieValue(req, name) {
+  const c = (req.headers.cookie || '').split(/;\s*/).find((x) => x.startsWith(name + '='));
+  if (!c) return null;
+  try { return decodeURIComponent(c.slice(name.length + 1)); } catch { return null; }
+}
+
 function holdsClaim(req, key) {
-  const want = claimCookieName(key) + '=';
-  const c = (req.headers.cookie || '').split(/;\s*/).find((x) => x.startsWith(want));
-  if (!c) return false;
-  return verifySigned(decodeURIComponent(c.slice(want.length)), CLAIM_KEY)
-         === `claim:${key}`;
+  const t = cookieValue(req, claimCookieName(key));
+  return Boolean(t) && verifySigned(t, CLAIM_KEY) === `claim:${key}`;
 }
 
 function sessionOf(req) {
   if (!SSO_ON) return null;
-  const c = (req.headers.cookie || '').split(/;\s*/).find((x) => x.startsWith('wd='));
-  if (!c) return null;
-  const t = decodeURIComponent(c.slice(3));
+  const t = cookieValue(req, 'wd');
+  if (!t) return null;
   return parseSigned(t, COOKIE_KEY_V2) || parseSigned(t, COOKIE_KEY);
 }
 function accountOf(req) {
@@ -386,17 +395,23 @@ function accountUsedWpcn(st, email) {
     if (r.account !== email) continue;
     if (!(Number(r.created) >= since)) continue;
     const dep = Number(perAddr[r.address] || 0);
-    used += dep > 0 ? dep : Math.min(Number(r.amount) || 0, PER_PERSON) * (1 - FEE_PCT / 100);
+    // Nothing received yet: the address can still take the full amount.
+    used += dep > 0 ? dep : PER_PERSON * (1 - FEE_PCT / 100);
   }
   return used;
 }
-// PCN asked for in requests matching `match` since `sinceMs`, and when the oldest
-// of them was made (so a refusal can say when room frees up).
+// PCN that requests matching `match` since `sinceMs` may still bring in, and when
+// the oldest of them was made (so a refusal can say when room frees up).
+//
+// EVERY NEW DEPOSIT ADDRESS COUNTS AS A FULL PER_PERSON, whatever amount was
+// typed. The amount is a wish; the address accepts PER_PERSON either way. Adding
+// up wishes let one person ask for 1 PCN 250 times, receive 250 addresses and
+// stay "under the limit" while sending 250 PCN to each.
 function askedSince(st, match, sinceMs) {
   let total = 0, oldest = null;
   for (const r of Object.values(st.requests || {})) {
     if (!r || !match(r) || !(Number(r.created) >= sinceMs)) continue;
-    total += Math.min(Number(r.amount) || 0, PER_PERSON);
+    total += PER_PERSON;
     if (oldest === null || r.created < oldest) oldest = r.created;
   }
   return { total, oldest };
@@ -566,10 +581,26 @@ async function bscRpc(method, params) {
 }
 const addrFromTopic = (t) => '0x' + String(t || '').slice(-40).toLowerCase();
 
-function loadReturns() {
+// A LEDGER THAT CANNOT BE READ IS NOT AN EMPTY LEDGER. Both files below say who
+// is owed money, and both are rewritten whole: reading a damaged one as {} and
+// then saving would erase every customer in it. Only "the file does not exist"
+// means empty. Anything else throws, the request answers 500, nothing is
+// written, and the damaged file stays there to be repaired.
+function readLedger(file) {
+  let raw;
+  try { raw = readFileSync(file, 'utf8'); }
+  catch (e) { if (e && e.code === 'ENOENT') return {}; throw e; }
   let st;
-  try { st = JSON.parse(readFileSync(RETURNS_FILE, 'utf8')); } catch { st = {}; }
-  if (!st || typeof st !== 'object' || Array.isArray(st)) st = {};
+  try { st = JSON.parse(raw); }
+  catch (e) { throw new Error(`${file} exists but is not valid JSON (${e.message}); refusing to treat it as empty`); }
+  if (!st || typeof st !== 'object' || Array.isArray(st)) {
+    throw new Error(`${file} exists but does not hold a ledger; refusing to treat it as empty`);
+  }
+  return st;
+}
+
+function loadReturns() {
+  const st = readLedger(RETURNS_FILE);
   if (!st.claims || typeof st.claims !== 'object') st.claims = {};
   return st;
 }
@@ -645,10 +676,11 @@ function load() {
   // This is the same defect, in the same shape, that pcoin-wrapdesk-watch was
   // fixed for on 2026-09-08: a fresh `{}` died with KeyError on the first wrap
   // and a first install crashed. It was fixed there and left here.
-  let st;
-  try { st = JSON.parse(readFileSync(STATE_FILE, 'utf8')); }
-  catch { st = {}; }
-  if (!st || typeof st !== 'object' || Array.isArray(st)) st = {};
+  //
+  // Normalising stops at a file that parses. One that does not is refused
+  // (readLedger): starting over at index 1 would hand out deposit addresses
+  // that already belong to earlier customers.
+  const st = readLedger(STATE_FILE);
   if (!st.requests || typeof st.requests !== 'object') st.requests = {};
   if (!Number.isInteger(st.nextIndex)) st.nextIndex = FIRST_INDEX;
   return st;
@@ -672,6 +704,18 @@ async function jget(path) {
     clearTimeout(t);
     return r.ok ? await r.json() : null;
   } catch { return null; }
+}
+
+// The height answers one question here: may a pc1z address be paid yet? Before
+// block 24,000 anybody can take coins sent to one. null is UNKNOWN, and unknown
+// is "not yet", never "yes".
+let tip = { at: 0, height: null };
+async function chainHeight() {
+  if (Date.now() - tip.at < 60_000) return tip.height;
+  const d = await jget('/api/status');
+  const h = d && d.index && d.index.stale === false ? d.index.node_height : null;
+  tip = { at: Date.now(), height: Number.isInteger(h) && h > 0 ? h : null };
+  return tip.height;
 }
 
 async function deposits(addr) {
@@ -1367,6 +1411,9 @@ const REDEEM_JS = String.raw`
     var prog = convertBits(data.slice(1, -6), 5, 8);
     if (!prog || ver > 16 || prog.length < 2 || prog.length > 40) return { ok: false, why: 'malformed' };
     if (ver === 0 && prog.length !== 20 && prog.length !== 32) return { ok: false, why: 'malformed' };
+    if ((ver === 1 || ver === 2) && prog.length !== 32) return { ok: false, why: 'malformed' };
+    if (ver === 2 && !PQ_OK) return { ok: false, why: 'pc1z addresses work only from PCoin block 24,000 (early January 2027); use a pc1q address until then' };
+    if (ver > 2) return { ok: false, why: 'PCoin has no addresses of this type yet, so nobody could spend what is sent there; use a pc1q address' };
     return { ok: true, kind: ver === 0 ? (prog.length === 20 ? 'native SegWit (pc1q…)' : 'SegWit script (pc1q…)') : ver === 1 ? 'Taproot (pc1p…)' : (ver === 2 && prog.length === 32) ? 'quantum-resistant SegWit v2 (pc1z…)' : 'SegWit v' + ver };
   }
   var B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
@@ -1676,7 +1723,7 @@ const RETURN_JS = String.raw`
 })();
 `;
 
-const redeem = (msg = '') => page('Redeem wPCN back into PCN', '/redeem', `
+const redeem = (msg = '', { pqOk = false } = {}) => page('Redeem wPCN back into PCN', '/redeem', `
 <h1>Redeem wPCN back into PCN</h1>
 <p class="lead">The door opens both ways. 1 PCN for every 1 wPCN, no fee on this
 side, paid by a person — allow hours, not minutes.</p>
@@ -1848,7 +1895,7 @@ what lets arbitrage hold the PCN and wPCN prices together. A <b>return</b> leave
 the supply and the reserve exactly as they were and refills the desk's inventory;
 a <b>burn</b> lowers the supply the reserve has to cover, which shows on the
 <a href="/proof">proof page</a>. Either way you are paid the same.</p></div></details>
-<script>var TOKEN=${JSON.stringify(TOKEN)}, INVENTORY=${JSON.stringify(INVENTORY)}, RETURN_MSG=${JSON.stringify(returnMessage('%TX%', '%ADDR%'))};</script>
+<script>var PQ_OK=${pqOk ? 'true' : 'false'}, TOKEN=${JSON.stringify(TOKEN)}, INVENTORY=${JSON.stringify(INVENTORY)}, RETURN_MSG=${JSON.stringify(returnMessage('%TX%', '%ADDR%'))};</script>
 <script>${REDEEM_JS}</script>
 <script>${RETURN_JS}</script>`);
 
@@ -2064,7 +2111,14 @@ const body = (req) => new Promise((res, rej) => {
 });
 
 createServer((req, res) => viewer.run({ acct: accountOf(req), ev: accountVerified(req), ip: clientIp(req) }, async () => {
-  const url = new URL(req.url, 'http://x');
+  // `GET //` is a legal request line and an illegal URL. Parsing it outside the
+  // try below was the second way one anonymous request could stop the desk.
+  let url;
+  try { url = new URL(req.url, 'http://x'); }
+  catch {
+    res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' });
+    return res.end('bad request\n');
+  }
   const ip = clientIp(req);
   const send = (code, html) => {
     res.writeHead(code, { 'content-type': 'text/html; charset=utf-8',
@@ -2095,7 +2149,7 @@ createServer((req, res) => viewer.run({ acct: accountOf(req), ev: accountVerifie
       return res.end();
     }
     if (isGet && p === '/track')  return send(200, track());
-    if (isGet && p === '/redeem') return send(200, redeem());
+    if (isGet && p === '/redeem') return send(200, redeem('', { pqOk: isPqV2Active(await chainHeight()) }));
     if (isGet && p === '/faq')    return send(200, faq());
     if (isGet && p === '/proof')  return send(200, await proof());
 
@@ -2146,6 +2200,10 @@ createServer((req, res) => viewer.run({ acct: accountOf(req), ev: accountVerifie
       const signature = String(b.signature || '');
       if (!isTxHash(txhash)) return json(400, { ok: false, state: 'bad_request', message: 'txhash must be 0x + 64 hex characters.' });
       if (!isPcn(pcoin)) return json(400, { ok: false, state: 'bad_request', message: 'That is not a PCoin address (pc1…).' });
+      // Checksum, version and the pc1z height rule. The page checks too, but this
+      // is the record a person pays from, and anything can post to it.
+      const dest = validatePcnAddress(pcoin, { chainHeight: await chainHeight() });
+      if (!dest.valid) return json(400, { ok: false, state: 'bad_request', message: `PCoin address refused: ${dest.error}.` });
       if (!isBscLower(from)) return json(400, { ok: false, state: 'bad_request', message: 'from must be a BSC address.' });
       if (!/^0x[0-9a-fA-F]{130}$/.test(signature)) return json(400, { ok: false, state: 'bad_request', message: 'The signature is malformed.' });
 
@@ -2460,15 +2518,17 @@ createServer((req, res) => viewer.run({ acct: accountOf(req), ev: accountVerifie
       let setCookie = null;
       if (!r) {
         // DAILY LIMITS, per account and per connection (owner, 2026-09-23).
-        const want = Math.min(amount, PER_PERSON);
+        const want = PER_PERSON;            // what a new address can take
         const dayAgo = Date.now() - 864e5;
         if (acct) {
           const a = askedSince(st, (x) => x.account === acct, dayAgo);
           if (a.total + want > ACCOUNT_DAILY_PCN + 1e-8) {
-            return { errCode: 429, errHtml: `<p class="err">Your account has already asked to wrap
-              <b>${n2(a.total)} PCN</b> in the last 24 hours. The limit is
-              <b>${ACCOUNT_DAILY_PCN} PCN a day</b> per account (and ${ACCOUNT_MONTHLY_PCN} PCN a
-              month), so nothing new was created. You can ask again after ${freesAt(a.oldest)}.
+            return { errCode: 429, errHtml: `<p class="err">Your account already received a deposit
+              address in the last 24 hours, and one address can take a full
+              <b>${PER_PERSON} PCN</b>. The limit is <b>${ACCOUNT_DAILY_PCN} PCN a day</b> per account
+              (and ${ACCOUNT_MONTHLY_PCN} PCN a month), so nothing new was created. You can ask
+              again after ${freesAt(a.oldest)}, or use the address you already have if you have
+              not sent anything to it yet.
               Do not send more to an address that has already taken ${PER_PERSON} PCN &mdash;
               that is returned, not wrapped.</p>` };
           }
@@ -2476,10 +2536,11 @@ createServer((req, res) => viewer.run({ acct: accountOf(req), ev: accountVerifie
         if (ip) {
           const b = askedSince(st, (x) => x.ip === ip, dayAgo);
           if (b.total + want > IP_DAILY_PCN + 1e-8) {
-            return { errCode: 429, errHtml: `<p class="err"><b>${n2(b.total)} PCN</b> has already been asked
-              for from your connection in the last 24 hours. The limit is <b>${IP_DAILY_PCN} PCN a
-              day per connection</b>, whichever account asks, so nothing new was created. You can
-              ask again after ${freesAt(b.oldest)}.</p>` };
+            return { errCode: 429, errHtml: `<p class="err">Your connection already received a deposit
+              address in the last 24 hours, and one address can take a full
+              <b>${PER_PERSON} PCN</b>. The limit is <b>${IP_DAILY_PCN} PCN a day per connection</b>,
+              whichever account asks, so nothing new was created. You can ask again after
+              ${freesAt(b.oldest)}.</p>` };
           }
         }
         if (tooMany(ip))

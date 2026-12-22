@@ -97,7 +97,7 @@ export const BUNDLE_SHA256 = 'eba0ad718e3ebb20aba9834a4d69956efdd701eaf38cec0715
 export const DESTINATIONS_FILE = process.env.ADMIN_TRANSFER_DESTINATIONS
   || '/opt/pcoin-admin/transfer-destinations.json';
 // The wrap desk's own state file and its own default for the main reserve
-// address -- the same variables and defaults contrib/wpcn/wrapdesk-server.mjs
+// address -- the same variables and defaults contrib/wrapdesk/server.mjs
 // reads, so the panel counts the reserve over exactly the desk's address list.
 export const WRAPDESK_STATE_FILE = process.env.WRAPDESK_STATE || '/var/lib/wrapdesk/requests.json';
 export const RESERVE_MAIN = process.env.WRAP_RESERVE || 'pc1q7hhzmdkkx0zjtzj6qkwmuvhlgwfqjrc6j2dk52';
@@ -172,7 +172,7 @@ export function readDestinations(path = DESTINATIONS_FILE) {
 }
 
 // ── the reserve, as wrapdesk.pc.am/proof counts it ─────────────────────────
-// reserveBalance() in contrib/wpcn/wrapdesk-server.mjs sums the main reserve
+// reserveBalance() in contrib/wrapdesk/server.mjs sums the main reserve
 // address plus `Object.values(requests).map(r => r.address).filter(a => a &&
 // a !== RESERVE)` -- so this returns exactly that list, in that order, with
 // any repeat left in, and the page does the arithmetic.

@@ -70,7 +70,7 @@
   // signature at all. Same number and same rule as contrib/market/address.mjs
   // and the exchange: refuse unless the height is KNOWN and at least this.
   const PQ_V2_ACTIVATION_HEIGHT = 24000;
-  // wPCN issuedSupply, fixed at creation (contrib/wpcn/wrapdesk-server.mjs ISSUED).
+  // wPCN issuedSupply, fixed at creation (contrib/wrapdesk/server.mjs ISSUED).
   const WPCN_ISSUED_SAT = 50000 * 1e8;
   const MAX_SAT = 21000000 * 1e8;
   // The two vault wallets whose addresses no service credits to a customer:
@@ -741,7 +741,7 @@
   }
 
   // ── the wPCN reserve, counted the way wrapdesk.pc.am/proof counts it ───────
-  /** reserveBalance() in contrib/wpcn/wrapdesk-server.mjs sums, per address,
+  /** reserveBalance() in contrib/wrapdesk/server.mjs sums, per address,
    *  balance.confirmed.onchain_unspent_sat over the MAIN address plus every
    *  deposit address in requests.json -- as a list, so an address listed twice
    *  counts twice. This returns that figure now and after the plan confirms,

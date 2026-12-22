@@ -3,7 +3,7 @@
 **Status: live at https://wrapdesk.pc.am** (site up since 2026-08-31, announced
 publicly 2026-09-02, t.me/PCoinPCN/38). Both legs have been exercised end to end
 (§10.9). This is the design it was built to; where the two differ,
-`wrapdesk-server.mjs` is authoritative.
+`contrib/wrapdesk/server.mjs` is authoritative.
 
 The wrap desk is what turns wPCN from an isolated token into something pegged to
 PCN. Without it, the two prices are free to drift apart arbitrarily, because
@@ -539,7 +539,7 @@ request. Not our bug, not fixable from our side of BscScan, and a real wall for
 exactly the people this page is for.
 
 So the page now carries a small browser-side helper (`REDEEM_JS` in
-`wrapdesk-server.mjs`) that does the encoding itself and asks the visitor's own
+`contrib/wrapdesk/server.mjs`) that does the encoding itself and asks the visitor's own
 wallet to sign:
 
 * `eth_requestAccounts`, then `wallet_switchEthereumChain` / `wallet_addEthereumChain`
@@ -604,7 +604,7 @@ forgotten how to display them.
 **What is done about it, in order of how much it helps:**
 
 1. **One-click add on the desk itself (EIP-747), shipped 2026-09-04.**
-   `ADD_TOKEN` in `wrapdesk-server.mjs` renders an *Add wPCN to my wallet*
+   `ADD_TOKEN` in `contrib/wrapdesk/server.mjs` renders an *Add wPCN to my wallet*
    button on `/` and on `/track`'s confirmed state — the moment someone is
    staring at a wallet that does not show what they just bought. It calls
    `wallet_watchAsset` with the address, symbol, 8 decimals and the logo. Three

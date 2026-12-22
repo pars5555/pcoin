@@ -58,13 +58,14 @@ TARGETS_FILE = Path(os.environ.get(
 DEPLOYMENTS = {
     "market": ("contrib/market", "/opt/pcoin-market", "~/.ssh/id_ed25519",
                ["*.mjs", "*.css", "*.html", "*.sql", "*.sh"]),
-    # server.mjs on the box IS wrapdesk-server.mjs in the repo. A deployment
-    # that renames its entrypoint looks like "one file only on the server and a
-    # different one only in the repo", which reads as two problems and is none.
-    "wrapdesk": ("contrib/wpcn", "/opt/wrapdesk", "~/.ssh/id_ed25519",
-                 ["*.mjs"], {"server.mjs": "wrapdesk-server.mjs"},
-                 # the desk imports the market's QR encoder; ONE source, no copy
-                 {"qr.mjs": "contrib/market/qr.mjs"}),
+    # contrib/wrapdesk is the only copy. Until 2026-12-22 there was a second one,
+    # contrib/wpcn/wrapdesk-server.mjs, and this entry compared the server with
+    # that instead: a fix made in one file could look deployed because of the other.
+    "wrapdesk": ("contrib/wrapdesk", "/opt/wrapdesk", "~/.ssh/id_ed25519",
+                 ["*.mjs", "*.py"], {},
+                 # the market's QR encoder and address rules; ONE source, no copy
+                 {"qr.mjs": "contrib/market/qr.mjs",
+                  "address.mjs": "contrib/market/address.mjs"}),
     # NOT /opt/pcoin-explorer/src -- that is a checkout of this whole repo. The
     # units run from contrib/explorer inside it, which is the directory that
     # actually has to match.
@@ -117,6 +118,7 @@ NOT_DEPLOYED_OK = {
               "exchange-preview.mjs", "exchange-preview-drive.mjs", "exchange-preview-cf-drive.mjs",
               "pay-hot-test.mjs", "pay-keeper-test.mjs", "price-feed-test.mjs", "wrap-code-test.mjs"},
     "wpcn-pay": {"rate-test.mjs"},
+    "wrapdesk": {"server-test.mjs"},
     "pcnaibot": {"livetest.mjs"},
 }
 
