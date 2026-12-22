@@ -158,7 +158,7 @@ function params(obj) {
   const tok = 'test-ingest-token-0123456789abcdef';
   const ingestFile = join(tmp, 'ingest.json');
   const credFile = join(tmp, 'auth.json');
-  writeFileSync(ingestFile, JSON.stringify({ tokens: { test: tok } }));
+  writeFileSync(ingestFile, JSON.stringify({ tokens: { '178.105.178.27': tok } }));      // a token speaks for the host it is named after
   writeFileSync(join(tmp, 'allowed-ips.txt'), '127.0.0.1\n::1\n');
 
   // Seed test credential file directly (auth.mjs reads ADMIN_CRED at import time)
@@ -172,6 +172,7 @@ function params(obj) {
       ADMIN_DATA: tmp,
       ADMIN_INGEST: ingestFile,
       ADMIN_CRED: credFile,
+      ADMIN_SESSION_FILE: join(tmp, 'sessions.json'),
       ADMIN_ALLOWED_IPS: join(tmp, 'allowed-ips.txt'),
     },
     stdio: ['ignore', 'pipe', 'pipe'],

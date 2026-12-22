@@ -91,14 +91,77 @@ export function checkTotp(code, secret, now = Date.now()) {
   // NOTE: a MISSING secret means "not enrolled", and the caller decides what that
   // means -- see totpRequired(). This function only answers "does this code match
   // this secret", and answers false when there is no secret to match against.
-  if (!secret || !/^\d{6}$/.test(String(code || '').trim())) return false;
+  return totpStep(code, secret, now) !== null;
+}
+
+/** The 30-second step a code belongs to, or null when it matches none of the
+ *  accepted ones. The step is what makes a code usable once (below). */
+export function totpStep(code, secret, now = Date.now()) {
+  if (!secret || !/^\d{6}$/.test(String(code || '').trim())) return null;
   const step = Math.floor(now / 30000);
   const given = Buffer.from(String(code).trim());
   for (const c of [step - 1, step, step + 1]) {
     const want = Buffer.from(totpAt(secret, c));
-    if (want.length === given.length && timingSafeEqual(want, given)) return true;
+    if (want.length === given.length && timingSafeEqual(want, given)) return c;
   }
-  return false;
+  return null;
+}
+
+// ── ONE GATE FOR EVERY AUTHENTICATOR CODE ──────────────────────────────────
+//
+// Every page that asks for a code asks here: signing in, turning the
+// authenticator off, and every button that moves money or changes what moves
+// money. Until 2026-12-22 each page checked on its own, and only the sign-in
+// counted wrong codes. Somebody holding a signed-in session could therefore try
+// codes against the Send page for ever: 3 of 1,000,000 are right at any moment,
+// so a few hours of tries is enough, and nothing said a word.
+//
+//   * FIVE WRONG CODES IN 15 MINUTES stop all codes for 15 minutes, on every
+//     page at once -- there is one secret, so there is one count.
+//   * A CODE WORKS ONCE, anywhere. A code just used to sign in cannot also
+//     approve a send. (RFC 6238 5.2; the cost is waiting for the next code.)
+//   * A MISSING OR MALFORMED CODE is refused but not counted: it cannot be right,
+//     so it is not a guess.
+//
+// In memory: a restart needs root on this machine.
+const CODE_TRIES = 5;
+const CODE_WINDOW_MS = 15 * 60_000;
+const CODE_LOCK_MS = 15 * 60_000;
+
+export function makeCodeGate() {
+  let wrong = [];
+  let lockedUntil = 0;
+  let lastStep = -1;
+  /** -> { ok, state, why }. `why` is a sentence for the page; `justLocked` marks
+   *  the wrong code that started a lock, which is the one worth an alert. */
+  return function useCode(code, secret, now = Date.now()) {
+    if (!secret) {
+      return { ok: false, state: 'off', why: 'Turn on the authenticator first (Security page): this needs a code.' };
+    }
+    if (now < lockedUntil) {
+      const min = Math.ceil((lockedUntil - now) / 60000);
+      return { ok: false, state: 'locked',
+        why: `Too many wrong codes. No code is accepted for another ${min} minute${min === 1 ? '' : 's'}.` };
+    }
+    const c = String(code || '').replace(/\s+/g, '');
+    if (!/^\d{6}$/.test(c)) return { ok: false, state: 'missing', why: 'Enter the 6-digit authenticator code.' };
+    const step = totpStep(c, secret, now);
+    if (step === null) {
+      wrong = wrong.filter((t) => now - t < CODE_WINDOW_MS);
+      wrong.push(now);
+      if (wrong.length < CODE_TRIES) return { ok: false, state: 'wrong', why: 'That authenticator code was not right.' };
+      wrong = [];
+      lockedUntil = now + CODE_LOCK_MS;
+      return { ok: false, state: 'locked', justLocked: true,
+        why: `That authenticator code was not right, and it was the ${CODE_TRIES}th wrong one. No code is accepted for 15 minutes.` };
+    }
+    if (step <= lastStep) {
+      return { ok: false, state: 'used', why: 'That authenticator code was already used. Wait for the next one (30 seconds at most).' };
+    }
+    lastStep = step;
+    wrong = [];
+    return { ok: true, state: 'ok', why: '' };
+  };
 }
 
 // ── sessions ───────────────────────────────────────────────────────────────
@@ -123,6 +186,9 @@ export function checkTotp(code, secret, now = Date.now()) {
 // immortality.
 const SESSION_FILE = process.env.ADMIN_SESSION_FILE || '/opt/pcoin-admin/sessions.json';
 const SESSION_MS = 24 * 3600e3;
+/** For the cookie's Max-Age. It said 8 hours until 2026-12-22, so the browser
+ *  forgot a 24-hour session after eight. */
+export const SESSION_SECONDS = SESSION_MS / 1000;
 
 const sessions = new Map();
 (() => {
@@ -138,10 +204,20 @@ const sessions = new Map();
   } catch { /* first run, or unreadable: start with nobody logged in */ }
 })();
 
+// A panel that cannot save sessions still works; it just forgets. SAID ONCE,
+// because it was silent: the unit runs with a read-only /opt, so from the day this
+// was written (2026-09-13) until 2026-12-22 not one session was ever saved and
+// every restart signed the owner out -- the exact thing it was written to stop.
+// The unit now gives it a writable home (pcoin-admin.service.d/state.conf).
+let persistFailed = false;
 function persist() {
   try {
     writeFileSync(SESSION_FILE, JSON.stringify(Object.fromEntries(sessions)), { mode: 0o600 });
-  } catch { /* a panel that cannot save sessions still works; it just forgets */ }
+    persistFailed = false;
+  } catch (e) {
+    if (!persistFailed) console.error(`[pcoin-admin] sessions cannot be saved (${e.message}); a restart will sign everyone out`);
+    persistFailed = true;
+  }
 }
 
 export function newSession(meta = {}) {
@@ -160,6 +236,8 @@ export function checkSession(id) {
 }
 
 export function dropSession(id) { if (id) { sessions.delete(id); persist(); } }
+/** Sign out every browser, this one included. */
+export function dropAllSessions() { sessions.clear(); persist(); }
 export function sessionCount() { return sessions.size; }
 
 // ── rate limiting ──────────────────────────────────────────────────────────

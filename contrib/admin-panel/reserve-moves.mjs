@@ -9,14 +9,13 @@
 // plan's window, and only while backing stays whole. Anything else still pages
 // CRITICAL, including a planned move that breaks backing.
 //
-// Adding a plan weakens an alarm, so it needs the authenticator code, used
-// once (codeOnce, shared with Send PCN). Cancelling one only makes the watcher
+// Adding a plan weakens an alarm, so it needs the authenticator code (the panel's
+// one gate, auth.mjs: a code works once). Cancelling one only makes the watcher
 // stricter, so it does not. The plans file is written ONLY here; which plans
 // were used is the watcher's own record, in its state file.
 import { readFileSync, writeFileSync, renameSync, existsSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { esc, card, note, kv, tbl, failed } from './ui.mjs';
-import { codeOnce } from './send.mjs';
 
 const PLANS = process.env.SOLVENCY_PLANS || '/etc/pcoin/control/reserve-planned-moves.json';
 const STATE = process.env.SOLVENCY_STATE || '/var/lib/pcoin-wrapdesk/solvency.json';
@@ -65,7 +64,8 @@ export function reserveMovesAction(form, { verifyCode }) {
     return { bad: true, flash: `That is more than the surplus above ${ISSUED} wPCN issued (${(st.total_pcn - ISSUED).toFixed(8)} PCN). `
       + 'A move that large breaks backing, and the watcher would page CRITICAL whatever is planned.' };
   }
-  if (!codeOnce(form.get('code'), verifyCode)) return { bad: true, flash: 'Wrong or reused authenticator code. Nothing was registered.' };
+  const c = verifyCode(form.get('code'));
+  if (!c.ok) return { bad: true, flash: `${c.why} Nothing was registered.` };
   const now = Math.floor(Date.now() / 1000);
   r.plans.push({ id: randomBytes(6).toString('hex'), pcn: Math.round(pcn * 1e8) / 1e8, created: now,
     until: now + Math.round(hours * 3600), note: noteText });

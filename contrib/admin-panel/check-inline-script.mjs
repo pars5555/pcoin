@@ -32,21 +32,24 @@ function parses(what, js) {
 }
 
 const src = readFileSync(SRC, 'utf8');
-const m = src.match(/<script>([\s\S]*?)<\/script>/);
-if (!m) {
-  console.log('  FAIL  no inline <script> found in server.mjs');
+const { CONFIRM_JS } = await import('./confirm-modal.mjs');
+const parts = { CONFIRM_JS };               // scripts the page takes from another file
+const found = [...src.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((x) => x[1]);
+if (found.length < 2) {
+  console.log(`  FAIL  ${found.length} inline <script> found in server.mjs, expected at least 2`);
   process.exit(1);
 }
-parses('the script as WRITTEN', m[1]);
-
-// Render it the way Node will when the shell template is evaluated. Escaping
-// only the backtick and ${ keeps the text intact while making it a literal.
-const rendered = new Function('return `' + m[1].replace(/`/g, '\\`').replace(/\$\{/g, '\\${') + '`;')();
-parses('the script as SERVED', rendered);
-
-const slashes = (rendered.match(/\\/g) || []).length;
-console.log(`  note  backslashes surviving into the served script: ${slashes}` +
-  (slashes ? '  <-- each one is a place the template already ate one; check it' : ''));
+// Render each the way Node will when the shell template is evaluated. Escaping the
+// backtick and every ${ that is not one of `parts` keeps the text a literal. (Until
+// 2026-12-22 only the FIRST script was looked at. Since 54571c8 that is a bare
+// ${CONFIRM_JS}, so this check failed on every run and said nothing about the rest.)
+found.forEach((js, k) => {
+  const lit = js.replace(/`/g, '\\`').replace(/\$\{(?!(?:CONFIRM_JS)\})/g, '\\${');
+  const served = new Function(...Object.keys(parts), 'return `' + lit + '`;')(...Object.values(parts));
+  parses(`script ${k + 1} of ${found.length} as SERVED`, served);
+  const slashes = /\$\{CONFIRM_JS\}/.test(js) ? 0 : (served.match(/\\/g) || []).length;
+  if (slashes) console.log(`  note  ${slashes} backslash(es) survive into it  <-- each one is a place the template already ate one; check it`);
+});
 
 const url = process.argv[2];
 if (url) {

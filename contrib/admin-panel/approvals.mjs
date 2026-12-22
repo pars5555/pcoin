@@ -141,7 +141,7 @@ export function approvalsPage(feed, controls) {
   const heads = ['id', 'State', 'Destination', 'From', 'Queued', 'What it says, and your decision'];
 
   return '<h1>Approvals</h1>'
-    + '<p class="muted">Nothing reaches a public Telegram surface without a Confirm. '
+    + '<p class="muted">Every message a program wants to post publicly passes through here. '
     + 'This is the record of every attempt, and a place to decide from.</p>'
     + head
     + '<div class="card" style="border-left:4px solid var(--blue)">'
@@ -149,7 +149,13 @@ export function approvalsPage(feed, controls) {
     + '<p>Anything that wants to post publicly - the group answer bot, an announcement - '
     + 'hands its message to the gate instead of sending it. You get the <b>exact picture '
     + 'and exact words</b> as a Telegram DM with Confirm and Cancel under them, and you '
-    + 'can also decide here. It is published only on a Confirm.</p>'
+    + 'can also decide here.</p>'
+    // Kept in step with AUTO_SOURCES / AUTO_DELIVER_SECONDS / hold in pcoin-approve. This
+    // page said "published only on a Confirm" for months after that had stopped being true.
+    + '<p><b>What goes out without you:</b> a group reply you have not decided on is '
+    + 'published by itself 10 minutes after you were asked, so <b>press Cancel in time if it is wrong</b>. '
+    + 'Posts about a payment or a purchase come from a fixed text and go out at once. '
+    + 'A channel announcement, and anything marked as held, waits for your Confirm.</p>'
     + '<p class="muted">The approved bytes are hashed at submission and re-checked '
     + 'immediately before publishing, so a message cannot be edited between the yes and '
     + 'the post - including by this page, which can only say yes or no to something you '

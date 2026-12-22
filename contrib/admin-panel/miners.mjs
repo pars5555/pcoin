@@ -28,7 +28,7 @@
 import { readFileSync } from 'node:fs';
 import { esc, DASH, N, tbl, card, note, tiles, agoIso } from './ui.mjs';
 
-const OPS_CONFIG = '/opt/pcoin-ops/config.json';
+const OPS_CONFIG = process.env.OPS_CONFIG || '/opt/pcoin-ops/config.json';
 const CACHE_MS = 90e3;
 let cache = { at: 0, rows: null, error: null, pool: null };
 

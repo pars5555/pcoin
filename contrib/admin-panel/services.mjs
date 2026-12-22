@@ -77,12 +77,19 @@ export async function collect() {
         && gate.data.divergencePct == null
         && typeof gate.data.reason === 'string'
         && /exchange\.pc\.am/i.test(gate.data.reason));
-      s.status = (gate.ok && (gate.data.open || gateMerged)) ? 'ok' : 'bad';
+      // Buying moved to exchange.pc.am on 2026-12-18, so an OPEN gate here is the fault:
+      // somebody switched it back on, or the setting was lost. (Until 2026-12-22 this
+      // read the other way round, and an accidental reopening would have shown green.)
+      s.status = gateMerged ? 'ok' : 'bad';
+      if (gate.ok && gate.data.open) {
+        s.notes.push('market.pc.am is selling PCN again, although buying moved to exchange.pc.am. '
+          + 'Turn "saleOpen" off in its settings');
+      }
       s.rows.push(['Ask price', '$' + num(l.marginalPrice, 6),
         l.askCapUsd && l.marginalPrice >= l.askCapUsd - 1e-9
           ? 'held at the cap (rung $' + num(l.rungMarginalPrice, 6) + ')' : '']);
       if (gate.ok) s.rows.push(['Sale gate',
-        gate.data.open ? 'OPEN' : (gateMerged ? 'MERGED' : 'CLOSED'),
+        gate.data.open ? 'OPEN, should be merged' : (gateMerged ? 'MERGED' : 'CLOSED'),
         gateMerged
           ? 'direct buying moved to exchange.pc.am (SSO & order history active)'
           : 'divergence ' + num(gate.data.divergencePct) + '% of ' +

@@ -111,7 +111,7 @@ async function renderMarket(c) {
 
   const body = tiles([
     ['Ask price', USD(l.marginalPrice, 6)],
-    ['Sale gate', g ? (open ? '<span class="ok">OPEN</span>' : merged ? '<span class="muted">MERGED</span>' : '<span class="bad">CLOSED</span>') : DASH],
+    ['Sale gate', g ? (open ? '<span class="bad">OPEN, should be merged</span>' : merged ? '<span class="muted">MERGED</span>' : '<span class="bad">CLOSED</span>') : DASH],
     ['Sellable now', N(l.sellableNowPcn, 0) + ' <span class="muted" style="font-size:14px">PCN</span>'],
     ['Hot wallet', d.float
       ? N(d.float.hotWalletPcn, 0) + ' <span class="muted" style="font-size:14px">PCN</span>' : DASH],
@@ -199,7 +199,7 @@ async function renderMarket(c) {
     ['Snapshot taken', when(d.at), agoIso(d.at)],
   ]));
 
-  return { status: (open || merged) ? 'ok' : 'bad', body };
+  return { status: merged ? 'ok' : 'bad', body };
 }
 
 // -- wpcnpay ----------------------------------------------------------------

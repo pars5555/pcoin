@@ -29,6 +29,7 @@ import { execFile } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { collect, upstreamCreds } from './services.mjs';
 import { exchangeCall } from './exchange.mjs';
@@ -76,6 +77,7 @@ function whereFor(href) {
  *  deliver" is a fact and not a next step. */
 function instruction(item) {
   const t = item.title.toLowerCase();
+  if (t.includes('to refund')) return item.detail || 'Press Refund on the Wrap desk page; it cannot pay twice.';
   if (t.includes('withdrawal')) {
     return 'Send the USDT or PCN from your own wallet, then paste the txid in the admin to close it out. '
          + 'The exchange holds no key — nothing goes out until you send it.';
@@ -124,7 +126,8 @@ function instruction(item) {
   }
   // No specific instruction: an 'info' item is a note, not a task, so say so
   // rather than printing its description after "What to do:".
-  return item.sev === 'info' ? `nothing yet. ${item.detail}` : item.detail;
+  const detail = item.detail || 'open the page below and look.';
+  return item.sev === 'info' ? `nothing yet. ${detail}` : detail;
 }
 
 function render(items) {
@@ -147,6 +150,7 @@ function render(items) {
       lines.push('');
       lines.push(`*${n}. ${it.title}*`);
       lines.push(`    What to do: ${instruction(it)}`);
+      if (it.stale) lines.push('    (Could not be checked again just now. It was still open at the last check that worked.)');
       // A plain URL, not `code`: Telegram makes a bare link tappable and a
       // code span not, and the whole point of this line is one tap.
       lines.push(ADMIN_URL
@@ -184,9 +188,105 @@ function notify(subject, body) {
   });
 }
 
+// What an item IS, across runs. See `key` in needs-you.mjs.
+const id = (i) => i.key || i.title;
+
+/** Decide what to say, given what was found and what was said last. Pure, so it can be
+ *  tested without a network: returns { say, state, onFail, log }, where `say` is null or
+ *  { subject, body }, `state` is what to keep when it was sent (or nothing had to be),
+ *  and `onFail` what to keep when Telegram refused it. */
+export function decide({ found, st = {}, now = Math.floor(Date.now() / 1000), servicesFailed = false }) {
+  const log = [];
+  // SETTLE. An item that says "could not read" is often a blip that is gone by
+  // the next check. Such items carry `settle: n` and are pushed only once n
+  // runs in a row have seen them; a real outage survives that, a network
+  // hiccup does not. The dashboard is not delayed -- it shows every item at
+  // once -- only the page to the owner's phone is.
+  const streak = {};
+  for (const i of found) {
+    if (i.settle > 1) streak[id(i)] = ((st.streak || {})[id(i)] || 0) + 1;
+  }
+  const items = found.filter(i => !(i.settle > 1) || streak[id(i)] >= i.settle);
+  for (const i of found.filter(x => !items.includes(x))) {
+    log.push(`holding "${i.title}": seen ${streak[id(i)]} of ${i.settle} runs in a row`);
+  }
+
+  // A SOURCE THAT DID NOT ANSWER HAS NOT SAID "DONE". Until 2026-12-22 one failed read
+  // was enough: the withdrawals dropped off the list because nobody could see them, and
+  // with nothing else open the owner was told "nothing needs you now". So whatever the
+  // last message listed from a source this run could not read stays on the list, marked,
+  // until a run that can see it again.
+  const blind = new Set(found.filter(i => i.unread).map(i => i.src));
+  const unseen = (b) => (b.src === undefined ? blind.size > 0
+    : blind.has(b.src) || (servicesFailed && !['exchange', 'wrapdesk'].includes(b.src)));
+  const before = Array.isArray(st.open) ? st.open : (st.titles || []).map(title => ({ sev: 'action', title }));
+  const carried = before.filter(b => b && b.title && !b.unread && unseen(b) && !found.some(i => id(i) === id(b)))
+    .map(b => ({ ...b, stale: true }));
+  for (const b of carried) log.push(`keeping "${b.title}": its source could not be read on this run`);
+  const list = [...items, ...carried];
+
+  if (!list.length) {
+    // Clear the signature so the NEXT thing that appears is sent immediately
+    // rather than being mistaken for an unchanged list.
+    const state = { sig: '', at: now, streak };
+    if (!st.sig) return { say: null, state, log: [...log, 'nothing open — sending nothing'] };
+    // THE LIST EMPTIED. Until 2026-09-23 this sent nothing, so the last
+    // message -- "1 thing(s) need you to act" -- stood in the channel as if
+    // still true, and the only way to learn otherwise was to go and look. One
+    // short message on the way to empty, never again until something new
+    // appears: that is not the every-ten-minutes all-clear warned about above.
+    const was = Array.isArray(st.titles) && st.titles.length
+      ? st.titles.map(t => `• ${t}`).join('\n')
+      : `the ${st.count || ''} item(s) in the message sent at `
+        + `${st.at ? new Date(st.at * 1000).toISOString().slice(11, 16) + ' UTC' : 'the last run'}`;
+    return {
+      say: {
+        subject: '\u{1F7E2} PCoin: nothing needs you now',
+        body: `Done since the last message:\n${was}\nWhat to do: nothing.\n\n—\n`
+          + 'The next message comes when something new needs you.',
+      },
+      state, onFail: { ...st, streak },          // sig kept, so the all-clear is retried next run
+      log: [...log, 'list emptied — sending the all-clear once'],
+    };
+  }
+
+  // The signature is built from severities and what each item is, never from the
+  // detail text. Details carry ages and prices that move every run; hashing
+  // them would make every single run look like a change and turn this into the
+  // every-ten-minutes spam the channel must not become.
+  const sig = createHash('sha256')
+    .update(list.map(i => `${i.sev}|${id(i)}`).sort().join('\n')).digest('hex').slice(0, 32);
+
+  const ageH = st.at ? (now - st.at) / 3600 : 1e9;
+  if (st.sig === sig && ageH < REMIND_HOURS) {
+    return { say: null, state: { ...st, streak },
+      log: [...log, `unchanged (${list.length} item(s), last sent ${ageH.toFixed(1)}h ago) — sending nothing`] };
+  }
+
+  const nAct = list.filter(i => i.sev === 'action').length;
+  const nWarn = list.filter(i => i.sev === 'warn').length;
+  // One item: its own title is the headline. Several: how many, and how urgent.
+  const only = list.length === 1 ? `: ${list[0].title}` : '';
+  const subject = nAct
+    ? `\u{1F534} PCoin needs you${only || `: ${nAct} thing(s) to do now`}`
+    : nWarn
+      ? (only ? `\u{1F7E1} PCoin, please check${only}` : `\u{1F7E1} PCoin: ${list.length} thing(s) to check`)
+      : (only ? `\u{1F7E2} PCoin, no hurry${only}` : `\u{1F7E2} PCoin: ${list.length} thing(s) on the list, no hurry`);
+  return {
+    say: { subject, body: render(list) },
+    // `titles` so the all-clear can say WHAT cleared; `open` so an item whose source goes
+    // quiet can be kept. A failed send still records the streaks, so a settling item does
+    // not start over.
+    state: { sig, at: now, count: list.length, titles: list.map(i => i.title), streak,
+      open: list.map(({ sev, title, href, src, key, unread }) => ({ sev, title, href, src, key, unread })) },
+    onFail: { ...st, streak },
+    log,
+  };
+}
+
 async function main() {
-  let svcs = [];
-  try { svcs = await collect(); } catch (e) { svcs = []; }
+  let svcs = [], servicesFailed = false, why = '';
+  try { svcs = await collect(); } catch (e) { servicesFailed = true; why = e.message; }
 
   const c = upstreamCreds();
   let exOver = null;
@@ -201,94 +301,25 @@ async function main() {
   try { work = wrapdeskWork(); } catch (e) { work = { ok: false, why: e.message }; }
   try { reqNos = wrapReqNoFn(); } catch { /* numbers are a nicety */ }
   const found = needsYou({ svcs, tasks: [], exOver, wrap: wrapdeskState(), work, reqNos, reports: [], base: '' });
-  const st = loadState();
-  const now = Math.floor(Date.now() / 1000);
-
-  // SETTLE. An item that says "could not read" is often a blip that is gone by
-  // the next check. Such items carry `settle: n` and are pushed only once n
-  // runs in a row have seen them; a real outage survives that, a network
-  // hiccup does not. The dashboard is not delayed -- it shows every item at
-  // once -- only the page to the owner's phone is.
-  const streak = {};
-  for (const i of found) {
-    if (i.settle > 1) streak[i.title] = ((st.streak || {})[i.title] || 0) + 1;
-  }
-  const items = found.filter(i => !(i.settle > 1) || streak[i.title] >= i.settle);
-  for (const i of found.filter(x => !items.includes(x))) {
-    console.log(`holding "${i.title}": seen ${streak[i.title]} of ${i.settle} runs in a row`);
+  if (servicesFailed) {
+    found.push({ sev: 'warn', title: 'The services could not be checked', href: '/services', src: 'services', settle: 2, unread: true,
+      detail: `The check itself failed (${why}), so a fault in any of them would not show here.` });
   }
 
-  if (!items.length) {
-    // THE LIST EMPTIED. Until 2026-09-23 this sent nothing, so the last
-    // message -- "1 thing(s) need you to act" -- stood in the channel as if
-    // still true, and the only way to learn otherwise was to go and look. One
-    // short message on the way to empty, never again until something new
-    // appears: that is not the every-ten-minutes all-clear warned about above.
-    if (st.sig) {
-      const was = Array.isArray(st.titles) && st.titles.length
-        ? st.titles.map(t => `• ${t}`).join('\n')
-        : `the ${st.count || ''} item(s) in the message sent at `
-          + `${st.at ? new Date(st.at * 1000).toISOString().slice(11, 16) + ' UTC' : 'the last run'}`;
-      const subject = '\u{1F7E2} PCoin: nothing needs you now';
-      const body = `Done since the last message:\n${was}\nWhat to do: nothing.\n\n—\n`
-        + 'The next message comes when something new needs you.';
-      if (DRY) {
-        console.log('--- DRY RUN, nothing sent ---');
-        console.log(subject);
-        console.log(body);
-        return 0;
-      }
-      if (!(await notify(subject, body))) {
-        saveState({ ...st, streak });          // sig kept, so the all-clear is retried next run
-        return 1;
-      }
-      console.log('list emptied — sent the all-clear once');
-    } else {
-      console.log('nothing open — sending nothing');
-    }
-    // Clear the signature so the NEXT thing that appears is sent immediately
-    // rather than being mistaken for an unchanged list.
-    return saveState({ sig: '', at: now, streak }) ? 0 : 1;
-  }
-
-  // The signature is built from severities and TITLES only, never from the
-  // detail text. Details carry ages and prices that move every run; hashing
-  // them would make every single run look like a change and turn this into the
-  // every-ten-minutes spam the channel must not become.
-  const sig = createHash('sha256')
-    .update(items.map(i => `${i.sev}|${i.title}`).sort().join('\n')).digest('hex').slice(0, 32);
-
-  const ageH = st.at ? (now - st.at) / 3600 : 1e9;
-  if (st.sig === sig && ageH < REMIND_HOURS) {
-    console.log(`unchanged (${items.length} item(s), last sent ${ageH.toFixed(1)}h ago) — sending nothing`);
-    return saveState({ ...st, streak }) ? 0 : 1;
-  }
-
-  const nAct = items.filter(i => i.sev === 'action').length;
-  const nWarn = items.filter(i => i.sev === 'warn').length;
-  // One item: its own title is the headline. Several: how many, and how urgent.
-  const only = items.length === 1 ? `: ${items[0].title}` : '';
-  const subject = nAct
-    ? `\u{1F534} PCoin needs you${only || `: ${nAct} thing(s) to do now`}`
-    : nWarn
-      ? (only ? `\u{1F7E1} PCoin, please check${only}` : `\u{1F7E1} PCoin: ${items.length} thing(s) to check`)
-      : (only ? `\u{1F7E2} PCoin, no hurry${only}` : `\u{1F7E2} PCoin: ${items.length} thing(s) on the list, no hurry`);
-  const body = render(items);
-
+  const d = decide({ found, st: loadState(), servicesFailed });
+  for (const l of d.log) console.log(l);
+  if (!d.say) return saveState(d.state) ? 0 : 1;
   if (DRY) {
     console.log('--- DRY RUN, nothing sent ---');
-    console.log(subject);
-    console.log(body);
+    console.log(d.say.subject);
+    console.log(d.say.body);
     return 0;
   }
-
-  const ok = await notify(subject, body);
-  // The titles are kept so the all-clear can say WHAT cleared. A failed send
-  // still records the streaks, so a settling item does not start over.
-  const saved = ok
-    ? saveState({ sig, at: now, count: items.length, titles: items.map(i => i.title), streak })
-    : saveState({ ...st, streak });
+  const ok = await notify(d.say.subject, d.say.body);
+  const saved = saveState(ok ? d.state : d.onFail);
   return ok && saved ? 0 : 1;
 }
 
-main().then(c => process.exit(c)).catch(e => { console.error(e); process.exit(1); });
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  main().then(c => process.exit(c)).catch(e => { console.error(e); process.exit(1); });
+}

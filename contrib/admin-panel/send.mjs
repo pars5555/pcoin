@@ -32,18 +32,6 @@ const KEY = /^send:[0-9a-z]{6,20}-[0-9a-f]{12}$/;
 
 export const newKey = () => `send:${Date.now().toString(36)}-${randomBytes(6).toString('hex')}`;
 
-// A code is good once. checkTotp accepts a code for its whole window, so without
-// this the same six digits could approve a second send inside 30-90 seconds.
-const usedCodes = new Map();
-export function codeOnce(code, verify, now = Date.now()) {
-  for (const [c, at] of usedCodes) if (now - at > 5 * 60000) usedCodes.delete(c);
-  const c = String(code || '').replace(/\s+/g, '');
-  if (!/^\d{6}$/.test(c) || usedCodes.has(c)) return false;
-  if (!verify(c)) return false;
-  usedCodes.set(c, now);
-  return true;
-}
-
 export function readLog(path) {
   try { const j = JSON.parse(readFileSync(path, 'utf8')); return Array.isArray(j) ? j : []; }
   catch (e) { if (e && e.code === 'ENOENT') return []; return [{ at: new Date().toISOString(), result: 'log-unreadable', error: e.message }]; }
@@ -71,25 +59,42 @@ export function parseSend(form) {
 }
 
 /** Step two: the code was checked by the caller. Ask the market host to send. */
-export async function marketSend(creds, s) {
+/** Ask the market host to send. The answer is one of four states:
+ *    sent, already   it is on its way (`already`: from an earlier try with this key)
+ *    refused         nothing went out under this key, now or before
+ *    unknown         it may have gone out: keep the key and ask again
+ *  Only the market host's own words count as a refusal. A page from the network in
+ *  between (Cloudflare gives up after 100 s and answers in HTML) used to be shown as
+ *  "NOT sent", the next form had a new key, and the same payment could go out twice.
+ *  And a refusal that came before the host looked at its history (no `unsent`) says
+ *  nothing about an earlier try, so with `log` showing one, it stays unknown. */
+export async function marketSend(creds, s, log = []) {
   const m = (creds && creds.market) || {};
   if (!m.sendToken) return { ok: false, state: 'off', out: 'No market sendToken is configured in upstream.json, so sending is switched off. Nothing was sent.' };
   const url = m.sendUrl || 'https://market.pc.am/api/ops/send-pcn';
   // fetch, not a synchronous curl: a send can take a while, and blocking the
   // event loop would freeze every other page of the panel until it returned.
-  let body;
+  const unknown = (what) => ({ ok: false, state: 'unknown', out: `${what} It may or may not have sent -- press Send again: the same key cannot pay twice.` });
+  let code, body;
   try {
-    const res = await fetch(url, { method: 'POST', signal: AbortSignal.timeout(120000),
+    const res = await fetch(url, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(120000),
       headers: { 'content-type': 'application/json', authorization: `Bearer ${m.sendToken}` },
       body: JSON.stringify({ key: s.key, to: s.to, pcn: s.pcn, note: s.note }) });
+    code = res.status;
     body = await res.text();
   } catch (e) {
-    return { ok: false, state: 'unknown', out: `The call to the market host did not complete (${e.message}). It may or may not have sent -- press Send again: the same key cannot pay twice.` };
+    return unknown(`The call to the market host did not complete (${e.message}).`);
   }
   let r; try { r = JSON.parse(body); } catch { r = null; }
-  if (r && r.ok === true) return { ok: true, state: r.already ? 'already' : 'sent', txid: r.txid, sentToday: r.sentToday };
-  const err = (r && r.error) || `the market host answered something unreadable: ${String(body).slice(0, 200)}`;
-  return { ok: false, state: /answer was lost|BEFORE trying again/.test(err) ? 'unknown' : 'refused', out: err };
+  if (code === 200 && r && r.ok === true && /^[0-9a-f]{64}$/i.test(String(r.txid || ''))) {
+    return { ok: true, state: r.already ? 'already' : 'sent', txid: r.txid, to: r.to || null, pcn: Number(r.pcn) > 0 ? Number(r.pcn) : null, sentToday: r.sentToday };
+  }
+  const err = r && typeof r.error === 'string' ? r.error : '';
+  if (!err) return unknown(`The market host gave no clear answer (HTTP ${code}).`);
+  if (r.unsent === true) return { ok: false, state: 'refused', out: err };
+  const before = log.some((e) => e && e.key === s.key && e.result === 'unknown');
+  if ([400, 401, 503].includes(code) && !before) return { ok: false, state: 'refused', out: err };
+  return unknown(`${err}${before ? ' This refusal is about the new try only; what became of the earlier one is still not known.' : ''}`);
 }
 
 export async function sendAction(form, { verifyCode, creds, logPath }) {
@@ -98,16 +103,17 @@ export async function sendAction(form, { verifyCode, creds, logPath }) {
   if (!s.ok) return { view: 'form', flash: s.why, bad: true };
   if (step === 'preview') return { view: 'confirm', s };
   if (step !== 'send') return { view: 'form', flash: 'Unknown step; nothing was sent.', bad: true };
-  if (!codeOnce(form.get('code'), verifyCode)) {
-    return { view: 'confirm', s, flash: 'That authenticator code was not right, or was already used. Nothing was sent.', bad: true };
-  }
-  const r = await marketSend(creds, s);
-  const entry = { at: new Date().toISOString(), key: s.key, to: s.to, pcn: s.pcn, note: s.note,
-    result: r.ok ? r.state : r.state, txid: r.txid || null, error: r.ok ? null : r.out };
+  // The panel's one code gate (auth.mjs): a code works once, five wrong ones stop all.
+  const c = verifyCode(form.get('code'));
+  if (!c.ok) return { view: 'confirm', s, flash: `${c.why} Nothing was sent.`, bad: true };
+  const r = await marketSend(creds, s, readLog(logPath));
+  const to = r.to || s.to, pcn = r.pcn || s.pcn;         // what went out, which on a repeat may not be what was typed
+  const entry = { at: new Date().toISOString(), key: s.key, to, pcn, note: s.note,
+    result: r.state, txid: r.txid || null, error: r.ok ? null : r.out };
   try { appendLog(logPath, entry); } catch (e) { entry.logError = e.message; }
   if (r.ok) {
     return { view: 'form', flash: (r.state === 'already' ? 'Already sent earlier under this key -- nothing new went out. ' : 'SENT. ')
-      + `${s.pcn} PCN to ${s.to}, transaction ${r.txid}.` + (entry.logError ? ` (Not written to the log: ${entry.logError})` : ''), txid: r.txid };
+      + `${pcn} PCN to ${to}, transaction ${r.txid}.` + (entry.logError ? ` (Not written to the log: ${entry.logError})` : ''), txid: r.txid };
   }
   return { view: r.state === 'unknown' ? 'confirm' : 'form', s, flash: (r.state === 'unknown' ? 'UNKNOWN: ' : 'NOT sent: ') + r.out, bad: true };
 }

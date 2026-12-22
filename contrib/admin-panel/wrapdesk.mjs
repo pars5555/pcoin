@@ -16,6 +16,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { esc, card, note, tiles } from './ui.mjs';
+import { fleet } from './miners.mjs';
 
 // The flag this panel OWNS and can actually write.
 //
@@ -32,9 +33,8 @@ export const CLOSED_FILE = '/etc/pcoin/control/wrapdesk-closed';
 // person to click -- nothing on this page is decided from the explorer.
 const EXPLORER = process.env.WRAPDESK_EXPLORER || 'https://explorer.pc.am';
 
-// Our own treasury. Used ONLY to pre-fill the destination on a rehearsal row,
-// never on a real refund -- a test wrap has no depositor to resolve, and an
-// address that is ours is the only safe thing to suggest.
+// Our own treasury: suggested as the destination on a rehearsal row (which has no
+// depositor to resolve), and never accepted as a customer's address (ourLabel).
 const TREASURY = process.env.PCOIN_TREASURY
   || 'pc1qlvw6kx8wkcz8f6p0d6kswv69fjt33ll079f64e';
 
@@ -282,86 +282,115 @@ export function depositFacts(key) {
   return null;
 }
 
-// GIVE THE PCN BACK, from the panel.
+// IS THE SENDER US? A customer who withdraws from the exchange straight to their
+// wrap address is paid by one of OUR wallets, so "back to the sender" would keep
+// the PCN and tell the customer they were refunded. Returns the label, or null.
+// An unreadable list says null: the market host asks its own wallet as well.
+function ourLabel(address) {
+  const a = String(address || '').toLowerCase();
+  if (a === TREASURY) return 'the treasury';
+  try {
+    const hit = fleet().find((f) => String(f.address).toLowerCase() === a);
+    return hit ? hit.label || 'one of our addresses' : null;
+  } catch { return null; }
+}
+
+// GIVE THE PCN BACK, from the panel. Three steps, and the order is the design:
+//   1. write down HERE that a refund is about to happen (--refund-start). From then
+//      on this wrap cannot be paid in wPCN, whatever becomes of the next step.
+//   2. the market host sends the PCN. It is the only box with a spendable PCN
+//      wallet, and it is idempotent on the wrap key.
+//   3. record it as refunded, with the transaction the market host broadcast.
+// The market host's answer has three meanings, never two (ops-refund.mjs lists
+// them): sent; nothing was sent, so step 1 is taken back; or NOT KNOWN, and then
+// the note stays and pressing Refund again finishes the same refund. A refusal of a
+// SECOND try only counts as "nothing was sent" when the market host says it read its
+// whole history (`unsent`): the first try may have paid and lost its answer. Until
+// 2026-12-22 step 1 did not exist: a lost answer left the wrap payable, and one
+// deposit could be paid on both chains.
 //
-// Two steps, in this order, and the order is the whole design:
-//   1. the market host sends the PCN -- it is the only box with a spendable
-//      PCN wallet, because deposit addresses and the reserve are deliberately
-//      unspendable from any server. It is idempotent on the wrap key, so a
-//      lost response costs a retry and never a second refund.
-//   2. only once a txid exists is the wrap recorded refunded.
-// Doing it the other way round would mark a customer repaid on the strength of
-// an intention. The hash written down is the one the market host broadcast --
-// not one typed by an operator -- so it cannot be a hash of something else.
-export function refundWrap(key, pcn, to) {
+// The amount always comes from the deposit itself, and so does the address, unless
+// the owner types one because the sender is unknown or is us. Only a rehearsal row
+// (--make-test-wrap), which has no deposit, takes both from the form.
+export async function refundWrap(key, pcn, to, { creds } = {}) {
+  const no = (out) => ({ ok: false, out });
   const ctx = watchContext();
-  if (!ctx.ok) return { ok: false, out: ctx.why };
-  if (!/^[0-9a-f]{64}:[0-9a-z]+$/i.test(String(key || ''))) {
-    return { ok: false, out: 'That wrap key does not look right; nothing was sent.' };
-  }
-  // Blank amount / blank address = the WHOLE deposit, back to its SENDER, both
-  // read from the deposit transaction itself. Only a test row passes them in.
-  const needFacts = !String(pcn || '').trim() || !String(to || '').trim();
-  const facts = needFacts ? depositFacts(key) : null;
-  const amount = String(pcn || '').trim() ? Number(pcn) : Number(facts && facts.pcn);
-  if (!Number.isFinite(amount) || amount <= 0) {
-    return { ok: false, out: String(pcn || '').trim()
-      ? `"${pcn}" is not an amount of PCN; nothing was sent.`
-      : 'Could not read how much this deposit brought (the deposit transaction could not '
-        + 'be read, or paid nothing to this wrap\'s address). Nothing was sent.' };
-  }
-  const dest = String(to || '').trim() || (facts && facts.sender);
-  if (!dest) {
-    return { ok: false, out: 'Could not work out who to refund: the deposit transaction '
-      + 'could not be read, so its sender is unknown. Nothing was sent. Type the address '
-      + 'in by hand if you know it.' };
-  }
-  let creds;
-  try {
-    creds = JSON.parse(readFileSync('/opt/pcoin-admin/upstream.json', 'utf8'));
-  } catch (e) {
-    return { ok: false, out: `could not read the upstream credentials: ${e.message}` };
-  }
+  if (!ctx.ok) return no(ctx.why);
+  if (!/^[0-9a-f]{64}:[0-9a-z]+$/i.test(String(key || ''))) return no('That wrap key does not look right; nothing was sent.');
   const tok = creds && creds.market && creds.market.refundToken;
-  const url = (creds && creds.market && creds.market.refundUrl)
-    || 'https://market.pc.am/api/ops/refund-pcn';
-  if (!tok) {
-    return { ok: false, out: 'No market refundToken is configured in upstream.json, so '
-      + 'refunds are switched off. Nothing was sent.' };
+  const url = (creds && creds.market && creds.market.refundUrl) || 'https://market.pc.am/api/ops/refund-pcn';
+  if (!tok) return no('No market refundToken is configured in upstream.json, so refunds are switched off. Nothing was sent.');
+
+  // Only something the watcher is asking about right now, read again at this moment.
+  const work = wrapdeskWork();
+  if (!work.ok) return no(`the wrap list could not be read (${work.why}). Nothing was sent.`);
+  const item = work.items.find((i) => i.key === key);
+  if (!item) return no('this wrap is not waiting for anything: it was already paid or refunded, or it is still confirming. Nothing was sent. Reload the page.');
+
+  let amount, dest, typed = false;
+  if (item.refunding) {
+    amount = item.refunding.pcn;                 // finish the one that is open, nothing else
+    dest = item.refunding.to;
+  } else {
+    dest = String(to || '').trim();
+    typed = !!dest;
+    if (/TEST WRAP/.test(item.title)) {
+      amount = Number(pcn);
+    } else {
+      const facts = depositFacts(key);
+      amount = Number(facts && facts.pcn);
+      if (!dest && facts && facts.sender) {
+        const own = ourLabel(facts.sender);
+        if (own) return no(`this deposit came from ${own}, which is ours, so sending it back would not reach the customer. Type the address they give you. Nothing was sent.`);
+        dest = facts.sender;
+      }
+    }
+    if (!Number.isFinite(amount) || amount <= 0) return no('Could not read how much this deposit brought. Nothing was sent.');
+    if (!dest) return no('The sender of this deposit is not known. Type the address the customer gives you. Nothing was sent.');
   }
-  let body;
+
+  const watch = (...args) => {
+    try {
+      return { ok: true, out: String(execFileSync(ctx.argv[0], [...ctx.argv.slice(1), ...args],
+        { encoding: 'utf8', timeout: 180000, env: ctx.env })).trim() };
+    } catch (e) {
+      return { ok: false, out: [e && e.stdout, e && e.stderr].map((x) => String(x || '').trim()).filter(Boolean).join(' ')
+        || `the watcher did not run: ${e.message}` };
+    }
+  };
+  const start = watch('--refund-start', key, String(amount), dest);
+  if (!start.ok) return no(`${start.out} Nothing was sent.`);
+
+  let code = 0, r = null;
   try {
-    body = execFileSync('curl', ['-s', '--max-time', '120', '-X', 'POST', url,
-      '-H', 'content-type: application/json',
-      '-H', `authorization: Bearer ${tok}`,
-      '--data-binary', JSON.stringify({ key, to: dest, pcn: amount })],
-    { encoding: 'utf8', timeout: 140000 });
-  } catch (e) {
-    return { ok: false, out: `the refund call did not complete (${e.message}). It may or `
-      + `may not have sent -- check the market wallet for a transaction with comment `
-      + `${key} BEFORE trying again.` };
+    const res = await fetch(url, {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(120_000),
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${tok}` },
+      body: JSON.stringify({ key, to: dest, pcn: amount, typed }),
+    });
+    code = res.status;
+    r = JSON.parse(await res.text());
+  } catch { /* no usable answer = not known. The error itself is not shown: it can quote the token. */ }
+
+  if (code === 200 && r && r.ok === true && /^[0-9a-f]{64}$/i.test(String(r.txid || ''))) {
+    // What the market host says it paid, not what we asked for: after a retry it is
+    // the earlier payment that counts. The watcher charges the amount to the address.
+    const paid = Number(r.pcn) > 0 ? Number(r.pcn) : amount;
+    const rec = watch('--refunded', key, r.txid, String(paid));
+    if (!rec.ok) {
+      return { ok: false, unknown: true, out: `THE PCN WAS SENT (${paid} PCN, tx ${r.txid}) but could not be recorded here: ${rec.out} `
+        + 'Press Refund again: it finds this payment and records it, and cannot pay twice.' };
+    }
+    return { ok: true, out: `${r.already ? 'Already refunded earlier:' : 'Refunded'} ${paid} PCN to ${r.to || dest}, tx ${r.txid}.` };
   }
-  let r;
-  try { r = JSON.parse(body); } catch { r = null; }
-  if (!r || r.ok !== true) {
-    return { ok: false, out: (r && r.error) || `the market host answered something `
-      + `unreadable: ${String(body).slice(0, 200)}` };
+  const first = start.out.startsWith('refund open:');     // else: 'refund already open:'
+  if ([400, 401, 503].includes(code) && r && typeof r.error === 'string' && (r.unsent === true || first)) {
+    const back = watch('--refund-cancel', key);
+    return no(r.error + (back.ok ? '' : ` (The note that a refund is open could not be removed: ${back.out} Press Refund again later.)`));
   }
-  // Sent. Now record it -- and if RECORDING fails, say so loudly, because the
-  // money has already moved and the ledger has not caught up.
-  try {
-    const out = execFileSync(ctx.argv[0],
-      // The amount goes in too: the watcher charges a refund against its
-      // address's lifetime allowance, and without it assumes the whole one.
-      [...ctx.argv.slice(1), '--refunded', key, r.txid, String(amount)],
-      { encoding: 'utf8', timeout: 120000, env: ctx.env });
-    return { ok: true, out: `${r.already ? 'Already refunded earlier' : 'Refunded'} `
-      + `${amount} PCN to ${dest}, tx ${r.txid}. ${String(out).trim()}` };
-  } catch (e) {
-    return { ok: false, out: `THE PCN WAS SENT (tx ${r.txid}) BUT THE WRAP WAS NOT `
-      + `RECORDED AS REFUNDED. Close it by hand: --refunded ${key} ${r.txid}. `
-      + `(${e.message})` };
-  }
+  const said = r && typeof r.error === 'string' ? `: ${r.error}` : '';
+  return { ok: false, unknown: true, out: `the market host gave no clear answer${code ? ` (HTTP ${code}${said})` : ''}, so it is not known whether the PCN left. `
+    + 'The wrap is locked: no wPCN can be sent for it. Press Refund again in a minute; it finishes this same refund and cannot pay twice.' };
 }
 
 // THE MONEY VIEW, NETTED. See the long note on reconcile() in the watcher.
@@ -423,6 +452,14 @@ export function wrapdeskWork() {
     if (t.startsWith('[action] WITHHELD')) {
       push();
       cur = { kind: 'withheld', title: 'Withheld - do not send yet', detail: [], close: null, to: null, key: null };
+      continue;
+    }
+    // THE DESK CLOSED BEFORE THIS ONE LANDED. The Telegram alert says "refund it on the
+    // Wrap desk page"; until 2026-12-22 this list did not know the line, so the page
+    // said "nothing is waiting" to somebody who had been told to come here.
+    if (t.startsWith('[action] ARRIVED AFTER THE DESK CLOSED')) {
+      push();
+      cur = { kind: 'withheld', why: 'closed', title: 'Arrived after the desk closed - give the PCN back', detail: [], close: null, to: null, key: null };
       continue;
     }
     if (/^\[info\] WRAP /.test(t)) {
@@ -487,7 +524,10 @@ export function wrapdeskWork() {
   for (const i of items) {
     if (i.kind !== 'withheld') continue;
     const reason = i.detail.find((d) => d.startsWith('REASON:')) || '';
-    i.why = /against a .* allocation/.test(reason) ? 'cap'
+    // A refund that was started and never confirmed (refundWrap, step 1).
+    const open = reason.match(/^REASON: a refund of ([\d.e+-]+) PCN to (\S+) was started/);
+    if (open) i.refunding = { pcn: Number(open[1]), to: open[2] };
+    i.why = open ? 'refunding' : i.why === 'closed' ? 'closed' : /against a .* allocation/.test(reason) ? 'cap'
       : /a single person may receive/.test(reason) ? 'person'
         : /ceiling on any single instruction/.test(reason) ? 'single'
           : 'other';
@@ -554,7 +594,8 @@ function workCard(w) {
   const actions = w.items.filter((i) => i.kind === 'send');
   const held = w.items.filter((i) => i.kind === 'withheld');
   const refund = held.filter((i) => i.why === 'cap');
-  const decide = held.filter((i) => i.why !== 'cap');
+  const back = held.filter((i) => i.why === 'closed' || i.why === 'refunding');
+  const decide = held.filter((i) => !refund.includes(i) && !back.includes(i));
   const waiting = w.items.filter((i) => i.kind === 'waiting');
 
   // THE CLOSE-OUT, AS A BOX YOU CAN TYPE IN.
@@ -630,35 +671,45 @@ function workCard(w) {
   // transaction when the page is drawn and shown on the button, so what the
   // owner sees is what is sent; the server reads them again at send time. A row
   // whose deposit cannot be read gets no button at all -- never a guess.
+  // The address box is the exception, folded away under the button: for a deposit
+  // whose sender is unknown (mined coins) or is us (a withdrawal from our exchange).
   const refundWhole = (i) => {
-    const f = depositFacts(i.key);
-    const summary = `<details style="margin-top:10px"><summary style="cursor:pointer;`
+    const f = i.refunding ? { pcn: String(i.refunding.pcn), sender: i.refunding.to } : depositFacts(i.key);
+    const summary = `<details style="margin-top:10px"${i.why === 'closed' || i.refunding ? ' open' : ''}><summary style="cursor:pointer;`
       + `display:inline-block;background:transparent;color:var(--yellow);`
       + `border:2px solid var(--yellow);border-radius:999px;padding:7px 18px;`
-      + `font-weight:700;list-style:none">&#8617; Refund PCN instead &mdash; tap to open</summary>`;
-    if (!f || !f.pcn || !f.sender) {
+      + `font-weight:700;list-style:none">&#8617; ${i.refunding ? 'Finish the refund' : `Refund PCN${i.kind === 'send' ? ' instead' : ''} &mdash; tap to open`}</summary>`;
+    if (!f || !f.pcn) {
       return summary + `<p class="bad" style="margin:8px 0 0">The deposit transaction could not be `
-        + `read just now, so the amount and the sender are unknown and there is no refund button. `
-        + `Reload in a minute.</p></details>`;
+        + `read just now, so the amount is unknown and there is no refund button. Reload in a minute.</p></details>`;
     }
     const amt = String(Number(f.pcn));
-    return summary
-      + `<form method="post" style="margin-top:8px"`
-      + ` data-danger data-confirm-ok="Refund ${esc(amt)} PCN"`
-      + ` data-confirm="${reqNo(i) ? `Request ${esc(reqNo(i))}: r` : 'R'}efund ${esc(amt)} PCN to ${esc(f.sender)} from the market wallet now? `
-      + `This moves real money and cannot be undone.">`
-      + `<input type="hidden" name="action" value="refund">`
-      + `<input type="hidden" name="key" value="${esc(i.key)}">`
-      + codeField
+    const own = !i.refunding && f.sender ? ourLabel(f.sender) : null;
+    const no = reqNo(i) ? `request ${esc(reqNo(i))}: ` : '';
+    const form = (inside, button, confirm, small) => `<form method="post" style="margin-top:8px"`
+      + ` data-danger data-confirm-ok="Refund ${esc(amt)} PCN" data-confirm="${confirm} This moves real money and cannot be undone.">`
+      + `<input type="hidden" name="action" value="refund"><input type="hidden" name="key" value="${esc(i.key)}">`
+      + inside + codeField
       + `<button style="background:var(--yellow);color:#0b1020;border:0;border-radius:999px;`
-      + `padding:8px 18px;cursor:pointer;font-weight:700">Refund ${reqNo(i) ? `request ${esc(reqNo(i))}: ` : ''}${esc(amt)} PCN to `
-      + `${esc(f.sender.slice(0, 10))}&hellip;${esc(f.sender.slice(-6))}</button>`
-      + `<p class="muted" style="margin:6px 0 0;font-size:12px">Sends back exactly what this `
-      + `deposit brought, to the address it came from (<code>${esc(f.sender)}</code>) &mdash; both `
-      + `read from the deposit transaction, not typed. Paid from the market wallet. Idempotent on `
-      + `the wrap key, so a lost answer costs a retry and never a second refund. The customer `
-      + `sees it on their wrap desk page as refunded, with the transaction.</p>`
-      + `</form></details>`;
+      + `padding:8px 18px;cursor:pointer;font-weight:700">${button}</button>`
+      + `<p class="muted" style="margin:6px 0 0;font-size:12px">${small}</p></form>`;
+    const typed = form(`<input name="to" required spellcheck="false" autocomplete="off" placeholder="the customer's PCN address (pc1...)"`
+      + ` style="width:min(30em,100%);padding:7px 10px;border-radius:4px;border:1px solid var(--line);background:var(--panel);`
+      + `color:inherit;font-family:ui-monospace,monospace;font-size:12px;margin:0 8px 8px 0">`,
+    `Refund ${no}${esc(amt)} PCN to this address`, `Refund ${esc(amt)} PCN to the address you typed, from the market wallet?`,
+    'The whole deposit, to the address you type. Ask the customer for it; do not guess.');
+    if (!f.sender || own) {
+      return summary + `<p style="margin:8px 0 0">${own ? `This deposit came from <b>${esc(own)}</b>, which is ours, so sending it back would not reach the customer.`
+        : 'The sender of this deposit is not known (freshly mined coins have none).'} Type the address the customer gives you.</p>${typed}</details>`;
+    }
+    return summary + form('', `${i.refunding ? 'Finish: ' : ''}Refund ${no}${esc(amt)} PCN to ${esc(f.sender.slice(0, 10))}&hellip;${esc(f.sender.slice(-6))}`,
+      `${reqNo(i) ? `Request ${esc(reqNo(i))}: r` : 'R'}efund ${esc(amt)} PCN to ${esc(f.sender)} from the market wallet now?`,
+      i.refunding ? 'Finishes the refund that is already open. If the PCN did leave the first time, it only records that payment; it cannot pay twice.'
+        : `Sends back exactly what this deposit brought, to the address it came from (<code>${esc(f.sender)}</code>) &mdash; both `
+          + 'read from the deposit transaction, not typed. Paid from the market wallet, once, however often it is pressed. The customer '
+          + 'sees it on their wrap desk page as refunded, with the transaction.')
+      + (i.refunding ? '' : `<details style="margin-top:6px"><summary class="muted" style="cursor:pointer;font-size:12px">The customer needs it at another address</summary>${typed}</details>`)
+      + '</details>';
   };
 
   const refundForm = (i) => (!i.key ? '' : !isTest(i) ? refundWhole(i) :
@@ -734,22 +785,16 @@ function workCard(w) {
   // allocation is full there is nothing to issue and the only honest answer is
   // to give the PCN back.
   //
-  // WHO to give it back to is NOT recorded anywhere. The desk knows the deposit
-  // address and the transaction; it never learns who paid. So this links the
-  // transaction and says to read the sender off its inputs. Naming an address
-  // here would mean guessing a payee for real money, and a wrong guess pays a
-  // stranger while the customer is still owed.
+  // WHO to give it back to is not in the desk's records: it knows the deposit address
+  // and the transaction, never who paid. refundWhole() below reads the sender from
+  // the transaction itself and offers no button when it cannot.
   const refundLine = (i) => (i.why !== 'cap' ? '' :
     `<div style="margin-top:8px;padding:8px 10px;border-radius:4px;`
     + `background:var(--panel);border:1px solid var(--yellow)">`
     + `<b>Refund needed &mdash; send ${esc(i.pcn || 'the deposit')} PCN back.</b> `
     + `The desk had already committed its whole allocation when this arrived, so no `
     + `wPCN can be issued for it. The PCN is safe in the reserve until you return it.`
-    + (i.txid
-      ? ` <a href="${EXPLORER}/tx/${esc(i.txid)}" target="_blank" rel="noopener">Open `
-        + `the deposit on the explorer</a> and take the sender from its inputs &mdash; `
-        + `the desk records the deposit address, never who paid into it.`
-      : '')
+    + (i.txid ? ` <a href="${EXPLORER}/tx/${esc(i.txid)}" target="_blank" rel="noopener">The deposit on the explorer</a>.` : '')
     + `</div>`);
 
   const block = (i, colour) =>
@@ -789,6 +834,12 @@ function workCard(w) {
       + 'issuing against a limit that was already spent. Send the PCN back to whoever paid '
       + 'it, then close the wrap out or it is re-alerted every hour for ever.</p>'
       + refund.map((i) => block(i, 'red')).join('');
+  }
+  if (back.length) {
+    body += `<h3>Give the PCN back (${back.length})</h3>`
+      + '<p class="muted">No wPCN is owed for these: they arrived after the desk closed, or a refund was started and its answer '
+      + 'never came. The PCN is safe in the reserve until it is sent back. The refund is paid from the market wallet.</p>'
+      + back.map((i) => block(i, 'red')).join('');
   }
   if (decide.length) {
     body += `<h3>Blocked, needs a decision (${decide.length})</h3>`
@@ -972,7 +1023,7 @@ export function wrapdeskPage(st, flash, work) {
   const nSend = w.ok ? w.items.filter((i) => i.kind === 'send').length : null;
   const nHeld = w.ok ? w.items.filter((i) => i.kind === 'withheld').length : null;
   const nRefund = w.ok
-    ? w.items.filter((i) => i.kind === 'withheld' && i.why === 'cap').length : null;
+    ? w.items.filter((i) => i.kind === 'withheld' && ['cap', 'closed', 'refunding'].includes(i.why)).length : null;
   const nWait = w.ok ? w.items.filter((i) => i.kind === 'waiting').length : null;
 
   return '<h1>Wrap desk</h1>'

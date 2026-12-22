@@ -12,13 +12,13 @@
 // admin API (contrib/pcnaibot/lib/admin-api.mjs). upstream.json:
 // "pcnaibot": { "url": "http://127.0.0.1:8797", "token": … }.
 //
-// MONEY TAKES THE AUTHENTICATOR CODE, once (codeOnce, shared with Send PCN): a credit creates money
-// the bot will spend at our cost; a refund gives Stars back; the gift and invite amounts decide how
-// much free money every new user and every inviter gets. Other settings do not move money, and the
+// MONEY TAKES THE AUTHENTICATOR CODE (the panel's one gate, auth.mjs: a code works once): a credit
+// creates money the bot will spend at our cost; a refund gives Stars back; the gift and invite amounts
+// decide how much free money every new user and every inviter gets; the Stars packages decide how many
+// dollars a Star buys, so a wrong one sells $100 for one Star. Other settings do not move money, and the
 // bot itself refuses a model OonaCode does not serve and tests a new chat model before accepting it.
 import { randomBytes } from 'node:crypto';
 import { esc, card, note, tbl, tiles, failed, DASH } from './ui.mjs';
-import { codeOnce } from './send.mjs';
 import { AI_PAGE_CSS, safeJsonScript, MODEL_ID_RE } from './ai.mjs';
 
 const usd = (micro, dp = 2) => (typeof micro === 'number' && isFinite(micro))
@@ -130,6 +130,8 @@ export async function pcnaibotAction(form, { verifyCode, creds }) {
     }, 'Pictures & video settings');
   }
   if (kind === 'payments') {
+    const c = verifyCode(form.get('code'));
+    if (!c.ok) return { bad: true, flash: `${c.why} Nothing was changed.` };
     const pk = [];
     for (let i = 0; i < 8; i++) {
       const u = g(`pkg_usd_${i}`).trim().replace(',', '.'), s = g(`pkg_stars_${i}`).trim();
@@ -140,7 +142,8 @@ export async function pcnaibotAction(form, { verifyCode, creds }) {
   }
   if (kind === 'gifts') {
     // Free money: the same authenticator gate as a hand credit.
-    if (!codeOnce(form.get('code'), verifyCode)) return { bad: true, flash: 'Wrong or reused authenticator code. Nothing was changed.' };
+    const c = verifyCode(form.get('code'));
+    if (!c.ok) return { bad: true, flash: `${c.why} Nothing was changed.` };
     const dollars = (k) => g(k).trim().replace(',', '.');
     return saveSettings(creds, {
       giftEnabled: g('giftEnabled') === 'on', giftUsd: dollars('giftUsd'), giftDailyCapUsd: dollars('giftDailyCapUsd'),
@@ -156,7 +159,8 @@ export async function pcnaibotAction(form, { verifyCode, creds }) {
       : { bad: true, flash: `${model} did not propose anything (${r.data.why || 'no tool call'}).` };
   }
   if (kind === 'refund') {
-    if (!codeOnce(form.get('code'), verifyCode)) return { bad: true, flash: 'Wrong or reused authenticator code. Nothing was refunded.' };
+    const c = verifyCode(form.get('code'));
+    if (!c.ok) return { bad: true, flash: `${c.why} Nothing was refunded.` };
     const r = await call(creds, '/admin/stars/refund', {
       payment_id: Number(g('payment_id')), note: g('note').slice(0, 200), clawback: g('clawback') === 'on',
     }, 30000);
@@ -173,7 +177,8 @@ export async function pcnaibotAction(form, { verifyCode, creds }) {
   if (!/^\d+(\.\d{1,2})?$/.test(raw) || !(Number(raw) > 0)) return { bad: true, flash: 'Amount must be a positive number of dollars, at most 2 decimals.' };
   if (Number(raw) > 1000) return { bad: true, flash: 'One credit is at most $1,000. Do it in parts if you mean more.' };
   if (!noteText) return { bad: true, flash: 'Say what the credit is for.' };
-  if (!codeOnce(form.get('code'), verifyCode)) return { bad: true, flash: 'Wrong or reused authenticator code. Nothing was credited.' };
+  const c = verifyCode(form.get('code'));
+  if (!c.ok) return { bad: true, flash: `${c.why} Nothing was credited.` };
   const [whole, frac = ''] = raw.split('.');
   const micro = String(BigInt(whole) * 1000000n + BigInt((frac + '000000').slice(0, 6)));
   const r = await call(creds, '/admin/credit', {
@@ -553,6 +558,7 @@ async function paymentsPage({ base, creds }) {
           <td>$ <input name="pkg_usd_${i}" type="text" inputmode="decimal" value="${esc(p.usd)}" style="width:7em"></td></tr>`).join('')}
         </table>
         <p><label>/paysupport text<br><textarea name="paySupportText" rows="3" style="width:100%">${esc(s.paySupportText)}</textarea></label></p>
+        <input name="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" placeholder="authenticator" style="width:9em" required>
         <button type="submit">Save</button>
       </form>`
     + note('Packages appear under ➕ Top up in this order; leave a row empty to remove it. webbuilderbot sells 50 Stars per dollar ($5 = 250 ⭐). '

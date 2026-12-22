@@ -21,12 +21,12 @@ import { createServer } from 'node:http';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, unlinkSync } from 'node:fs';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import {
-  loadCredential, saveCredential, checkPassword, checkTotp, totpRequired,
-  newTotpSecret, totpAt,
-  newSession, checkSession, dropSession,
+  loadCredential, saveCredential, checkPassword, checkTotp, totpRequired, makeCodeGate,
+  newTotpSecret,
+  newSession, checkSession, dropSession, dropAllSessions, SESSION_SECONDS,
   throttleMs, noteFailure, clearFailures,
 } from './auth.mjs';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { collect, upstreamCreds, upstreamGet } from './services.mjs';
 import { detailFor } from './detail.mjs';
 import { telegramPage } from './telegram.mjs';
@@ -124,6 +124,46 @@ function allowedClient(c) {
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+// ── a button here may only be pressed from here ────────────────────────────
+// The session cookie is SameSite=Strict, but to a browser every *.pc.am is the
+// SAME SITE: a page on any other pc.am hostname could submit a form to this panel
+// and the cookie would travel with it. Browsers say where a request came from in
+// Sec-Fetch-Site, which a page cannot set. An old browser that does not send it is
+// judged by Origin -- "null" there is normal, because this panel's own pages carry
+// referrer-policy: no-referrer -- and a tool on this machine sends neither.
+function fromAnotherSite(req) {
+  const site = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+  if (site) return site !== 'same-origin' && site !== 'none';
+  const origin = String(req.headers.origin || '');
+  if (!origin || origin === 'null') return false;
+  try { return new URL(origin).host !== String(req.headers.host || ''); } catch { return true; }
+}
+
+// ── the owner's authenticator code ─────────────────────────────────────────
+// One gate for the whole panel (auth.mjs, makeCodeGate). codeFor() gives a page
+// its checker: (code) => { ok, state, why }.
+const NOTIFY = process.env.PCOIN_NOTIFY || '/usr/local/bin/pcoin-notify';
+// Never awaited: a slow or dead Telegram must not hold up a page.
+function alertOps(subject, body) {
+  execFile(NOTIFY, [subject, body], { timeout: 60_000 }, (e, _out, err) => {
+    if (e) console.error('[pcoin-admin] alert not delivered:', subject, '--', String(err || e.message).trim().slice(0, 200));
+  });
+}
+const useCode = makeCodeGate();
+const codeFor = (ip, where) => (code) => {
+  const cred = loadCredential();
+  const r = useCode(code, totpRequired(cred) ? cred.totp : null);
+  if (!r.ok && r.state !== 'missing') console.error(`[pcoin-admin] code refused (${r.state}) on "${where}" from ${ip}`);
+  if (r.justLocked) {
+    alertOps('\u{1F534} PCoin admin: 5 wrong authenticator codes',
+      `Somebody entered five wrong codes within 15 minutes. The last one was on "${where}", from ${ip}, `
+      + `${new Date().toISOString().slice(11, 16)} UTC. No code is accepted for the next 15 minutes, so nothing can be sent or changed.\n`
+      + 'What to do: if this was you, wait 15 minutes. If it was not, somebody has your password: open admin.pc.am, '
+      + 'Security, press "Sign out everywhere", then change the password on the server (setup.mjs).');
+  }
+  return r;
+};
+
 // ── tasks: the one thing this panel owns ───────────────────────────────────
 // Open work has been living in chat replies, which means it is lost the moment a
 // session ends. A file the panel reads and writes makes it outlast the session.
@@ -134,11 +174,10 @@ const pendingTotp = new Map();
 // single-use, 5 minutes. Not a session -- it buys one thing, the code prompt.
 const pendingLogin = new Map();
 
-// The ingest token. It is NOT the login: it can write exactly two files in the
-// panel's own data directory and can read nothing at all. Hosts hold a copy so
-// they can report their own scheduled jobs, and the group answer bot holds one
-// so it can file what users say. A stolen ingest token lets someone write
-// nonsense onto two pages; it cannot reach a service, a wallet or a session.
+// The ingest tokens. NOT the login: a token can file a report in the panel's own
+// data directory (its own host's jobs, or what INGEST_MAY below names for it), and
+// the approval gate's token also gets back the decisions made here. A stolen one
+// writes nonsense onto a page; it cannot reach a service, a wallet or a session.
 const INGEST = process.env.ADMIN_INGEST || '/opt/pcoin-admin/ingest.json';
 const ingestTokens = () => {
   try { return JSON.parse(readFileSync(INGEST, 'utf8')).tokens || {}; }
@@ -154,6 +193,21 @@ const ingestWho = tok => {
     if (w.length === buf.length && timingSafeEqual(w, buf)) return who;
   }
   return null;
+};
+// A TOKEN IS NAMED AFTER THE HOST THAT HOLDS IT, AND SPEAKS FOR THAT HOST ONLY.
+// Until 2026-12-22 any token could do all of it: read the queued answer-bot prompt,
+// mark the owner's "cancel this post" as already handled so that the post went out
+// anyway, or file another host's report. These are the tokens of nine machines,
+// some shared with other projects; one taken over must not reach the rest.
+// GATE is the host that runs the approval gate and the answer bot.
+const GATE = process.env.ADMIN_GATE_HOST || '178.105.178.27';
+const INGEST_MAY = {
+  approvals: [GATE],
+  controls: [GATE],
+  reports: ['group-bot'],
+  contacts: ['35.239.156.16'],
+  jobs: null,                 // any host, but only its own entry (checked below)
+  ai: null,
 };
 
 // Bodies are capped. An ingest route that will read whatever it is sent is a way
@@ -646,9 +700,15 @@ async function handle(req, res) {
 
   // Before anything else, including the login page: an address that is not
   // on the list learns nothing, not even that a panel is here.
-  if (!sub.startsWith('/ingest/') && !allowedClient(client)) {
+  const isIngest = sub.startsWith('/ingest/') && req.method === 'POST';
+  if (!isIngest && !allowedClient(client)) {
     res.writeHead(404, { 'content-type': 'text/plain', 'cache-control': 'no-store' });
     return res.end('not found\n');
+  }
+  if (!isIngest && req.method !== 'GET' && req.method !== 'HEAD' && fromAnotherSite(req)) {
+    console.error(`[pcoin-admin] refused a ${req.method} ${sub} that another site submitted, from ${ip}`);
+    res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+    return res.end('This request came from another site, so nothing was done. Open the panel and press the button there.\n');
   }
 
   // ── ingest ───────────────────────────────────────────────────────────────
@@ -656,7 +716,7 @@ async function handle(req, res) {
   // login routes because a host reporting its own cron table has no session and
   // should never be handed a login page. A bad token answers 404, the same as a
   // route that does not exist: a prober learns nothing about whether it is here.
-  if (sub.startsWith('/ingest/') && req.method === 'POST') {
+  if (isIngest) {
     const kind = sub.slice('/ingest/'.length);
     const who = ingestWho((req.headers.authorization || '').replace(/^Bearer\s+/i, ''));
     if (!who) {
@@ -664,19 +724,30 @@ async function handle(req, res) {
       res.writeHead(404, { 'content-type': 'text/plain' });
       return res.end('not found\n');
     }
+    const refuse = (why) => {
+      console.error(`[pcoin-admin] ingest refused: the token of ${who} ${why}`);
+      res.writeHead(403, { 'content-type': 'text/plain' });
+      return res.end(`refused: this token ${why}\n`);
+    };
+    const may = Object.hasOwn(INGEST_MAY, kind) ? INGEST_MAY[kind] : [];
+    if (may && !may.includes(who)) return refuse(`may not use /ingest/${kind.slice(0, 40)}`);
     let payload;
-    try { payload = await readJson(req, kind === 'ai' ? 2 * 1024 * 1024 : 512 * 1024); }
-    catch (e) {
+    try {
+      payload = await readJson(req, kind === 'ai' ? 2 * 1024 * 1024 : 512 * 1024);
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('not a JSON object');
+    } catch (e) {
       res.writeHead(400, { 'content-type': 'text/plain' });
       return res.end('bad payload: ' + e.message + '\n');
+    }
+    // A host writes its own entry and no other. The name it gives must be its token's.
+    if (['approvals', 'jobs', 'ai'].includes(kind) && String(payload.host || '').trim() !== who) {
+      return refuse(`speaks for ${who}, not for "${String(payload.host || '').trim().slice(0, 60)}"`);
     }
     const ok = (msg) => { res.writeHead(200, { 'content-type': 'text/plain' }); res.end(msg + '\n'); };
 
     if (kind === 'approvals') {
-      // The gate pushing its whole queue. Same contract as every other feed: a
-      // host writes only its own entry.
-      const host = String(payload.host || '').trim();
-      if (!host) { res.writeHead(400, { 'content-type': 'text/plain' }); return res.end('no host' + String.fromCharCode(10)); }
+      // The gate pushing its whole queue, into its own entry.
+      const host = who;
       const all = loadApprovals();
       all[host] = {
         at: new Date().toISOString(),
@@ -773,8 +844,7 @@ async function handle(req, res) {
       // is FORBIDDEN to do -- is deliberately not accepted here. A host may
       // report what it did; it must not be able to redefine what it is
       // allowed to do by posting a different answer.
-      const host = String(payload.host || '').trim();
-      if (!host) { res.writeHead(400, { 'content-type': 'text/plain' }); return res.end('no host\n'); }
+      const host = who;
       const all = loadAiFile();
       all[host] = {
         at: new Date().toISOString(),
@@ -786,9 +856,8 @@ async function handle(req, res) {
     }
 
     if (kind === 'jobs') {
-      // A host may only write its OWN entry, and the key is the host it named.
-      const host = String(payload.host || '').trim();
-      if (!host) { res.writeHead(400, { 'content-type': 'text/plain' }); return res.end('no host\n'); }
+      // A host may only write its OWN entry.
+      const host = who;
       const all = loadJobsFile();
       all[host] = {
         at: new Date().toISOString(),
@@ -886,7 +955,7 @@ async function handle(req, res) {
       const id = newSession({ ip });
       return send(res, 303, '', {
         location: BASE + '/',
-        'set-cookie': `pcadm=${id}; HttpOnly; Secure; SameSite=Strict; Path=${COOKIE_PATH}; Max-Age=28800`,
+        'set-cookie': `pcadm=${id}; HttpOnly; Secure; SameSite=Strict; Path=${COOKIE_PATH}; Max-Age=${SESSION_SECONDS}`,
       });
     }
 
@@ -908,17 +977,17 @@ async function handle(req, res) {
       pendingLogin.delete(ticket);
       return send(res, 401, loginPage('That sign-in expired. Start again.'));
     }
-    const cred = loadCredential();
-    if (!checkTotp(form.get('code') || '', cred && cred.totp)) {
+    const c = codeFor(ip, 'Sign in')(form.get('code'));
+    if (!c.ok) {
       noteFailure(ip);                      // the code step shares the password backoff
-      return send(res, 401, codePage(ticket, 'That code was not right.'));
+      return send(res, 401, codePage(ticket, c.why));
     }
     pendingLogin.delete(ticket);            // single use
     clearFailures(ip);
     const id = newSession({ ip });
     return send(res, 303, '', {
       location: BASE + '/',
-      'set-cookie': `pcadm=${id}; HttpOnly; Secure; SameSite=Strict; Path=${COOKIE_PATH}; Max-Age=28800`,
+      'set-cookie': `pcadm=${id}; HttpOnly; Secure; SameSite=Strict; Path=${COOKIE_PATH}; Max-Age=${SESSION_SECONDS}`,
     });
   }
 
@@ -990,7 +1059,8 @@ async function handle(req, res) {
         pendingTotp.delete(sid);
         return send(res, 303, '', { location: BASE + '/security?e=expired' });
       }
-      // Written ONLY after a code proves the app really holds this secret.
+      // Written ONLY after a code proves the app really holds this secret. Not the
+      // shared gate: this secret is printed on the page, so there is nothing to guess.
       if (!checkTotp(form.get('code') || '', pending.secret)) {
         return send(res, 303, '', { location: BASE + '/security?e=badcode' });
       }
@@ -1008,12 +1078,20 @@ async function handle(req, res) {
       // Turning it off still needs a working code. Whoever is here already holds a
       // session, so this is a speed bump rather than a wall -- but it stops a
       // borrowed session quietly weakening the account.
-      if (totpRequired(cred) && !checkTotp(form.get('code') || '', cred.totp)) {
-        return send(res, 303, '', { location: BASE + '/security?e=badcode' });
+      if (totpRequired(cred)) {
+        const c = codeFor(ip, 'Security: turn the authenticator off')(form.get('code'));
+        if (!c.ok) return send(res, 303, '', { location: `${BASE}/security?e=${c.state === 'used' || c.state === 'locked' ? c.state : 'badcode'}` });
       }
       try { saveCredential({ ...cred, totpEnabled: false }); }
       catch (e) { return send(res, 303, '', { location: BASE + '/security?e=save' }); }
       return send(res, 303, '', { location: BASE + '/security?ok=off' });
+    }
+    if (act === 'logout-all') {
+      dropAllSessions();
+      return send(res, 303, '', {
+        location: BASE + '/',
+        'set-cookie': `pcadm=; HttpOnly; Secure; SameSite=Strict; Path=${COOKIE_PATH}; Max-Age=0`,
+      });
     }
     return send(res, 303, '', { location: BASE + '/security' });
   }
@@ -1026,6 +1104,8 @@ async function handle(req, res) {
         q.get('ok') === 'on'  ? '<p class="ok">Two-factor is now ON. Keep the key somewhere offline.</p>'
       : q.get('ok') === 'off' ? '<p class="warn">Two-factor is now OFF. The password is the only thing protecting this panel.</p>'
       : q.get('e') === 'badcode' ? '<p class="bad">That code was not right. Check the phone clock is set automatically, then use the code showing now.</p>'
+      : q.get('e') === 'used' ? '<p class="bad">That code was already used. Wait for the next one (30 seconds at most).</p>'
+      : q.get('e') === 'locked' ? '<p class="bad">Too many wrong codes. No code is accepted for 15 minutes.</p>'
       : q.get('e') === 'expired' ? '<p class="bad">That setup expired. Reload to start again.</p>'
       : q.get('e') === 'save' ? '<p class="bad">Could not write the credential file. The service may not have permission to write it &mdash; check ReadWritePaths in pcoin-admin.service.</p>' : '';
 
@@ -1081,6 +1161,10 @@ async function handle(req, res) {
         '<p class="muted">Google Authenticator, Microsoft Authenticator, Aegis, 1Password and Bitwarden ' +
         'all work. Write the key down offline too: it is how you re-enrol if the phone is lost.</p></div>';
     }
+    body += '<div class="card"><h2>Signed-in browsers</h2>'
+      + '<p class="muted">A sign-in lasts 24 hours. This signs out every browser, this one included. Press it if somebody else may be signed in.</p>'
+      + '<form method="POST"><input type="hidden" name="action" value="logout-all">'
+      + '<button class="ghost" type="submit">Sign out everywhere</button></form></div>';
     return send(res, 200, shell('Security', body, 'security'));
   }
 
@@ -1101,9 +1185,7 @@ async function handle(req, res) {
   if (sub === '/reserve-moves') {
     let result = null;
     if (req.method === 'POST') {
-      const form = await readBody(req);
-      const cred = loadCredential();
-      result = reserveMovesAction(form, { verifyCode: (c) => checkTotp(c, cred && cred.totp) });
+      result = reserveMovesAction(await readBody(req), { verifyCode: codeFor(ip, 'Reserve moves') });
     }
     return send(res, 200, shell2('reserve-moves', 'Reserve moves', reserveMovesPage({ base: BASE, result })));
   }
@@ -1117,9 +1199,7 @@ async function handle(req, res) {
     if (!found) return send(res, 404, shell2('pcnaibot', 'PcoinAiBot', '<div class="card"><p class="bad">No such PcoinAiBot page.</p></div>'));
     let result = null;
     if (req.method === 'POST') {
-      const form = await readBody(req);
-      const cred = loadCredential();
-      result = await pcnaibotAction(form, { verifyCode: (c) => checkTotp(c, cred && cred.totp), creds: upstreamCreds() });
+      result = await pcnaibotAction(await readBody(req), { verifyCode: codeFor(ip, 'PcoinAiBot'), creds: upstreamCreds() });
     }
     const chat = url.searchParams.get('chat');
     return send(res, 200, shell2(section ? `pcnaibot/${section}` : 'pcnaibot', section ? `PcoinAiBot — ${found[1]}` : 'PcoinAiBot',
@@ -1131,9 +1211,7 @@ async function handle(req, res) {
     const logPath = DATA + '/sends.json';
     let result = null;
     if (req.method === 'POST') {
-      const form = await readBody(req);
-      const cred = loadCredential();
-      result = await sendAction(form, { verifyCode: (c) => checkTotp(c, cred && cred.totp), creds: upstreamCreds(), logPath });
+      result = await sendAction(await readBody(req), { verifyCode: codeFor(ip, 'Send PCN'), creds: upstreamCreds(), logPath });
     }
     const hb = await hotBalance(upstreamCreds());
     return send(res, 200, shell2('send', 'Send PCN', sendPage({ base: BASE, result, hotPcn: hb.hotPcn, hotError: hb.hotError, log: readLog(logPath) })));
@@ -1180,7 +1258,13 @@ async function handle(req, res) {
     const form = await readBody(req);
     const d = keeperData();
     let flash = '', bad = false;
-    if (d.eff.state !== 'ok') {
+    // The knobs decide what the keeper's own money does, so they need a code like every
+    // other money button (until 2026-12-22 a signed-in session was enough).
+    const c = codeFor(ip, 'Keeper settings')(form.get('code'));
+    if (!c.ok) {
+      flash = `${c.why} Nothing was changed.`;
+      bad = true;
+    } else if (d.eff.state !== 'ok') {
       flash = 'The keeper has not published its settings yet, so there is nothing to '
             + 'validate against and nothing was written. Run it once first.';
       bad = true;
@@ -1194,8 +1278,17 @@ async function handle(req, res) {
         bad = true;
       } else {
         try {
+          const old = d.eff.data.values || {};
+          const moved = Object.keys(values).filter((k) => String(values[k]) !== String(old[k]))
+            .map((k) => `${k}: ${old[k]} -> ${values[k]}`);
           writeTuning(values, 'the admin panel');
-          flash = 'Saved. The keeper picks these up on its next run, within ten minutes, '
+          console.log(`[pcoin-admin] keeper settings saved from ${ip}: ${moved.join(', ') || 'no value changed'}`);
+          if (moved.length) {
+            alertOps('\u{1F7E1} Keeper settings changed',
+              `Changed on admin.pc.am from ${ip}:\n${moved.join('\n')}\n`
+              + 'What to do: nothing if this was you. If not, open the Keeper page and put the old values back.');
+          }
+          flash = 'Saved. The keeper picks these up on its next run, within a minute or two, '
                 + 'with no restart. Reload after it runs to confirm every value reads '
                 + '"this page".';
         } catch (e) {
@@ -1215,7 +1308,7 @@ async function handle(req, res) {
   if (sub === '/wrapdesk' && req.method === 'POST') {
     const form = await readBody(req);
     const action = String(form.get('action') || '');
-    let flash = '';
+    let flash = '', code = null;
     try {
       if (action === 'close') {
         // The reason is written WITH the flag. A switch with no note on it is a
@@ -1241,14 +1334,12 @@ async function handle(req, res) {
           ? 'Recorded as sent. ' + r.out.split(CH10).filter(Boolean).join(' ')
           : 'NOT recorded, nothing was changed: ' + r.out.split(CH10).filter(Boolean).join(' ');
       } else if ((action === 'send' || action === 'refund')
-          && !(totpRequired(loadCredential()) && checkTotp(form.get('code') || '', loadCredential().totp))) {
+          && !(code = codeFor(ip, `Wrap desk, ${action}`)(form.get('code'))).ok) {
         // A FRESH AUTHENTICATOR CODE, checked HERE, before sendWrap/refundWrap are
-        // even called (owner, 2026-09-25). A wrong or missing code moves nothing.
-        // With no authenticator enrolled there is no code to check, and that is a
-        // refusal too -- never a free pass.
-        flash = totpRequired(loadCredential())
-          ? 'NOT sent: that authenticator code was not right. Nothing moved.'
-          : 'NOT sent: turn on the authenticator first (Account). Money buttons need a code. Nothing moved.';
+        // even called (owner, 2026-09-25). A wrong, missing or already used code moves
+        // nothing. With no authenticator enrolled there is no code to check, and that
+        // is a refusal too -- never a free pass.
+        flash = `NOT sent: ${code.why} Nothing moved.`;
       } else if (action === 'send') {
         // PAY IT, from the keeper, and close it in the same step.
         //
@@ -1269,14 +1360,17 @@ async function handle(req, res) {
         // exists is the wrap recorded as refunded. The destination defaults to
         // the deposit transaction's own sender, because the desk never records
         // who paid; if that cannot be read, nothing is sent and it says so.
-        const r = refundWrap(String(form.get('key') || ''),
-          String(form.get('pcn') || ''), String(form.get('to') || ''));
-        flash = r.ok
-          ? 'REFUNDED. ' + r.out.split(CH10).filter(Boolean).join(' ')
-          : 'NOT refunded: ' + r.out.split(CH10).filter(Boolean).join(' ');
+        // `unknown` is the third answer: the PCN may have left. It must not be
+        // shown as "not refunded".
+        const r = await refundWrap(String(form.get('key') || ''),
+          String(form.get('pcn') || ''), String(form.get('to') || ''), { creds: upstreamCreds() });
+        flash = (r.ok ? 'REFUNDED. ' : r.unknown ? 'NOT FINISHED: ' : 'NOT refunded: ')
+          + r.out.split(CH10).filter(Boolean).join(' ');
       }
     } catch (e) {
-      flash = 'Could not change it: ' + e.message + ' -- nothing was altered.';
+      flash = action === 'send' || action === 'refund'
+        ? `NOT FINISHED: ${e.message}. It is not known whether anything was sent. Reload this page and look before pressing again.`
+        : 'Could not change it: ' + e.message + ' -- nothing was altered.';
     }
     return send(res, 200, shell2('wrapdesk', 'Wrap desk',
       wrapdeskPage(wrapdeskState(), flash, safeWrapdeskWork())));

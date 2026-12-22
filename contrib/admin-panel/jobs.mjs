@@ -33,8 +33,8 @@ export const EXPECTED = [
   // absent from this list, which meant they did not render as NOT REPORTING --
   // they did not render at all, and the page looked complete without them.
   // That is the precise failure this list exists to prevent, and it had it.
-  ['202.61.252.202', '3dmodel.oonak.ai rail + its own deposit watcher'],
-  ['167.233.206.186', 'portrait2video rail, its own pcoind, and dev workers'],
+  ['202.61.252.202', 'a retired payment rail and its deposit watcher'],
+  ['167.233.206.186', 'a private payment rail, its own node, and dev workers'],
 ];
 
 // Twice the collector's half-hourly cadence, so one missed run is not an alarm

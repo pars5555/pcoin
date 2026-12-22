@@ -13,7 +13,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const TMP = mkdtempSync(join(tmpdir(), 'admingate-'));
 mkdirSync(join(TMP, 'data'));
 const ALLOW = join(TMP, 'allowed-ips.json');
-writeFileSync(ALLOW, JSON.stringify({ ips: [{ ip: '46.182.172.50', label: 'home' }] }));
+writeFileSync(ALLOW, JSON.stringify({ ips: [{ ip: '203.0.113.7', label: 'home' }] }));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const port = await new Promise((r) => { const s = createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
 
@@ -46,7 +46,7 @@ for (let i = 0; i < 60 && !s.log().includes('pcoin-admin on'); i++) await sleep(
 assert.ok(s.log().includes('pcoin-admin on'), s.log());
 
 await check('the owner\'s address (as Caddy forwards it) reaches the login page at /', async () => {
-  const r = await get('/', { 'x-forwarded-for': '46.182.172.50' });
+  const r = await get('/', { 'x-forwarded-for': '203.0.113.7' });
   assert.equal(r.code, 200); assert.match(r.body, /Sign in/);
   assert.match(r.body, /action="\/login"/, 'links are root-relative on admin.pc.am');
 });
@@ -56,7 +56,7 @@ await check('any other address gets 404 -- not even the login page', async () =>
   assert.equal((await get('/login', { 'x-forwarded-for': '8.8.8.8' }, 'POST')).code, 404);
 });
 await check('a spoofed chain cannot smuggle the owner\'s address in second place', async () => {
-  const r = await get('/', { 'x-forwarded-for': '8.8.8.8, 46.182.172.50' });
+  const r = await get('/', { 'x-forwarded-for': '8.8.8.8, 203.0.113.7' });
   assert.equal(r.code, 404);
 });
 await check('a tool on the box itself (loopback, no forwarded header) is let through', async () => {
@@ -69,7 +69,7 @@ await check('/ingest/ is not address-gated, and a bad token still answers 404', 
 await check('an unreadable list refuses every remote client (after the 10 s cache)', async () => {
   writeFileSync(ALLOW, '{ broken');
   await sleep(10_500);
-  assert.equal((await get('/', { 'x-forwarded-for': '46.182.172.50' })).code, 404);
+  assert.equal((await get('/', { 'x-forwarded-for': '203.0.113.7' })).code, 404);
   assert.equal((await get('/')).code, 200, 'the box itself still gets in, to fix it');
 });
 

@@ -172,7 +172,8 @@ export function keeperPage(d, flash, flashBad) {
   out.push(card('Settings',
     '<form method="post">'
     + tbl(['setting', 'value', 'allowed', 'now from', 'what it does'], rows)
-    + '<p style="margin-top:12px"><button style="background:var(--green);color:#0b1020;'
+    + '<p style="margin-top:12px"><input name="code" required inputmode="numeric" autocomplete="one-time-code" '
+    + 'pattern="[0-9]{6}" maxlength="6" placeholder="authenticator code" style="width:11em;margin-right:8px"> <button style="background:var(--green);color:#0b1020;'
     + 'border:0;border-radius:999px;padding:8px 22px;cursor:pointer;font-weight:700">'
     + 'Save settings</button></p></form>'
     + note('Saving writes all of them to <code>' + esc(TUNING_FILE) + '</code>, which the '

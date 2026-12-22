@@ -60,17 +60,24 @@ const hours = (s) => (typeof s === 'number' && isFinite(s))
 export function needsYou({ svcs = [], tasks = [], exOver = null, wrap = null, work = undefined,
                            reqNos = () => '', reports = [], answeredIds = new Set(), base = '' } = {}) {
   const items = [];
-  // `extra` carries optional fields for the consumers, e.g. `settle`: how many
-  // owner-actions runs in a row must see an item before it is pushed to
-  // Telegram. The dashboard shows every item at once regardless.
+  // `extra` carries optional fields for owner-actions, the Telegram copy of this list:
+  //   settle  how many runs in a row must see an item before it is pushed
+  //   key     what the item IS, when its title carries a number that moves every run.
+  //           Without one, "No new block for 62 minutes" and "... 77 minutes" are two
+  //           items, each seen once, and `settle: 2` never came true
+  //   unread  this item says "a source did not answer", so whatever that source (`src`)
+  //           said before is not finished, only out of sight
+  // The dashboard shows every item at once regardless.
+  let src = '';
   const add = (sev, title, detail, href, extra = {}) =>
-    items.push({ sev, title, detail, href, ...extra });
+    items.push({ sev, title, detail, href, src, ...extra });
 
   // ── the chain ────────────────────────────────────────────────────────────
   // 2026-09-24: 2 h 19 min without a block (9378 -> 9379) showed up only in the
   // ops heartbeat and in a user's question in the group. The tip's age is
   // already on the explorer row; at a 600 s target P(gap > t) = e^(-t/10 min),
   // so 60 min is about 1 gap in 400 and 90 min about 1 in 8,000.
+  src = 'explorer';
   const exp = svcs.find(x => x.slug === 'explorer');
   const tipRow = exp && (exp.rows || []).find(r => r[0] === 'Tip age');
   const tipMin = tipRow ? parseFloat(String(tipRow[1]).replace(/,/g, '')) : NaN;
@@ -80,15 +87,16 @@ export function needsYou({ svcs = [], tasks = [], exOver = null, wrap = null, wo
         ? 'At a 10-minute target a gap this long happens by chance about once in 8,000 blocks. '
           + 'Check that the pools are recording shares on the right height, and that the nodes agree on the tip.'
         : 'Long for a 10-minute target (about once in 400 blocks). Keep an eye on it; at 90 minutes treat it as a fault.',
-      `${base}/services/explorer`, { settle: 2 });
+      `${base}/services/explorer`, { settle: 2, key: 'no-new-block' });
   }
 
   // ── market ───────────────────────────────────────────────────────────────
+  src = 'market';
   const mkt = svcs.find(x => x.slug === 'market');
   if (!mkt || mkt.status === 'unreadable') {
     add('warn', 'market.pc.am could not be read',
       'This is not "nothing to do" — the ladder, the backing and the order queue '
-      + 'are all unknown right now.', `${base}/services/market`);
+      + 'are all unknown right now.', `${base}/services/market`, { unread: true });
   } else {
     const f = mkt.facts || {};
 
@@ -134,14 +142,15 @@ export function needsYou({ svcs = [], tasks = [], exOver = null, wrap = null, wo
   }
 
   // ── exchange ─────────────────────────────────────────────────────────────
+  src = 'exchange';
   if (!exOver) {
     add('warn', 'exchange.pc.am was not checked',
       'No exchange credential is configured in upstream.json, so pending withdrawals '
-      + 'cannot be seen from here.', `${base}/exchange`);
+      + 'cannot be seen from here.', `${base}/exchange`, { unread: true });
   } else if (!exOver.readable || exOver.status !== 200) {
     add('action', 'exchange.pc.am could not be read',
       `${exOver.reason || 'HTTP ' + exOver.status}. Withdrawals may be queued and `
-      + 'unseen — this is UNKNOWN, not an empty queue.', `${base}/exchange`);
+      + 'unseen — this is UNKNOWN, not an empty queue.', `${base}/exchange`, { unread: true });
   } else {
     const o = exOver.json || {};
     const q = o.queue || {};
@@ -220,7 +229,7 @@ export function needsYou({ svcs = [], tasks = [], exOver = null, wrap = null, wo
       add('warn', 'Exchange balance check could not read the chain',
         `${String(rec.reason || 'no reason recorded').slice(0, 160)}. Last attempt `
         + `${hours(recAge)} ago; it retries every 5 minutes. This is no answer, `
-        + 'not a mismatch.', `${base}/exchange`, { settle: 2 });
+        + 'not a mismatch.', `${base}/exchange`, { settle: 2, unread: true });
     }
     // A result that has stopped being refreshed is a stale read, not a current
     // one. The check runs every 5 minutes, so 20 minutes without a new result
@@ -239,6 +248,7 @@ export function needsYou({ svcs = [], tasks = [], exOver = null, wrap = null, wo
   }
 
   // ── wrap desk ────────────────────────────────────────────────────────────
+  src = 'wrapdesk';
   if (wrap && wrap.open === null) {
     add('warn', 'Wrap desk state is unreadable',
       wrap.error || 'Could not tell whether the desk is open.', `${base}/wrapdesk`);
@@ -252,7 +262,7 @@ export function needsYou({ svcs = [], tasks = [], exOver = null, wrap = null, wo
     if (!work || !work.ok) {
       add('warn', 'Wrap desk watcher could not be run',
         `${(work && work.why) || 'no result'}. Wraps may be payable and unseen -- this is UNKNOWN, `
-        + 'not an empty queue.', `${base}/wrapdesk`, { settle: 2 });
+        + 'not an empty queue.', `${base}/wrapdesk`, { settle: 2, unread: true });
     } else {
       const items = work.items || [];
       const label = (list) => {
@@ -266,7 +276,16 @@ export function needsYou({ svcs = [], tasks = [], exOver = null, wrap = null, wo
           `${n2(wpcn)} wPCN in total. Each customer has paid PCN and passed 100 confirmations; `
           + 'press Send on the Wrap desk page.', `${base}/wrapdesk`);
       }
-      const held = items.filter(i => i.kind === 'withheld');
+      // PCN that has to go back: it arrived after the desk closed, or a refund was
+      // started and its answer never came. Not a limit to weigh -- one button each.
+      const all = items.filter(i => i.kind === 'withheld');
+      const back = all.filter(i => i.why === 'closed' || i.why === 'refunding');
+      if (back.length) {
+        add('action', `${back.length} wrap deposit${back.length === 1 ? '' : 's'} to refund${label(back)}`,
+          'No wPCN is owed for these: the PCN arrived after the desk closed, or its refund was started and never '
+          + 'confirmed. Press Refund on the Wrap desk page; it cannot pay twice.', `${base}/wrapdesk`);
+      }
+      const held = all.filter(i => !back.includes(i));
       if (held.length) {
         add('action', `${held.length} wrap${held.length === 1 ? '' : 's'} withheld${label(held)}`,
           'Over a limit, so the watcher will not pay it on its own. Decide each on the Wrap desk page.',
@@ -277,12 +296,13 @@ export function needsYou({ svcs = [], tasks = [], exOver = null, wrap = null, wo
 
   // ── services ─────────────────────────────────────────────────────────────
   for (const s of svcs) {
+    src = s.slug;
     if (s.status === 'bad') {
       add('action', `${s.name} is reporting a fault`,
         (s.notes || []).join('; ') || `on ${s.host}`, `${base}/services`);
     } else if (s.status === 'unreadable' && s.slug !== 'market') {
       add('warn', `${s.name} could not be read`,
-        (s.notes || []).join('; ') || `on ${s.host}`, `${base}/services`);
+        (s.notes || []).join('; ') || `on ${s.host}`, `${base}/services`, { unread: true });
     }
   }
 
@@ -293,6 +313,7 @@ export function needsYou({ svcs = [], tasks = [], exOver = null, wrap = null, wo
   // could. And it counted reports that had already been ANSWERED in the group,
   // which was 41 of the first 66. What needs a person is a report that is still
   // open AND has no published answer.
+  src = 'panel';
   const openReports = (reports || [])
     .filter(r => r && r.status !== 'done' && !r.done && !r.resolved && !reportAnswered(r, answeredIds))
     .length;

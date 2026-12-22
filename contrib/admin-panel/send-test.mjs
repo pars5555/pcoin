@@ -6,7 +6,7 @@ import { createServer } from 'node:http';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { sendAction, parseSend, codeOnce, newKey, readLog, sendPage } from './send.mjs';
+import { sendAction, parseSend, newKey, readLog, sendPage } from './send.mjs';
 import { opsSendPcn } from '../market/ops-send.mjs';
 
 const TOKEN = 'panel-test-send-token';
@@ -25,10 +25,14 @@ const fakeWallet = {
 };
 // The market's config, per test: none of its caps are set by default (owner, 2026-09-24).
 let marketCfg = { sendToken: TOKEN };
+let before = null, after = null;      // what stands between: answer instead of the market, or after it acted
 const srv = createServer((req, res) => {
   let b = ''; req.on('data', (c) => { b += c; });
   req.on('end', async () => {
+    const page = ([code, html]) => { res.writeHead(code, { 'content-type': 'text/html' }); res.end(html); };
+    if (before) return page(before);
     const r = await opsSendPcn({ auth: req.headers.authorization, raw: b, cfg: marketCfg, node: fakeWallet });
+    if (after) return page(after);
     res.writeHead(r.code, { 'content-type': 'application/json' }); res.end(JSON.stringify(r.obj));
   });
 });
@@ -38,7 +42,7 @@ const logPath = join(mkdtempSync(join(tmpdir(), 'sendlog-')), 'sends.json');
 const form = (o) => new URLSearchParams(o);
 let codeCounter = 100000;
 const nextCode = () => String(codeCounter++);
-const goodCode = () => true;
+const goodCode = () => ({ ok: true, state: 'ok', why: '' });     // the real gate is tested in code-gate-test.mjs
 let n = 0;
 const check = async (name, fn) => { await fn(); n += 1; console.log('  ok  ', name); };
 const acheck = async (name, fn) => { await fn(); n += 1; console.log('  ok  ', name); };
@@ -62,11 +66,11 @@ await check('step one only PREVIEWS: nothing is sent and no code is asked', asyn
   assert.ok(html.includes('name="code"'));
 });
 
-await check('a wrong code sends nothing, and a code cannot be used twice', async () => {
-  const r = await sendAction(form({ step: 'send', key: newKey(), to: TO, pcn: '500', code: '123456' }), { verifyCode: () => false, creds, logPath });
+await check('a refused code sends nothing, says why, and keeps the page', async () => {
+  const r = await sendAction(form({ step: 'send', key: newKey(), to: TO, pcn: '500', code: '123456' }),
+    { verifyCode: (c) => ({ ok: false, state: 'used', why: `asked with ${c}.` }), creds, logPath });
   assert.equal(r.bad, true); assert.equal(sent.length, 0);
-  assert.equal(codeOnce('654321', goodCode), true);
-  assert.equal(codeOnce('654321', goodCode), false, 'replayed code refused');
+  assert.equal(r.view, 'confirm'); assert.equal(r.flash, 'asked with 123456. Nothing was sent.');
 });
 
 await acheck('step two with a good code SENDS once, logs it, and a double submit pays nothing more', async () => {
@@ -104,6 +108,37 @@ await acheck('an unreachable market host is UNKNOWN, not failed, and keeps the c
     { verifyCode: goodCode, creds: { market: { sendToken: TOKEN, sendUrl: 'http://127.0.0.1:9/api/ops/send-pcn' } }, logPath });
   assert.match(r.flash, /^UNKNOWN: /);
   assert.equal(r.view, 'confirm'); assert.equal(r.s.key, key);
+});
+
+await acheck('Cloudflare gave up waiting although the coins left: UNKNOWN, same key, and the next press pays nothing', async () => {
+  const key = newKey(), had = sent.length;
+  const f = { step: 'send', key, to: TO, pcn: '7' };
+  after = [524, '<html>a timeout occurred</html>'];
+  const r1 = await sendAction(form({ ...f, code: nextCode() }), { verifyCode: goodCode, creds, logPath });
+  after = null;
+  assert.match(r1.flash, /^UNKNOWN: /); assert.equal(r1.view, 'confirm'); assert.equal(r1.s.key, key);
+  assert.equal(sent.length, had + 1);
+  // The host is now refusing everybody: true for the new try, and no news about the first one.
+  marketCfg = {};
+  const r2 = await sendAction(form({ ...f, code: nextCode() }), { verifyCode: goodCode, creds, logPath });
+  marketCfg = { sendToken: TOKEN };
+  assert.match(r2.flash, /^UNKNOWN: .*earlier one is still not known/); assert.equal(r2.view, 'confirm');
+  const r3 = await sendAction(form({ ...f, pcn: '9', code: nextCode() }), { verifyCode: goodCode, creds, logPath });
+  assert.match(r3.flash, /^Already sent earlier.* 7 PCN to /, 'it names what went out, not what was typed');
+  assert.equal(sent.length, had + 1);
+});
+
+await acheck('an error page although nothing left: UNKNOWN, then a real refusal clears it', async () => {
+  const key = newKey(), had = sent.length;
+  before = [502, '<html>bad gateway</html>'];
+  const r1 = await sendAction(form({ step: 'send', key, to: TO, pcn: '7', code: nextCode() }), { verifyCode: goodCode, creds, logPath });
+  before = null;
+  assert.match(r1.flash, /^UNKNOWN: /);
+  marketCfg = { sendToken: TOKEN, sendMaxPcn: 1 };
+  const r2 = await sendAction(form({ step: 'send', key, to: TO, pcn: '7', code: nextCode() }), { verifyCode: goodCode, creds, logPath });
+  marketCfg = { sendToken: TOKEN };
+  assert.match(r2.flash, /^NOT sent: amount must be at most 1 PCN/); assert.equal(r2.view, 'form');
+  assert.equal(sent.length, had);
 });
 
 await acheck('with no cap configured, 1,500 PCN in one manual send goes out', async () => {

@@ -18,16 +18,19 @@ import { hashPassword, newTotpSecret, totpAt } from './auth.mjs';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const TMP = mkdtempSync(join(tmpdir(), 'wrapcode-'));
 mkdirSync(join(TMP, 'data'));
-const IP = '46.182.172.50';
+const IP = '203.0.113.7';
 writeFileSync(join(TMP, 'allowed-ips.json'), JSON.stringify({ ips: [{ ip: IP, label: 'home' }] }));
 const SECRET = newTotpSecret();
 writeFileSync(join(TMP, 'credential.json'), JSON.stringify({ username: 'admin', ...hashPassword('pw-test'), totp: SECRET, totpEnabled: true }));
-const code = () => totpAt(SECRET, Math.floor(Date.now() / 30000));
+// A code works once, and the one before and the one after the current one are accepted
+// too: that is three uses, in order, for the three times this test needs a right one.
+let step = Math.floor(Date.now() / 30000) - 2;
+const code = () => totpAt(SECRET, ++step);
 const port = await new Promise((r) => { const s = createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });
 const srv = spawn(process.execPath, [join(HERE, 'server.mjs')], { cwd: HERE, stdio: ['ignore', 'pipe', 'pipe'], env: {
   ...process.env, ADMIN_PORT: String(port), ADMIN_ROOT: '1', ADMIN_PREFIX: '', ADMIN_DATA: join(TMP, 'data'),
   ADMIN_CRED: join(TMP, 'credential.json'), ADMIN_SESSION_FILE: join(TMP, 'sessions.json'),
-  ADMIN_ALLOW_FILE: join(TMP, 'allowed-ips.json'), ADMIN_INGEST: join(TMP, 'ingest.json') } });
+  ADMIN_ALLOW_FILE: join(TMP, 'allowed-ips.json'), ADMIN_INGEST: join(TMP, 'ingest.json'), PCOIN_NOTIFY: 'no-such-notifier' } });
 let log = ''; srv.stdout.on('data', (d) => { log += d; }); srv.stderr.on('data', (d) => { log += d; });
 const post = (path, form, cookie = '') => new Promise((resolve, reject) => {
   const body = new URLSearchParams(form).toString();
@@ -56,21 +59,26 @@ const KEY = 'ab'.repeat(32) + ':pc1qexampleexampleexampleexampleexamplexx';
 for (const action of ['send', 'refund']) {
   await check(`${action}: NO code -> refused by the guard, nothing attempted`, async () => {
     const r = await post('/wrapdesk', { action, key: KEY }, cookie);
-    assert.match(flashOf(r.body), /authenticator code was not right\. Nothing moved/, flashOf(r.body));
+    assert.match(flashOf(r.body), /^NOT sent: Enter the 6-digit authenticator code\. Nothing moved/, flashOf(r.body));
   });
   await check(`${action}: a WRONG code -> refused by the guard`, async () => {
-    const wrong = String((Number(code()) + 1) % 1000000).padStart(6, '0');
+    const near = [-3, -2, -1, 0, 1, 2, 3].map((d) => totpAt(SECRET, Math.floor(Date.now() / 30000) + d));
+    const wrong = ['000000', '111111', '222222', '333333', '444444', '555555', '666666', '777777'].find((c) => !near.includes(c));
     const r = await post('/wrapdesk', { action, key: KEY, code: wrong }, cookie);
     assert.match(flashOf(r.body), /authenticator code was not right/, flashOf(r.body));
   });
   await check(`${action}: the RIGHT code gets past the guard (the send itself then runs)`, async () => {
     const r = await post('/wrapdesk', { action, key: KEY, code: code() }, cookie);
     const f = flashOf(r.body);
-    assert.ok(f && !/authenticator code/.test(f), 'the guard refused a correct code: ' + f);
+    assert.ok(f && !/authenticator code|Nothing moved/.test(f), 'the guard refused a correct code: ' + f);
+  });
+  await check(`${action}: the same code again -> refused, it was already used`, async () => {
+    const r = await post('/wrapdesk', { action, key: KEY, code: totpAt(SECRET, step) }, cookie);
+    assert.match(flashOf(r.body), /^NOT sent: That authenticator code was already used/, flashOf(r.body));
   });
 }
 await check('not signed in at all -> no wrap desk action runs', async () => {
-  const r = await post('/wrapdesk', { action: 'send', key: KEY, code: code() });
+  const r = await post('/wrapdesk', { action: 'send', key: KEY, code: '000000' });
   assert.ok(r.code === 302 || r.code === 401 || /action="\/login"/.test(r.body), 'status ' + r.code);
   assert.equal(flashOf(r.body), '');
 });

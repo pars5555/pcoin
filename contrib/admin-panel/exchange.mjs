@@ -22,7 +22,7 @@ import { esc } from './ui.mjs';
 import { qrSvg } from './qr.mjs';
 import { makeLister, listParams, cleanListQs, pill } from './exchange-lists.mjs';
 import { createHash } from 'node:crypto';
-import { marketSend, hotBalance, appendLog } from './send.mjs';
+import { marketSend, hotBalance, appendLog, readLog } from './send.mjs';
 import { keeperStatus, keeperSend, usdToMicro } from './keeper-pay.mjs';
 
 const VIEWS = [
@@ -852,7 +852,7 @@ Fund it below; the balance is the whole budget and cannot go negative, so a bug 
     // 3. send, keyed to this withdrawal so it can never be paid twice
     const key = `send:exwd${wid}-${createHash('sha256').update(`${wid}|${w.address}|${w.amount}`).digest('hex').slice(0, 12)}`;
     const note = `exchange withdrawal #${wid}`;
-    const s = await marketSend(creds, { key, to: String(w.address), pcn: pcnAmt, note });
+    const s = await marketSend(creds, { key, to: String(w.address), pcn: pcnAmt, note }, sendLogPath ? readLog(sendLogPath) : []);
     const entry = { at: new Date().toISOString(), key, to: String(w.address), pcn: pcnAmt, note, result: s.state, txid: s.txid || null, error: s.ok ? null : s.out };
     try { if (sendLogPath) appendLog(sendLogPath, entry); } catch { /* the log must never block a payout */ }
     if (!s.ok) {
