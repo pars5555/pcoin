@@ -102,6 +102,40 @@ def supervisor_scope():
     return None
 
 
+def address_problem(call, addr):
+    """Why `addr` must not be mined to, or None when it may be.
+
+    THE NODE decides, and a failed check is not a pass: rewards paid to a
+    mistyped address go to a key nobody has, and nothing anywhere says so.
+
+    Valid is not the same as safe. Coins on a pc1z address (witness v2) can be
+    taken by ANYONE until the network switches the pqv2 rules on, at block
+    24000. Only a clear "active" from the node counts; no answer, or a node too
+    old to know the rules, is a no. The node leaves "isscript" out for a type it
+    has no rules for at all, and anyone can take coins from those for ever.
+    """
+    check = call("validateaddress", addr)
+    if not isinstance(check, dict):
+        return "Could not reach the node to check that address."
+    if check.get("isvalid") is not True:
+        return "The node says that is not a valid PCoin address."
+    if check.get("iswitness") is False:
+        return None
+    version = check.get("witness_version") if "isscript" in check else None
+    if version in (0, 1):
+        return None
+    if version != 2:
+        return ("Anyone could take coins paid to that type of address. "
+                "Use one that starts with pc1q.")
+    info = call("getdeploymentinfo")
+    deployments = info.get("deployments") if isinstance(info, dict) else None
+    pqv2 = deployments.get("pqv2") if isinstance(deployments, dict) else None
+    if isinstance(pqv2, dict) and pqv2.get("active") is True:
+        return None
+    return ("pc1z addresses are not safe before block 24000: until then anyone "
+            "can take coins paid to one. Use one that starts with pc1q for now.")
+
+
 def find_datadir(explicit):
     if explicit:
         return explicit
@@ -402,14 +436,12 @@ def run(scr, node, miner, args, total):
             elif key in (ord("a"), ord("A")):
                 new = prompt(ui, "payout address", miner.address)
                 if new:
-                    check = node("validateaddress", new) or {}
-                    if check.get("isvalid"):
+                    note = address_problem(node, new)
+                    if note is None:
                         miner.address = new
                         miner.stop()
                         miner.start()
                         note = "paying %s" % new
-                    else:
-                        note = "the node says that address is not valid"
             elif key in (ord("b"), ord("B")):
                 note = "benchmarking..."
 
@@ -478,14 +510,9 @@ def main():
     if not address:
         sys.exit("pcoin-miner: --address is required (no miner.conf to read one from)")
 
-    # The NODE decides whether the address is usable. A failed check is not a
-    # pass: block rewards paid to a mistyped address go to a key nobody has.
-    check = node("validateaddress", address)
-    if check is None:
-        sys.exit("pcoin-miner: could not check the payout address; refusing to mine")
-    if not check.get("isvalid"):
-        sys.exit("pcoin-miner: the node says %s is not a valid PCoin address"
-                 % address)
+    problem = address_problem(node, address)
+    if problem:
+        sys.exit("pcoin-miner: refusing to mine to %s\n  %s" % (address, problem))
 
     if info.get("mode") != "fast":
         why = info.get("modereason") or "not requested"

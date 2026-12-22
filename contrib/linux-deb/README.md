@@ -21,6 +21,7 @@ sudo apt install /tmp/debbuild/pcoin_${VER}_amd64.deb
 | config | `/var/lib/pcoin/pcoin.conf`, written only if absent |
 | service | `pcoind.service`, installed but **not enabled** |
 | miner | `pcoin-miner.service`, `ExecStart=/opt/pcoin/bin/pcoin-miner-supervisor` — also installed, also not enabled |
+| licences | `/usr/share/doc/pcoin/copyright`: `COPYING` and those of the bundled libraries |
 
 Three decisions in there are load-bearing and should survive any rewrite.
 
@@ -49,8 +50,15 @@ caution applies to starting unattended at all. The
 
 ## Testing a change
 
-Do it in a throwaway container or VM, not on a machine you care about — the
-package creates a system user and a systemd unit.
+The scripts first, on any Linux machine or in Git Bash. It takes about a minute
+and needs no node, no root and no network:
+
+```bash
+bash contrib/linux-deb/test-all.sh
+```
+
+Then the package. Do that in a throwaway container or VM, not on a machine you
+care about — it creates a system user and a systemd unit.
 
 ```bash
 sudo apt install ./pcoin_1.2.2_amd64.deb

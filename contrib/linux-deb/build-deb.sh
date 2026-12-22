@@ -321,6 +321,16 @@ chmod 755 "$OUT/pkg/DEBIAN/postrm"
 cp /dev/null "$OUT/pkg/usr/share/doc/pcoin/README"
 echo "PCoin $VER - https://github.com/pars5555/pcoin" > "$OUT/pkg/usr/share/doc/pcoin/README"
 
+# The licences of PCoin and of the code compiled into the binaries. They all ask
+# for their text to go along with a copy, so the build fails without it.
+for f in COPYING src/randomx/LICENSE src/leveldb/LICENSE src/crc32c/LICENSE \
+         src/minisketch/LICENSE src/secp256k1/COPYING; do
+    [ -s "$HERE/../../$f" ] || { echo "missing licence text: $HERE/../../$f" >&2; exit 1; }
+    printf '===== %s =====\n\n' "$f"
+    tr -d '\r' < "$HERE/../../$f"
+    printf '\n\n'
+done > "$OUT/pkg/usr/share/doc/pcoin/copyright"
+
 dpkg-deb --build --root-owner-group "$OUT/pkg" "$OUT/pcoin_${VER}_amd64.deb" >/dev/null
 echo "built: $OUT/pcoin_${VER}_amd64.deb"
 dpkg-deb --info "$OUT/pcoin_${VER}_amd64.deb" | head -14

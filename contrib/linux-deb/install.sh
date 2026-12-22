@@ -96,6 +96,7 @@ printf '  %sinstalled%s\n' "$G" "$N"
 # of this file and get nonsense. Reopen the terminal explicitly.
 if [ -e /dev/tty ] && (: </dev/tty) 2>/dev/null; then
     printf '\n'
+    rm -rf "$TMP"   # exec replaces this shell, so the trap above never runs
     exec /opt/pcoin/bin/pcoin-setup </dev/tty >/dev/tty 2>&1
 fi
 

@@ -4,8 +4,9 @@
 #   curl -fsSL https://pc.am/dl/mine.sh | sudo sh
 #
 # pcoin-setup configures SOLO mining. This is its pool counterpart: it installs
-# if needed, waits for the node, asks where to pay you, and starts mining
-# against pool.pc.am.
+# if needed, waits for the node, asks where to pay you, and saves the pool in
+# miner.conf. The pcoin-miner service does the mining, the same service that
+# pcoin-setup uses, so pool mining comes back after a reboot.
 #
 # READS FROM /dev/tty, NOT STDIN. Piped into sh, stdin IS this script -- reading
 # it would swallow the rest of the file. install.sh has the same rule.
@@ -14,6 +15,7 @@ set -eu
 POOL="${POOL:-pool.pc.am:3333}"
 DATADIR="${DATADIR:-/var/lib/pcoin}"
 CLI="/opt/pcoin/bin/bitcoin-cli -datadir=$DATADIR"
+CONF=/etc/pcoin/miner.conf
 B=$(printf '\033[1m'); N=$(printf '\033[0m'); Y=$(printf '\033[33m'); R=$(printf '\033[31m')
 
 say()  { printf '  %s\n' "$1"; }
@@ -31,6 +33,9 @@ if [ ! -x /opt/pcoin/bin/bitcoin-cli ]; then
     curl -fsSL https://pc.am/dl/install.sh | sh || die "Install failed. Nothing was started."
 fi
 [ -x /opt/pcoin/bin/bitcoin-cli ] || die "bitcoin-cli still missing after install; stopping."
+# Before v1.3.0 the service could only mine solo. It would ignore the pool.
+grep -q '^POOL_URL=' /opt/pcoin/bin/pcoin-miner-supervisor 2>/dev/null \
+    || die "This PCoin is too old for pool mining. Upgrade it:  curl -fsSL https://pc.am/dl/install.sh | sudo sh"
 
 # ---- 2. node up ----------------------------------------------------------
 systemctl is-active --quiet pcoind || {
@@ -46,14 +51,27 @@ done
 say "Node is up."
 
 # ---- 3. payout address, validated BY THE NODE ----------------------------
+# Coins on a pc1z address (witness v2) can be taken by ANYONE until the network
+# switches the pqv2 rules on, at block 24000. Only a clear "active" from the node
+# counts; no answer, or a node that does not know the rules, is a no.
+pq_active() {
+    $CLI getdeploymentinfo 2>/dev/null | tr -d ' \t\r\n' | grep -q '"pqv2":{[^}]*"active":true'
+}
+
+# Offer what is configured already, for example by the wizard a moment ago.
+CUR_ADDR=$(sed -n 's/^PAYOUT_ADDRESS=//p' "$CONF" 2>/dev/null | tail -1)
+CUR_THREADS=$(sed -n 's/^THREADS=//p' "$CONF" 2>/dev/null | tail -1)
+
 ADDR="${ADDRESS:-}"
 while :; do
     if [ -z "$ADDR" ]; then
         printf '\n  Where should your mining rewards be paid?\n'
         printf '  Paste a PCoin address you control (starts with pc1q).\n'
+        [ -z "$CUR_ADDR" ] || printf '  Enter keeps %s\n' "$CUR_ADDR"
         printf '  Address: '
         IFS= read -r ADDR < /dev/tty || die "No input."
         ADDR=$(printf '%s' "$ADDR" | tr -d '[:space:]')
+        ADDR="${ADDR:-$CUR_ADDR}"
     fi
     [ -n "$ADDR" ] || { warn "An address is required -- rewards have to go somewhere."; continue; }
 
@@ -64,16 +82,30 @@ while :; do
         sleep 5
         continue
     fi
+    # Accept what the pool accepts (contrib/pool/pool.mjs): pc1q with one key, and
+    # pc1z once it is active. It refuses every other type when the miner logs in.
+    RES=$(printf '%s' "$RES" | tr -d ' \t\r\n')
     case "$RES" in
-        *'"isvalid": true'*|*'"isvalid":true'*) say "Address validated by the node: $ADDR"; break ;;
-        *'"isvalid": false'*|*'"isvalid":false'*) warn "The node says that is not a valid PCoin address."; ADDR="" ;;
-        *) warn "Unexpected reply from validateaddress; not accepting it."; ADDR="" ;;
+        *'"isvalid":false'*) warn "The node says that is not a valid PCoin address." ;;
+        *'"isvalid":true'*'"isscript":false,"iswitness":true,"witness_version":0,'*) break ;;
+        *'"isvalid":true'*'"isscript":false,"iswitness":true,"witness_version":2,'*)
+            pq_active && break
+            warn "pc1z addresses are not safe yet. Before block 24000 anyone can take coins"
+            warn "paid to one. This node is at block $($CLI getblockcount 2>/dev/null || echo '?') and does not report the"
+            warn "pc1z rules as active. Use an address that starts with pc1q for now." ;;
+        *'"isvalid":true'*)
+            warn "The pool cannot pay that type of address. Use an ordinary one: it starts"
+            warn "with pc1q and has 42 characters, like the one in the PCoin wallet app." ;;
+        *) warn "Unexpected reply from validateaddress; not accepting it." ;;
     esac
+    ADDR=""; CUR_ADDR=""
 done
+say "Address checked by the node, and of a type the pool can pay: $ADDR"
 
 # ---- 4. threads ----------------------------------------------------------
 CORES=$(nproc 2>/dev/null || echo 1)
 SUGGEST=$(( CORES / 2 )); [ "$SUGGEST" -lt 1 ] && SUGGEST=1
+case "$CUR_THREADS" in ''|0|*[!0-9]*) : ;; *) SUGGEST="$CUR_THREADS" ;; esac
 THREADS="${THREADS:-}"
 if [ -z "$THREADS" ]; then
     printf '\n  How many CPU threads should mine? %s available, Enter for %s: ' "$CORES" "$SUGGEST"
@@ -86,64 +118,58 @@ esac
 [ "$THREADS" -lt 1 ] && THREADS="$SUGGEST"
 say "Using $THREADS thread(s) of $CORES."
 
-# ---- 5. the sync gate ----------------------------------------------------
-printf '\n'
-say "Waiting for the chain to sync. Mining on an unsynced node builds blocks on a"
-say "chain nobody else has -- they are orphaned and pay nothing."
-while :; do
-    INFO=$($CLI getblockchaininfo 2>/dev/null) || { sleep 10; continue; }
-    case "$INFO" in
-        *'"initialblockdownload": false'*|*'"initialblockdownload":false'*)
-            H=$(printf '%s' "$INFO" | sed -n 's/.*"blocks": *\([0-9]*\).*/\1/p' | head -1)
-            say "Synced at height ${H:-?}."; break ;;
-    esac
-    H=$(printf '%s' "$INFO" | sed -n 's/.*"blocks": *\([0-9]*\).*/\1/p' | head -1)
-    say "  syncing... height ${H:-?}"
-    sleep 20
+# ---- 5. mine, and keep mining after a reboot -----------------------------
+# Everything is in miner.conf, which the pcoin-miner service reads when it starts.
+# No wait for the chain to sync: the pool supplies the block being worked on.
+mkdir -p /etc/pcoin
+umask 022
+cat > "$CONF" <<EOF
+# Written by mine.sh. Safe to edit by hand.
+# Apply changes with: sudo systemctl restart pcoin-miner
+PAYOUT_ADDRESS=$ADDR
+THREADS=$THREADS
+# The pool to mine for. Empty = mine alone (solo).
+POOL_URL=$POOL
+EOF
+
+# Older versions of this script kept the pool in a service of its own, which
+# never mined again after a reboot. Remove it, so that one service does the job.
+OLD_UNIT=/etc/systemd/system/pcoin-poolminer.service
+if [ -f "$OLD_UNIT" ]; then
+    systemctl disable --now pcoin-poolminer >/dev/null 2>&1 || true
+    rm -f "$OLD_UNIT" /etc/pcoin/poolminer.conf
+fi
+
+say "Starting pool mining on $POOL ..."
+systemctl daemon-reload
+systemctl enable pcoin-miner >/dev/null 2>&1 \
+    || warn "Could not enable pcoin-miner, so mining will not start after a reboot."
+$CLI stopmining >/dev/null 2>&1 || true   # so the state read below is the new one
+systemctl restart pcoin-miner || die "pcoin-miner did not start. Check: journalctl -u pcoin-miner -n 50"
+
+# "mining": true only means that the threads exist. poolstate says whether the
+# pool gives them work, and poolstatus says in words why it does not.
+i=0; STATE=''; INFO=''
+while [ "$i" -lt 15 ]; do
+    i=$((i + 1)); sleep 2
+    INFO=$($CLI getcpuminerinfo 2>/dev/null) || continue
+    STATE=$(printf '%s' "$INFO" | sed -n 's/.*"poolstate": *"\([a-z]*\)".*/\1/p')
+    case "$STATE" in mining|refused) break ;; esac
 done
 
-# ---- 6. mine, and keep mining after a reboot -----------------------------
-say "Starting pool mining on $POOL ..."
-$CLI startpoolmining "$POOL" "$ADDR" "$THREADS" >/dev/null 2>&1 \
-    || die "startpoolmining failed. Check: journalctl -u pcoind -n 50"
-
-cat > /etc/pcoin/poolminer.conf <<CONF
-# Written by mine.sh. Read by pcoin-poolminer.service.
-POOL=$POOL
-ADDRESS=$ADDR
-THREADS=$THREADS
-CONF
-chmod 644 /etc/pcoin/poolminer.conf 2>/dev/null || true
-
-cat > /etc/systemd/system/pcoin-poolminer.service <<'UNIT'
-[Unit]
-Description=PCoin pool miner (re-applies pool mining after a restart)
-# NOT BindsTo/PartOf pcoind: propagation is one-way, so a `systemctl restart
-# pcoind` would stop mining and never restart it, silently, until reboot.
-After=pcoind.service
-Wants=pcoind.service
-
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-EnvironmentFile=/etc/pcoin/poolminer.conf
-ExecStart=/bin/sh -c 'until /opt/pcoin/bin/bitcoin-cli -datadir=/var/lib/pcoin getblockchaininfo >/dev/null 2>&1; do sleep 5; done; \
-  until /opt/pcoin/bin/bitcoin-cli -datadir=/var/lib/pcoin getblockchaininfo | grep -q "\"initialblockdownload\": *false"; do sleep 20; done; \
-  /opt/pcoin/bin/bitcoin-cli -datadir=/var/lib/pcoin startpoolmining "$POOL" "$ADDRESS" "$THREADS"'
-
-[Install]
-WantedBy=multi-user.target
-UNIT
-systemctl daemon-reload
-systemctl enable pcoin-poolminer >/dev/null 2>&1 || true
-
-sleep 4
-if $CLI getcpuminerinfo 2>/dev/null | grep -q '"mining": *true'; then
-    printf '\n  %sMINING%s  pool=%s  threads=%s\n' "$B" "$N" "$POOL" "$THREADS"
-    say "Paid to: $ADDR"
-    say "Status:  sudo -u pcoin $CLI getcpuminerinfo"
-    say "Stop:    sudo -u pcoin $CLI stopmining  &&  sudo systemctl disable --now pcoin-poolminer"
-    printf '\n'
+printf '\n'
+if [ "$STATE" = mining ]; then
+    printf '  %sMINING%s  pool=%s  threads=%s\n' "$B" "$N" "$POOL" "$THREADS"
 else
-    warn "Command accepted but the node reports mining=false. Check: journalctl -u pcoind -n 50"
+    warn "NOT MINING YET: the pool gives no work (state: ${STATE:-unknown})."
+    WHY=$(printf '%s' "$INFO" | sed -n 's/.*"poolstatus": *"\(.*\)",*$/\1/p')
+    [ -z "$WHY" ] || say "$WHY"
+    say "If that lasts 5 minutes, this machine mines alone to the same address as soon"
+    say "as its node has synced, and asks the pool again every 15 minutes."
+    say "For another pool, change POOL_URL in $CONF and restart pcoin-miner."
 fi
+say "Paid to: $ADDR"
+say "Watch:   sudo pcoin-mine"
+say "Log:     sudo journalctl -u pcoin-miner -f"
+say "Stop:    sudo systemctl disable --now pcoin-miner"
+printf '\n'

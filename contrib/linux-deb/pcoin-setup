@@ -74,6 +74,13 @@ ok "node running, at height $($CLI getblockcount)"
 CUR_ADDR=''
 [ -f "$CONF" ] && CUR_ADDR=$(sed -n 's/^PAYOUT_ADDRESS=//p' "$CONF" | tail -1)
 
+# Coins on a pc1z address (witness v2) can be taken by ANYONE until the network
+# switches the pqv2 rules on, at block 24000. Only a clear "active" from the node
+# counts; no answer, or a node that does not know the rules, is a no.
+pq_active() {
+    $CLI getdeploymentinfo 2>/dev/null | tr -d ' \t\r\n' | grep -q '"pqv2":{[^}]*"active":true'
+}
+
 say ""
 say "${B}Where should block rewards be paid?${N}"
 say "${DIM}  A PCoin address, starting pc1. Get one from the PCoin wallet app${N}"
@@ -103,6 +110,23 @@ while [ -z "$ADDR" ]; do
     }
     case "$RES" in
         *'"isvalid": true'*)
+            # The node leaves "isscript" out for a type it has no rules for.
+            case "$(printf '%s' "$RES" | tr -d ' \t\r\n')" in
+                *'"iswitness":false'*|*'"witness_version":0,'*) : ;;
+                *'"isscript":true,"iswitness":true,"witness_version":1,'*) : ;;
+                *'"isscript":false,"iswitness":true,"witness_version":2,'*)
+                    if ! pq_active; then
+                        bad "pc1z addresses are not safe yet."
+                        say "     ${DIM}Before block 24000 anyone can take coins paid to one. This node is at${N}"
+                        say "     ${DIM}block $($CLI getblockcount 2>/dev/null || echo '?') and does not report the pc1z rules as active.${N}"
+                        say "     ${DIM}Use an address that starts with pc1q for now.${N}"
+                        continue
+                    fi ;;
+                *)
+                    bad "Anyone could take coins paid to that type of address."
+                    say "     ${DIM}This network has no rules for it. Use one that starts with pc1q.${N}"
+                    continue ;;
+            esac
             ADDR="$IN"
             ok "address checked by the node and valid"
             ;;
@@ -206,6 +230,16 @@ QUOTA=$((CORES * CAP))
 # deliberately not stored there.
 CUR_POOL=''
 [ -f "$CONF" ] && CUR_POOL=$(sed -n 's/^POOL_URL=//p' "$CONF" | tail -1)
+# Older versions of mine.sh kept the pool in a service of its own, which never
+# mined again after a reboot. Take its pool over, then remove it.
+OLD_UNIT=/etc/systemd/system/pcoin-poolminer.service
+if [ -f "$OLD_UNIT" ]; then
+    if [ -z "$CUR_POOL" ] && systemctl is-enabled --quiet pcoin-poolminer 2>/dev/null; then
+        CUR_POOL=$(sed -n 's/^POOL=//p' /etc/pcoin/poolminer.conf 2>/dev/null | tail -1)
+    fi
+    systemctl disable --now pcoin-poolminer >/dev/null 2>&1 || true
+    rm -f "$OLD_UNIT" /etc/pcoin/poolminer.conf
+fi
 
 mkdir -p /etc/pcoin
 umask 022
@@ -257,8 +291,8 @@ systemctl enable pcoin-miner >/dev/null 2>&1 || true
 systemctl restart pcoin-miner
 
 # Report what actually happened rather than what was asked for. The supervisor
-# holds off until the node leaves initial block download, so "started" here can
-# legitimately mean "waiting to sync", and saying so beats a false success.
+# holds off until the node has synced and has a peer, so "started" here can
+# legitimately mean "waiting", and saying so beats a false success.
 sleep 4
 if ! systemctl is-active --quiet pcoin-miner; then
     bad "The miner service did not stay up."
@@ -268,12 +302,15 @@ fi
 
 IBD=$($CLI getblockchaininfo 2>/dev/null | sed -n 's/.*"initialblockdownload": *\([a-z]*\).*/\1/p')
 say ""
-if [ "$IBD" = true ]; then
+if $CLI getcpuminerinfo 2>/dev/null | grep -q '"mining": true'; then
+    say "  ${G}Mining.${N}"
+elif [ "$IBD" = true ]; then
     say "  ${Y}The node is still downloading the chain.${N}"
     say "  Mining starts by itself the moment it is caught up -- mining sooner"
     say "  would build on blocks this node has not checked."
 else
-    say "  ${G}Mining.${N}"
+    say "  Mining starts by itself in a moment, when the node is back up and has"
+    say "  found other nodes."
 fi
 
 say ""

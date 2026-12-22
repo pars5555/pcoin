@@ -8,9 +8,11 @@
 # script is that supervisor, so it must do the keep-alive rather than pass ttl=0
 # and disable the protection.
 #
-# It also owns the two rules that mining must never break:
-#   * never mine during initial block download (that builds on unverified work),
-#   * never mine to an address the node has not confirmed is valid.
+# It also owns the rules that mining must never break:
+#   * never mine alone during initial block download, or without a single peer
+#     (that builds on unverified work, or on a chain nobody else sees),
+#   * never mine to an address the node has not confirmed is valid,
+#   * never mine to a type of address that anyone could take the coins from.
 set -eu
 
 # Overridable so one supervisor drives both installs: the package's system-wide
@@ -69,10 +71,62 @@ case "$RES" in
        exit 1 ;;
 esac
 
+# --- is this type of address safe yet? --------------------------------------
+# Coins on a pc1z address (witness v2) can be taken by ANYONE until the network
+# switches the pqv2 rules on, at block 24000. A reward mined alone is locked for
+# 100 blocks, so there pc1z is safe 100 blocks earlier. A pool may pay with an
+# ordinary transaction, so with a pool the rules must be on already.
+flat() { printf '%s' "$1" | tr -d ' \t\r\n'; }
+number() { printf '%s' "$2" | grep -o "\"$1\":[0-9]*" | head -1 | cut -d: -f2; }
+
+# Anything but a clear answer from the node means "not yet". WHY is for the log.
+pq_safe() {
+    WHY="the payout address starts with pc1z, and this node does not say whether that is safe yet (too old, or busy). Upgrade PCoin, or run sudo pcoin-setup and use a pc1q address."
+    DEP=$(flat "$($CLI getdeploymentinfo 2>/dev/null)")
+    PQ=$(printf '%s' "$DEP" | grep -o '"pqv2":{[^}]*}') || return 1
+    case "$PQ" in *'"active":true'*) return 0 ;; esac
+    ON=$(number height "$PQ")
+    TIP=$(number height "$DEP")
+    [ -n "$ON" ] && [ -n "$TIP" ] || return 1
+    FROM=$ON
+    [ -n "$POOL_URL" ] || FROM=$((ON - 100))
+    [ "$TIP" -ge "$FROM" ] && return 0
+    WHY="the payout address starts with pc1z, and before block $ON anyone can take coins paid to one. This node is at block $TIP; mining starts by itself at block $FROM. To mine now, run sudo pcoin-setup and use a pc1q address."
+    return 1
+}
+
+# The node leaves "isscript" out for a type it has no rules for.
+case "$(flat "$RES")" in
+    *'"isscript":false,"iswitness":true,"witness_version":2,'*)
+        SAID=''
+        until pq_safe; do
+            [ "$WHY" = "$SAID" ] || log "NOT MINING YET: $WHY"
+            SAID=$WHY
+            sleep 60
+        done ;;
+    *'"witness_version":0,'*|*'"isscript":true,"iswitness":true,"witness_version":1,'*) : ;;
+    *'"iswitness":true'*)
+        log "REFUSING TO MINE: this network has no rules for $ADDR, so anyone could take coins paid to it."
+        log "Fix it with: sudo pcoin-setup"
+        exit 1 ;;
+esac
+
 # --- wait for sync (SOLO ONLY) ----------------------------------------------
 # Mining before the node has synced builds a competing fork, because a solo
 # miner builds its own template from whatever chain it currently believes in.
-#
+# A node without peers does the same: nobody else ever sees its blocks. A read
+# that failed is not a yes. WHY is for the log.
+solo_ready() {
+    CHAIN=''; PEERS=''
+    WHY="the node does not answer"
+    CHAIN=$($CLI getblockchaininfo 2>/dev/null) || return 1
+    PEERS=$($CLI getconnectioncount 2>/dev/null) || return 1
+    WHY="the node is still syncing"
+    case "$CHAIN" in *'"initialblockdownload": false'*) : ;; *) return 1 ;; esac
+    WHY="the node has no peers"
+    [ "$PEERS" -gt 0 ] 2>/dev/null
+}
+
 # THAT HAZARD DOES NOT EXIST FOR POOL MINING. The pool supplies the block being
 # worked on, so an unsynced node contributes correct work immediately and can
 # never fork anything. Waiting anyway would leave a fresh install idle for the
@@ -82,29 +136,24 @@ if [ -n "$POOL_URL" ]; then
     log "pool mining: no sync wait needed, the pool supplies the block"
 else
     WAITED=0
-    while :; do
-        INFO=$($CLI getblockchaininfo 2>/dev/null) || { sleep 10; WAITED=$((WAITED + 10)); continue; }
-        case "$INFO" in
-            *'"initialblockdownload": false'*) break ;;
-        esac
-        H=$(printf '%s' "$INFO" | sed -n 's/.*"blocks": *\([0-9]*\).*/\1/p')
-        PEERS=$($CLI getconnectioncount 2>/dev/null || echo '?')
+    until solo_ready; do
+        H=$(printf '%s' "$CHAIN" | sed -n 's/.*"blocks": *\([0-9]*\).*/\1/p')
         # "Syncing" and "cannot sync" look identical from in here, and they are
         # not the same thing. IBD clears when the tip is younger than 24h, and the
         # only thing that can freshen the tip is a PEER. With zero peers this loop
         # is not progress, it is a deadlock -- and it used to print "not mining
         # yet" forever while pcoin-mine on the same screen said "0 peers".
         if [ "$PEERS" = "0" ] && [ "$WAITED" -ge "$NOPEER_WARN" ]; then
-            log "STUCK: $((WAITED / 60)) min in sync with ZERO peers."
+            log "STUCK: $((WAITED / 60)) min with ZERO peers."
             log "  This node cannot sync because it has nothing to sync FROM,"
             log "  so this wait will never finish on its own."
             log "  Fix: give it a peer, then restart the node --"
-            log "    echo 'addnode=<host>:9444' | sudo tee -a /etc/pcoin/pcoin.conf"
+            log "    echo 'addnode=<host>:9444' | sudo tee -a $DATADIR/pcoin.conf"
             log "    sudo systemctl restart pcoind"
             log "  Refusing to mine meanwhile is deliberate: mining with no peers"
             log "  builds a private fork whose blocks are worth nothing."
         else
-            log "syncing (height ${H:-?}, ${PEERS} peer(s)) -- not mining yet"
+            log "not mining yet: $WHY (height ${H:-?}, ${PEERS:-?} peer(s))"
         fi
         sleep 20
         WAITED=$((WAITED + 20))
@@ -126,9 +175,11 @@ fi
 MODE=none
 POOL_BAD_SINCE=0     # unix time the pool first stopped supplying work, 0 = fine
 LAST_POOL_TRY=0      # unix time we last attempted the pool
+HELD=''              # why a fallback to solo has to wait, already logged
 now() { date +%s; }
 
 start_solo() {
+    solo_ready || { log "not mining alone yet: $WHY"; return 1; }
     OUT=$($CLI startmining "$ADDR" "$THREADS" "$TTL" 2>&1) || {
         log "startmining failed: $OUT"
         return 1
@@ -167,6 +218,7 @@ start() {
 # When the pool stops supplying work for FALLBACK_AFTER, mine SOLO to the SAME
 # address instead of idling. Nothing is lost by doing so: the pool credits the
 # same address it would have paid, and solo pays it directly in the coinbase.
+# A node that is not ready to mine alone keeps trying the pool until it is.
 check_pool() {
     [ "$MODE" = pool ] || return 0
     # Backslash-free on purpose. This was a sed with a  backreference and the
@@ -186,6 +238,7 @@ check_pool() {
         if [ "$POOL_BAD_SINCE" -ne 0 ]; then
             log "pool is supplying work again"
             POOL_BAD_SINCE=0
+            HELD=''
         fi
         return 0
     fi
@@ -196,6 +249,12 @@ check_pool() {
     fi
     BAD=$(( $(now) - POOL_BAD_SINCE ))
     if [ "$BAD" -ge "$FALLBACK_AFTER" ]; then
+        if ! solo_ready; then
+            [ "$WHY" = "$HELD" ] || log "pool down $((BAD / 60)) min, but not mining alone yet: $WHY. Still trying the pool."
+            HELD=$WHY
+            return 0
+        fi
+        HELD=''
         log "pool down $((BAD / 60)) min -- falling back to SOLO so this machine keeps earning"
         $CLI stopmining >/dev/null 2>&1 || true
         if start_solo; then
