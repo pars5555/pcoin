@@ -79,7 +79,8 @@ struct SettingsView: View {
                     Label("Copy post-quantum address", systemImage: "doc.on.doc")
                 }
                 Toggle("Receive to pc1z\u{2026} by default", isOn: $store.pqV2ReceiveEnabled)
-                if let snap = store.snapshot, snap.hasClassicalBalance {
+                    .disabled(!store.pqV2Active)
+                if store.pqV2Active, let snap = store.snapshot, snap.hasClassicalBalance {
                     NavigationLink("Move classical coins to pc1z\u{2026}") {
                         SendView(
                             prefilledAddress: pqAddr,
@@ -102,6 +103,11 @@ struct SettingsView: View {
             }
             if let err = pqError {
                 ErrorLine(err)
+            }
+            if !store.pqV2Active {
+                Text("Do not use this pc1z\u{2026} address before block \(String(Address.pqV2ActivationHeight)). Until then anyone can take coins sent to it.")
+                    .font(.footnote)
+                    .foregroundStyle(.red)
             }
             Text("Keep standard pc1q\u{2026} receiving until SegWit v2 Post-Quantum is active on the network. Minimum pc1z\u{2026} output is \(Fmt.coinsSat(store.pqV2DustSat)).")
                 .font(.footnote)

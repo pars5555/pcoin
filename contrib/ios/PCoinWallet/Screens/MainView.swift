@@ -178,7 +178,7 @@ struct MainView: View {
     private var receiveCard: some View {
         VStack(spacing: 12) {
             Text(S.receiveTitle).font(.headline)
-            if store.pqV2ReceiveEnabled && store.pqReceiveAddress != nil {
+            if store.pqV2ReceiveEnabled && store.pqV2Active && store.pqReceiveAddress != nil {
                 Text("Post-quantum (PQ v2)")
                     .font(.caption)
                     .foregroundStyle(.secondary)

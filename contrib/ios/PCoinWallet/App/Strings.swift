@@ -1,4 +1,5 @@
 import Foundation
+import PCoinKit
 
 /// Every user-visible string in the app, in one file.
 ///
@@ -216,6 +217,15 @@ enum S {
     static let errAmountHuge = "That is more PCoin than will ever exist."
     /// send_err_amount_dust
     static let errAmountDust = "That amount is too small to send."
+
+    /// A `pc1z...` destination before the block that protects it.
+    static func pqV2NotActive(_ height: Int?) -> String {
+        let block = String(Address.pqV2ActivationHeight)
+        guard let h = height else {
+            return "pc1z\u{2026} addresses are not protected until block \(block), and the current block is not known. Refresh and try again, or use a pc1q\u{2026} address."
+        }
+        return "pc1z\u{2026} addresses are not protected until block \(block) (now \(h)). Until then anyone can take coins sent to one. Use a pc1q\u{2026} address."
+    }
     /// send_known_address
     static func knownAddress(_ n: String) -> String { "Saved as \(n)" }
     /// send_unknown_address

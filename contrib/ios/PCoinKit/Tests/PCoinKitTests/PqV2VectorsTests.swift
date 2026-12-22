@@ -44,6 +44,17 @@ final class PqV2VectorsTests: XCTestCase {
 
     // MARK: - 1. HKDF, BIP-32 account keys, SLH-DSA keygen & Bech32m pc1z addresses
 
+    /// Before `pqWitnessV2Height` a `pc1z...` output is anyone-can-spend, and an
+    /// unknown height is not permission to create one.
+    func testPqV2IsNotActiveBeforeItsBlock() {
+        XCTAssertEqual(Address.pqV2ActivationHeight, 24_000)
+        for h: Int? in [nil, 0, 22_178, 23_999] {
+            XCTAssertFalse(Address.pqV2IsActive(atHeight: h), "\(String(describing: h))")
+        }
+        XCTAssertTrue(Address.pqV2IsActive(atHeight: 24_000))
+        XCTAssertTrue(Address.pqV2IsActive(atHeight: 30_000))
+    }
+
     func testMainnetPqV2DerivationsMatchCanonicalVectors() throws {
         let b = try bip39()
         let words = Bip39.splitWords(burnPhrase)

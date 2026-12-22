@@ -83,6 +83,20 @@ public struct Address: Equatable {
         return false
     }
 
+    /// The block from which `pc1z...` outputs are protected by a signature
+    /// (`consensus.pqWitnessV2Height` in `src/kernel/chainparams.cpp`).
+    ///
+    /// BEFORE IT, COINS SENT TO A `pc1z...` ADDRESS ARE ANYONE-CAN-SPEND: every
+    /// node accepts a transaction that takes them with no signature at all.
+    public static let pqV2ActivationHeight = 24_000
+
+    /// May coins go to `pc1z...` when the chain is at this height? An unknown
+    /// height is not permission.
+    public static func pqV2IsActive(atHeight height: Int?) -> Bool {
+        guard let h = height else { return false }
+        return h >= pqV2ActivationHeight
+    }
+
     /// Minimum non-dust output value in satoshis at standard 3000 sat/kvB dust relay fee.
     /// P2WPKH (`pc1q...`) = 294 sat; SegWit v2 PQ (`pc1z...`) = 6252 sat.
     public var dustLimitSat: Int64 {

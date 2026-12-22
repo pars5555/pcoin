@@ -38,9 +38,17 @@ final class WalletStore: ObservableObject {
     /// True once a wallet exists on this phone.
     @Published private(set) var hasWallet: Bool
 
-    /// Address displayed on the Receive card (`pc1q...` by default until PQ v2 is enabled).
+    /// Has the chain reached the block that protects `pc1z...` coins? Read from
+    /// the last successful refresh; false while that is not known.
+    var pqV2Active: Bool {
+        Address.pqV2IsActive(atHeight: snapshot?.index.nodeHeight)
+    }
+
+    /// Address displayed on the Receive card. `pc1q...` until PQ v2 is enabled
+    /// AND active: before activation anyone can take coins sent to `pc1z...`,
+    /// so the switch alone must not be able to show one.
     var activeReceiveAddress: String? {
-        pqV2ReceiveEnabled ? (pqReceiveAddress ?? receiveAddress) : receiveAddress
+        pqV2ReceiveEnabled && pqV2Active ? (pqReceiveAddress ?? receiveAddress) : receiveAddress
     }
 
     let addressBook: AddressBookStore
@@ -390,6 +398,11 @@ final class WalletStore: ObservableObject {
         case .success(let a): destination = a
         case .failure(let f): throw SendError.badAddress(f)
         }
+        // Asked before the key is unlocked. This also covers change, which goes
+        // to pc1z... only when the destination does.
+        if destination.isPqV2 && !Address.pqV2IsActive(atHeight: snap.index.nodeHeight) {
+            throw SendError.pqV2NotActive(snap.index.nodeHeight)
+        }
 
         let words = try seedStore.loadMnemonic(reason: S.gateSubtitle)
         let needsPqBackfill = watchStore.loadPqAddresses().isEmpty
@@ -449,6 +462,10 @@ final class WalletStore: ObservableObject {
         guard let snap = snapshot else { throw SendError.balanceNotRead }
         guard snap.index.isTrustworthy else {
             throw SendError.indexNotCurrent(snap.index.untrustworthyReason ?? "unknown")
+        }
+        // This sweeps the WHOLE balance, so it is the worst thing to do early.
+        guard Address.pqV2IsActive(atHeight: snap.index.nodeHeight) else {
+            throw SendError.pqV2NotActive(snap.index.nodeHeight)
         }
 
         let words = try seedStore.loadMnemonic(reason: S.gateSubtitle)
@@ -519,6 +536,9 @@ final class WalletStore: ObservableObject {
         case balanceNotRead
         case indexNotCurrent(String)
         case badAddress(Address.Failure)
+        /// A `pc1z...` output before the block that protects it. Carries the
+        /// height that was read, or nil when it is not known.
+        case pqV2NotActive(Int?)
         /// Kept, though the relay node now exists. If the service is ever
         /// reconfigured back into that state the wallet must say so plainly
         /// rather than reporting a generic failure.
@@ -549,6 +569,7 @@ final class WalletStore: ObservableObject {
             case .balanceNotRead: return S.sendAvailableUnknown
             case .indexNotCurrent(let why): return S.indexNotCurrent(why)
             case .badAddress(let f): return WalletStore.describe(addressFailure: f)
+            case .pqV2NotActive(let height): return S.pqV2NotActive(height)
             case .broadcastUnavailable: return S.broadcastUnavailableBody
             }
         }
