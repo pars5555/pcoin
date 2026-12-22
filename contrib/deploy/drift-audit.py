@@ -289,6 +289,7 @@ NOT_A_SCRIPT = ("service", "timer", "md", "json", "conf", "example",
 # at a time rather than guessed: a guess would compare against the wrong file,
 # and both of these were reported as drift while being byte-identical.
 INSTALLED_AS = {
+    "pcoin-pool-distribution": "contrib/pool/pool-distribution.py",
     "pcoin-deploy": "contrib/deploy/deploy.sh",
     "pcoin-electrumx-check": "contrib/electrumx/check-electrumx.py",
 }

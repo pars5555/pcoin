@@ -28,7 +28,7 @@ THREE THINGS IT DOES ON PURPOSE
 
   It never prints the key, and never echoes the Authorization header.
 
-The key lives in D:\\pc.am\\PCOIN-SECRETS.md section 6, or in $AICONTROL_KEY.
+The key lives in D:\\pc.am\\AGENTCONTROL.env (AgentControl, default), or $AGENTCONTROL_KEY.\n(Legacy aicontrol.pc.am: AICONTROL_BASE + PCOIN-SECRETS.md section 6.)
 """
 import json
 import os
@@ -43,13 +43,31 @@ for _s in (sys.stdout, sys.stderr):
     except Exception:
         pass
 
-BASE = "https://aicontrol.pc.am"
+# Fleet moved from aicontrol.pc.am to AgentControl (uid=4). Config lives OUTSIDE the
+# repo in D:\pc.am\AGENTCONTROL.env (AGENTCONTROL_BASE / AGENTCONTROL_KEY); never commit it.
+ENVFILE = r"D:\pc.am\AGENTCONTROL.env"
+
+
+def _envfile():
+    d = {}
+    if os.path.exists(ENVFILE):
+        with open(ENVFILE, encoding="utf-8", errors="replace") as fh:
+            for ln in fh:
+                if "=" in ln and not ln.lstrip().startswith("#"):
+                    a, b = ln.split("=", 1)
+                    d[a.strip()] = b.strip()
+    return d
+
+
+_ENV = _envfile()
+BASE = (os.environ.get("AICONTROL_BASE") or os.environ.get("AGENTCONTROL_BASE")
+        or _ENV.get("AGENTCONTROL_BASE") or "https://agentcontrol.pc.am").rstrip("/")
 SECRETS = r"D:\pc.am\PCOIN-SECRETS.md"
 
 
 def key():
-    k = os.environ.get("AICONTROL_KEY", "")
-    if not k and os.path.exists(SECRETS):
+    k = os.environ.get("AICONTROL_KEY") or os.environ.get("AGENTCONTROL_KEY") or _ENV.get("AGENTCONTROL_KEY", "")
+    if not k and "aicontrol.pc.am" in BASE and os.path.exists(SECRETS):
         with open(SECRETS, encoding="utf-8", errors="replace") as fh:
             txt = fh.read()
         m = re.search(r"^\|\s*Access key\s*\|([^|]+)\|", txt, re.M)
@@ -57,7 +75,7 @@ def key():
             k = m.group(1)
     k = k.strip().strip("`").replace("\r", "").replace("\n", "")
     if not k:
-        sys.exit("no AI Control key: set AICONTROL_KEY or add it to %s" % SECRETS)
+        sys.exit("no AgentControl key: set AGENTCONTROL_KEY or add it to %s" % ENVFILE)
     return k
 
 
