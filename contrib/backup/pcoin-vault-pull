@@ -19,6 +19,7 @@
 # curl's arguments, and systemd's OnFailure then posted the same thing again.
 # Exit 1 is left for this script itself being broken.
 set -uo pipefail
+umask 077
 
 VAULT=${VAULT:-/var/backups/pcoin}
 CONF=${VAULT_CONF:-/etc/pcoin-vault.conf}
