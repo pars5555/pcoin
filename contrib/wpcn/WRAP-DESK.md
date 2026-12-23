@@ -208,7 +208,7 @@ and the pool is a second opinion rather than the source of truth.
 > rate price.pc.am publishes, `creditRateUsd` (still `serviceRate` inside the
 > price server and in its diagnostic `/detail`), is the PCN index: the
 > volume-weighted median of user-to-user trades on exchange.pc.am, moving at
-> most 2% a trade and 5% a day (the initial $0.015–$0.10 launch bounds were
+> most 5% a day and only on new trades (2% a trade until 2026-12-23; the initial $0.015–$0.10 launch bounds were
 > removed on 2026-09-29). The pool feeds it nothing; `poolUsd` is published
 > beside it as information only. The gate above still governs ever wiring the
 > pool in.

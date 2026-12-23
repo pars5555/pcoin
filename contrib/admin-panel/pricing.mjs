@@ -279,8 +279,8 @@ function indexPage(d, { p, s, pool, credit }) {
      (ix ? `state <b>${esc(ix.state)}</b>${ix.stale ? ' — <b class="bad">STALE</b>' : ''}, computed `
          + `${esc(ix.ageSeconds ?? '—')} s ago. ` : 'not relayed by price.pc.am. ')
      + 'The volume-weighted median of qualifying user-to-user fills on exchange.pc.am: house bots, our own '
-     + 'accounts, linked accounts and accounts under 3 days old never count. At most 2% per qualifying fill '
-     + 'and 5% a day, within $0.015–$0.10, and it HOLDS when the evidence is thin. The fills behind it are on '
+     + 'accounts, linked accounts and accounts under 3 days old never count. It moves only on a new qualifying fill, at most 5% '
+     + 'in 24 hours, with no floor and no ceiling (floating since 2026-12-23), and it HOLDS in between. The live limits and the fills behind it are on '
      + 'the <b>PCN index</b> page.'],
     ['market.pc.am sells at', USD(ask, 8),
      marketOnIndex

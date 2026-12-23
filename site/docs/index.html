@@ -688,10 +688,10 @@ credit(deposit, pcn * b.creditRateUsd, { credited_rate_usd: b.creditRateUsd });<
   user-to-user trades on <a href="https://exchange.pc.am">exchange.pc.am</a>. Trades against the
   house bots or the project's own accounts never count, and neither do trades between linked
   accounts or by accounts under three days old. It needs at least 5 qualifying trades, by 4
-  different people, worth $25, in a window of 24 hours that widens to 72 and then 168 when trading
-  is thin. It moves at most 2% per qualifying trade and 5% a day, has no fixed floor or ceiling, and
-  while there are too few qualifying trades it <em>holds</em> its last value (<code>state</code> is
-  then <code>held</code>), which can last for weeks. The exchange publishes it,
+  different people, worth $25, in a window of 24 hours that widens, up to 30 days, when trading
+  is thin. Each new qualifying trade can move it, by at most 5% in 24 hours; it has no fixed floor or
+  ceiling, and between moves it <em>holds</em> its last value (<code>state</code> is then
+  <code>held</code>, which is normal and not an error). The exchange publishes it,
   with the evidence behind it, at
   <a href="https://exchange.pc.am/api/index">exchange.pc.am/api/index</a>; price.pc.am checks each
   reading independently before it becomes <code>creditRateUsd</code>. Integrate against

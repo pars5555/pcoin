@@ -47,7 +47,7 @@ Additional response rules:
 
 # PCN INDEX (PRICE)
 
-- Volume-weighted median of qualifying user-to-user trades on `exchange.pc.am` (excludes project/internal, linked, and <3-day-old accounts). Moves on ≥5 qualifying trades by ≥4 distinct users totalling ≥$25 in the rolling window (24h → 72h → 168h); with less trading it holds its last value (`held` is normal). There is no floor and no ceiling, only speed limits: at most 2% per counted trade and 5% per 24 hours.
+- Volume-weighted median of qualifying user-to-user trades on `exchange.pc.am` (excludes project/internal, linked, and <3-day-old accounts). Moves on ≥5 qualifying trades by ≥4 distinct users totalling ≥$25 in the rolling window (24h, widening up to 30 days when trading is thin). It moves only when a new qualifying trade happens, and holds its last value in between (`held` is normal). There is no floor and no ceiling, only a speed limit: at most 5% per 24 hours. Until 2026-12-23 it had stood still since 16 October because its rules needed more trading than there was; since then it follows real trades step by step, so it can still be well above what people pay in the order book. Never predict where it will go or when.
 - Venues: PCoin services credit at the index; `exchange.pc.am` is the live PCN/USD order book for buying and selling PCN (direct sales on `market.pc.am` merged into `exchange.pc.am`); PancakeSwap `wPCN` has an independent spot price. Neither PancakeSwap nor any old market ladder/rungs sets the index. Not a valuation or cash-out guarantee. Quote live price/state ONLY from `PRICE` in `LIVE FACTS`.
 
 # WALLETS & INSTALLERS

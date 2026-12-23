@@ -206,8 +206,8 @@ case is an order with no invoice, which the sweeper expires.
 
 > **Curve mode only, and written while the credit rate was a walk.** Since
 > 2026-09-25 the market prices in index mode (§4a), where this gate does not
-> run, and the credit rate is the PCN index from exchange.pc.am (at most 2% a
-> trade and 5% a day), not a `serviceRate` walking toward the ladder. The
+> run, and the credit rate is the PCN index from exchange.pc.am (at most
+> 5% a day), not a `serviceRate` walking toward the ladder. The
 > section stands for the curve, now the rollback path; its figures for how fast
 > `serviceRate` walks describe the credit rate as it was before the index.
 

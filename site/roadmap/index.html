@@ -288,13 +288,14 @@
         <p>Since 25 September 2026 the PCN price is the <b>PCN index</b>: the volume-weighted median
         of real trades between users on <a href="https://exchange.pc.am">exchange.pc.am</a>. Trades
         with our own bots and accounts never count, and neither do linked accounts or accounts under
-        three days old. It moves at most 2% per trade and 5% in 24 hours, has no fixed floor or
-        ceiling, and holds its last value when trading is thin. Our services credit PCN at it,
+        three days old. It moves on new trades, at most 5% in 24 hours, has no fixed floor or
+        ceiling, and holds its last value when nobody trades. Our services credit PCN at it,
         our bot on the exchange sells a little above it, and <a href="https://price.pc.am">price.pc.am</a>
         publishes it. Before that date the price was a rate we posted ourselves.</p>
-        <p>That is a step, not the finish. The book is young and thin, and we run the venue. With too few
-        qualifying trades the index has stood still since 16 October 2026 while people traded at lower
-        prices. A bot of ours also trades the PancakeSwap pool, within a small daily budget; the pool is
+        <p>That is a step, not the finish. The book is young and thin, and we run the venue. From
+        16 October to 23 December 2026 the index stood still while people traded at lower prices, because
+        its rules asked for more trading than there was. On 23 December we changed them so that it follows
+        those trades, up to 5% a day. A bot of ours also trades the PancakeSwap pool, within a small daily budget; the pool is
         not an input to the index.</p>
         <p class="gate"><b>What would fix it properly:</b> a price somebody who is not us agreed to,
         in a venue we do not run.</p>

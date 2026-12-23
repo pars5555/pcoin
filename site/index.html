@@ -1065,8 +1065,8 @@ Linux    pcoin-cli startmining &quot;&lt;your pc1q&hellip; address&gt;&quot; 4</
             deposit confirms &mdash; so none of them can quote you one number and pay another.
             That rate is the <strong>PCN index</strong>: the median price of real trades between
             users on <a href="https://exchange.pc.am" rel="noopener">exchange.pc.am</a>. It moves
-            slowly on purpose &mdash; at most 2% per trade and 5% a day &mdash; and holds still when
-            there is too little trading. The book is young and small, so <strong>the index is not a
+            only when users trade, and slowly on purpose &mdash; at most 5% in 24 hours &mdash; and
+            holds still when nobody does. The book is young and small, so <strong>the index is not a
             valuation</strong>. Check the live figure before you send.
           </p>
         </div>
@@ -1117,17 +1117,18 @@ Linux    pcoin-cli startmining &quot;&lt;your pc1q&hellip; address&gt;&quot; 4</
         <b>The PCN price comes from this book.</b> The <b>PCN index</b> is the volume-weighted median of
         real trades between users here. Trades with our own bots or our own accounts never count, and
         neither do trades between linked accounts or accounts under three days old. It needs at least
-        5 such trades, by 4 different people, worth $25 in all, within its window &mdash; 24 hours,
-        widening to 72 and then 168 when trading is thin. It moves at most 2% per qualifying trade and
-        5% a day, and has had no fixed floor or ceiling since 4 October 2026. While there are too few
-        qualifying trades it <b>holds its last value</b>, for weeks if need be, so it can be far from
-        what people are paying in the order book at that moment. Look at both. Read it live at
+        5 such trades, by 4 different people, worth $25 in all. It looks for them in the last 24 hours, and
+        further back, up to 30 days, when trading is thin. Each new qualifying trade can move it, by at
+        most 5% in 24 hours, and it has had no fixed floor or ceiling since 4 October 2026. While nobody
+        trades it <b>holds its last value</b>. Because it follows slowly, it can be far from what people
+        are paying in the order book at that moment. Look at both. Read it live at
         <a href="https://exchange.pc.am/api/index" rel="noopener">exchange.pc.am/api/index</a>, or at
         <a href="https://price.pc.am" rel="noopener">price.pc.am</a>, which relays it.
         <br><br>
-        <b>We quote on the same book.</b> A bot of ours sells PCN a little above the index and buys a
-        small amount each day at prices well below it. We set those amounts and change them; what the
-        bot still buys today, and at what discount, is on the exchange&rsquo;s own page. Everything
+        <b>We quote on the same book.</b> Bots of ours sell PCN a little above the index and buy a
+        limited amount each day below it. One of those bids has a lowest price that we set, so it does
+        not follow the index all the way down. We set the amounts and prices and change them, and they
+        can stop; what is still bought today, and at what discount, is on the exchange&rsquo;s own page. Everything
         else is users trading with users. It is our venue, it is young
         and thin, and nobody is obliged to buy from you: it is a place to sell, not a promise of a price.
       </div>

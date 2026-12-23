@@ -164,7 +164,7 @@ function params(obj) {
   // Seed test credential file directly (auth.mjs reads ADMIN_CRED at import time)
   writeFileSync(credFile, JSON.stringify({ username: 'tester', ...hashPassword('test-password-12345') }));
 
-  const child = spawn(process.execPath, ['contrib/admin-panel/server.mjs'], {
+  const child = spawn(process.execPath, [join(import.meta.dirname, 'server.mjs')], {
     env: {
       ...process.env,
       ADMIN_PORT: String(port),

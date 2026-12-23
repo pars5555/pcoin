@@ -18,18 +18,27 @@
 // every refusal below be proved to fire (index-relay-test.mjs) instead of hoped.
 //
 // WHY price.pc.am CHECKS AGAIN
-// The exchange already caps its own moves (2% a fill, 5% a day). A check that
+// The exchange already caps its own moves (5% a day). A check that
 // only the writer performs is not a check: an exchange bug, or a compromise of
 // that one box, would otherwise walk straight into the number six payment rails
 // will one day credit at. So this side keeps its OWN memory of what it accepted
 // and refuses anything that moved faster than the exchange's rules allow, with a
-// little headroom (2.5% a step, 5.5% a day) so rounding can never trip it.
+// little headroom (5.5%) so rounding can never trip it.
+//
+// ONE STEP MAY USE THE WHOLE DAY. This allowed 2.5% a step while the exchange
+// moved 2% per TRADE -- and one step carries every trade since the last tick, so
+// two trades in the same second would have moved it 4%, been refused here, and
+// left every service without a rate. It never happened only because the price
+// hardly moved. Since 2026-12-23 a single trade may use the day's 5% as well.
 
 export const INDEX_RULES = Object.freeze({
   maxAgeS: 120,        // a reading computed longer ago than this is not current
   skewS: 30,           // how far in the FUTURE computedAt may be (clock skew)
-  stepPct: 2.5,        // per seq step, either direction
+  stepPct: 5.5,        // per seq step, either direction
   dayPct: 5.5,         // against the extremes this side accepted in 24 h
+  graceS: 300,         // this side learns of a move a minute or two late, so its
+                       // own 24 h would end later than the exchange's and refuse
+                       // a move that is exactly a day after the last one
   // NO FLOOR AND NO CEILING since 2026-09-29 (owner: "remove floor and
   // ceiling"; PCN floats). 0 means "none". They were $0.015 and $0.10, and this
   // side REJECTED any reading outside them as invalid -- which, once the
@@ -141,7 +150,7 @@ export function speedCheck({ prev, history = [], reading, nowS, rules = INDEX_RU
       return { ok: false, why: `moved ${((ratio - 1) * 100).toFixed(2)}% in ${steps} step(s); at most ${rules.stepPct}% a step is allowed` };
     }
   }
-  const cut = nowS - 86400;
+  const cut = nowS - 86400 + (rules.graceS || 0);
   const seen = [prev.nano, ...history.filter((h) => h && h.t >= cut && Number.isFinite(h.nano)).map((h) => h.nano)];
   const hi = Math.max(...seen), lo = Math.min(...seen);
   if (reading.nano > lo * (1 + rules.dayPct / 100)) {
@@ -267,8 +276,9 @@ export function indexLadder({ block, sellPriceUsd, soldPcn, remainingPcn }) {
  *  sell the pool, and on a pool that thin saying so shaped behaviour. */
 export function indexNote({ floorUsd, ceilingUsd = INDEX_RULES.ceilingUsd, rules, maxAgeS, buybackOpen }) {
   const perTrade = rules && rules.perTradePct, perDay = rules && rules.perDayPct;
+  // A per-trade limit as large as the day's says nothing the day's does not.
   const caps = perTrade && perDay
-    ? `by at most ${perTrade}% per trade and ${perDay}% in 24 hours`
+    ? (perTrade < perDay ? `by at most ${perTrade}% per trade and ${perDay}% in 24 hours` : `by at most ${perDay}% in 24 hours`)
     : 'in capped steps (the limits are published at https://exchange.pc.am/api/index)';
   const mins = Math.max(1, Math.round(Number(maxAgeS) / 60) || 10);
   return 'The PCN price is the PCN index: the volume-weighted median price of real user-to-user trades ' +

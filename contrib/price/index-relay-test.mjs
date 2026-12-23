@@ -97,12 +97,17 @@ check('a price change without a new seq is refused', () => {
   assert.equal(v.ok, false); assert.match(v.why, /without a new seq/);
 });
 
-check('one step may move 2.5%, not 2.6%, in either direction', () => {
+check('one step may move 5.5%, not 5.6%, in either direction', () => {
   const prev = { nano: 27000000, seq: 3 };
-  assert.equal(speedCheck({ prev, reading: priced(27675000, 4), nowS: NOW }).ok, true, '+2.5%');
-  assert.equal(speedCheck({ prev, reading: priced(26325000, 4), nowS: NOW }).ok, true, '-2.5%');
-  assert.match(speedCheck({ prev, reading: priced(27702000, 4), nowS: NOW }).why, /a step/);
-  assert.match(speedCheck({ prev, reading: priced(26298000, 4), nowS: NOW }).why, /a step/);
+  assert.equal(speedCheck({ prev, reading: priced(28485000, 4), nowS: NOW }).ok, true, '+5.5%');
+  assert.equal(speedCheck({ prev, reading: priced(25515000, 4), nowS: NOW }).ok, true, '-5.5%');
+  assert.match(speedCheck({ prev, reading: priced(28512000, 4), nowS: NOW }).why, /a step/);
+  assert.match(speedCheck({ prev, reading: priced(25488000, 4), nowS: NOW }).why, /a step/);
+});
+
+check('two trades in one tick are ONE step of 4%, and that is accepted', () => {
+  const prev = { nano: 27000000, seq: 3 };
+  assert.equal(speedCheck({ prev, reading: priced(Math.ceil(27000000 * 0.96), 4), nowS: NOW }).ok, true);
 });
 
 check('two fills inside one poll (seq +2) may move two steps\' worth', () => {
@@ -120,6 +125,17 @@ check('the 24 h check: more than 5.5% from the day\'s extremes is refused even i
   assert.equal(no.ok, false); assert.match(no.why, /below the 24 h high/);
   const up = speedCheck({ prev: { nano: 25000000, seq: 1 }, history: [{ t, nano: 25000000 }], reading: priced(26400000, 4), nowS: NOW });
   assert.equal(up.ok, false); assert.match(up.why, /above the 24 h low/);
+});
+
+check('a move a day and a second after the last one is not refused for our own late memory', () => {
+  // The exchange moved 27.0 -> 25.65 at NOW - 86401. This side still accepted the
+  // old price 90 s later (two agreeing polls), so its memory of it is younger than 24 h.
+  const history = [{ t: NOW - 86401 + 90, nano: 27000000 }, { t: NOW - 86401 + 120, nano: 25650000 }];
+  const prev = { nano: 25650000, seq: 4 };
+  assert.equal(speedCheck({ prev, history, reading: priced(Math.ceil(25650000 * 0.95), 5), nowS: NOW }).ok, true);
+  // An hour before that it is still the same day, and refused.
+  const early = history.map((h) => ({ ...h, t: h.t + 3600 }));
+  assert.match(speedCheck({ prev, history: early, reading: priced(Math.ceil(25650000 * 0.95), 5), nowS: NOW }).why, /24 h high/);
 });
 
 check('history older than 24 h no longer binds', () => {
@@ -246,6 +262,8 @@ check('the index-mode note: what the price is, its caps, floor and ceiling -- an
   // Never advertise wrapping and selling as the way out (plan §0; the Phase 2
   // note was fixed for exactly this).
   for (const re of [/wrapdesk/i, /redeem/i, /way out/i, /sell (the|that|on) pool/i, /`/]) assert.doesNotMatch(note, re);
+  const oneLimit = indexNote({ floorUsd: 0, rules: { perTradePct: 5, perDayPct: 5 }, maxAgeS: 600 });
+  assert.match(oneLimit, /arrive, by at most 5% in 24 hours, and when/); assert.doesNotMatch(oneLimit, /per trade/);
   const bare = indexNote({ floorUsd: 0.015, rules: null, maxAgeS: 600 });
   assert.match(bare, /in capped steps/); assert.doesNotMatch(bare, /\d% per trade/, 'no rules relayed: no invented figures');
 });
