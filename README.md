@@ -1,6 +1,9 @@
 # PCoin (PCN) — the coin anyone can mine
 
-PCoin is an independent Layer-1 blockchain — a fork of Bitcoin Core v29.4 with three consensus changes: proof-of-work is **RandomX**, the CPU-fair algorithm, so an ordinary phone or laptop is a first-class miner; difficulty is **LWMA**, retargeting every block from height 2800; and the future-block-time limit tightens from 2 hours to 15 minutes at and above that height. No ASIC farms, no premine, no investors.
+> **Do you run a node, a pool or an exchange? Update to v1.5.1 or newer before block 24,000** (about 4 January 2027).
+> From that block on, `pc1z…` addresses (quantum-resistant, [doc/POST-QUANTUM.md](doc/POST-QUANTUM.md)) are a rule of the chain. A node older than v1.5.0 keeps running but does not check it, and could follow a block that everybody else refuses. v1.5.1 also closes holes through which a stranger can freeze or crash a node.
+
+PCoin is an independent Layer-1 blockchain — a fork of Bitcoin Core v29.4 with four consensus changes: proof-of-work is **RandomX**, the CPU-fair algorithm, so an ordinary phone or laptop is a first-class miner; difficulty is **LWMA**, retargeting every block from height 2800; the future-block-time limit tightens from 2 hours to 15 minutes at and above that height; and **SegWit v2**, quantum-resistant addresses, from block 24,000. No ASIC farms, no premine, no investors.
 
 Website: **https://pc.am** · Full technical manual: **[PCOIN.md](PCOIN.md)**
 
@@ -28,7 +31,7 @@ Money creation for ordinary people. If you own a phone or a laptop, you can mine
 | Blocks | 10-minute target, LWMA difficulty retarget every block from height 2800 (the legacy 2016-block retarget applies only below that height) |
 | Mainnet ports | P2P 9444, RPC 9443 |
 | Network magic | `cf a2 d1 b8` |
-| Addresses | legacy start with `P` (base58 prefix 55); bech32 `pc1...` |
+| Addresses | legacy start with `P` (base58 prefix 55); bech32 `pc1q…`; quantum-resistant `pc1z…`, protected from block 24,000 on |
 | Genesis | block ID `a95d51f0cbf25cad10c35961c6189356525d079835f02e83e2395f382fbe264a`, time `1785600628`, nBits `0x1f0fffff` (~4096 hashes/block at launch) |
 | Config / data | `pcoin.conf` in `~/.pcoin` (Linux) or `%LOCALAPPDATA%\PCoin` (Windows) |
 | Seed nodes | `seed.pc.am` (static DNS seed, several addresses) and `dnsseed.pc.am` (crawler-backed DNS seed), plus compiled-in fixed seeds in `src/chainparamsseeds.h` |

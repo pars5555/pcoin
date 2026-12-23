@@ -115,11 +115,27 @@ Difficulty self-adjusts every block under LWMA (from height 2800 on mainnet), so
 
 ## 2. What was changed vs upstream v29.4
 
-No monetary or script consensus rules were altered. Besides identity/bootstrap
-changes there are **three** real consensus changes: the proof-of-work
-function (SHA-256d → RandomX, rows marked below), the difficulty algorithm
-(LWMA, every block from height 2800) and the 15-minute future-block-time limit
-at and above that height.
+No monetary rules were altered. Besides identity/bootstrap changes there are
+**four** real consensus changes: the proof-of-work function (SHA-256d →
+RandomX, rows marked below), the difficulty algorithm (LWMA, every block from
+height 2800), the 15-minute future-block-time limit at and above that height,
+and SegWit v2, the quantum-resistant `pc1z…` addresses, which become a rule at
+block 24,000 (a soft fork, in releases from v1.5.0: `doc/POST-QUANTUM.md`).
+
+**Bitcoin Core stopped maintaining the 29.x line on 27 October 2026.** Holes
+that it publishes since then are fixed here by hand. Taken over so far, with
+their original authors, in PCoin v1.5.1:
+
+| Hole | What a stranger could do to a node | Upstream fix |
+|---|---|---|
+| CVE-2026-117348 | freeze it: one message that names the same transaction 50,000 times | #35878 |
+| CVE-2026-117350 | crash a Windows, macOS or BSD node with "urgent" TCP data | #36665, #36716 |
+| CVE-2026-117349 | fill its memory by reading very slowly | #36667 |
+| CVE-2026-117346 | damage the undo files (not practical) | #36669 |
+
+Whoever maintains this node has to read <https://bitcoincore.org/en/security-advisories/>:
+nothing arrives by itself any more. Moving the fork to a line that is still
+maintained is the lasting answer.
 
 | File | Change |
 |---|---|
@@ -136,6 +152,7 @@ at and above that height.
 | `src/common/signmessage.cpp` | `MESSAGE_MAGIC = "PCoin Signed Message:\n"` — PCN message signatures are not valid Bitcoin signatures and vice versa. |
 | `src/policy/feerate.h` | `CURRENCY_UNIT = "PCN"` (fee rates display as PCN/kvB). |
 | `src/qt/bitcoinunits.cpp` | GUI unit labels: PCN / mPCN / µPCN. |
+| `src/clientversion.h` | `PCOIN_RELEASE`, the PCoin release this node belongs to. It goes into the user agent (`/PCoin:29.4.0(v1.5.1)/`), `--version` and the log, and has to be raised with every release that has a new node. |
 | `CMakeLists.txt` | `CLIENT_NAME` set to `PCoin Core` (shows up in version strings and the user agent); `project()` renamed `PCoinCore`; `HOMEPAGE_URL` still set to the placeholder `https://pcoin.example/` (RFC 2606 reserved TLD; feeds `CLIENT_URL` in `--version` output). Known gap: it should be `https://pc.am` — see the version-reporting item in §8. |
 
 **Not** changed: executable names (`bitcoind`, `bitcoin-cli`, `bitcoin-qt`,
