@@ -120,6 +120,7 @@ public:
 
 private:
     bool Connect();
+    int64_t NewRequest(int kind);      //!< a new id, remembered until answered
     void SendLine(const std::string& line);
     void HandleLine(const std::string& line);
     void SetJob(const UniValue& job, bool from_login);
@@ -163,6 +164,8 @@ private:
 
     std::chrono::steady_clock::time_point m_retry_at{};
     std::chrono::steady_clock::time_point m_last_keepalive{};
+    std::chrono::steady_clock::time_point m_last_heard{};  //!< last byte from the pool
+    bool m_answers_keepalive{false};  //!< this pool replied to one. Pool thread only.
     int m_backoff_seconds{1};
 };
 

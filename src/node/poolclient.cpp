@@ -44,6 +44,24 @@ constexpr int REFUSED_BACKOFF_SECONDS{120};
 //! Consecutive rejected shares, with none accepted in between, that mean the
 //! job we are grinding is one the pool has forgotten -- see HandleLine.
 constexpr int STALE_RECONNECT_THRESHOLD{12};
+//! Requests the pool has not answered yet. A pool that never answers would
+//! otherwise leave one behind for every share, without limit; a reply to a
+//! forgotten one is ignored like any unmatched one.
+constexpr size_t MAX_INFLIGHT{1024};
+//! Real job and session ids are a few dozen bytes. They are kept and sent back
+//! with every share, so the pool does not get to choose their size.
+constexpr size_t MAX_ID_LEN{128};
+//! How much of the pool's own words is shown to the user or written to the log.
+constexpr size_t MAX_POOL_TEXT{200};
+//! For a pool that answers keepalives: this long without a byte means it is gone,
+//! even if the socket still looks open -- see Pump.
+constexpr auto SILENCE_TIMEOUT{std::chrono::minutes{3}};
+
+//! Text from the pool, fit to show: plain characters only, and not too long.
+std::string PoolText(const UniValue& v, const std::string& otherwise)
+{
+    return v.isStr() ? SanitizeString(v.get_str()).substr(0, MAX_POOL_TEXT) : otherwise;
+}
 } // namespace
 
 PoolClient::PoolClient(std::string host, uint16_t port, std::string user)
@@ -69,6 +87,7 @@ void PoolClient::Close()
     m_rx.clear();
     m_session.clear();
     m_consecutive_rejects = 0;
+    m_answers_keepalive = false;
     {
         std::lock_guard<std::mutex> lock(m_inflight_mutex);
         m_inflight.clear();
@@ -123,12 +142,8 @@ bool PoolClient::Connect()
         m_status = "logging in to " + Describe();
     }
 
-    int64_t id;
-    {
-        std::lock_guard<std::mutex> lock(m_inflight_mutex);
-        id = m_next_id++;
-        m_inflight[id] = REQ_LOGIN;
-    }
+    const int64_t id{NewRequest(REQ_LOGIN)};
+    m_last_heard = std::chrono::steady_clock::now();
     UniValue params(UniValue::VOBJ);
     params.pushKV("login", m_user);
     params.pushKV("pass", "x");
@@ -140,6 +155,15 @@ bool PoolClient::Connect()
     SendLine(req.write());
     m_last_keepalive = std::chrono::steady_clock::now();
     return true;
+}
+
+int64_t PoolClient::NewRequest(int kind)
+{
+    std::lock_guard<std::mutex> lock(m_inflight_mutex);
+    const int64_t id{m_next_id++};
+    m_inflight[id] = kind;
+    while (m_inflight.size() > MAX_INFLIGHT) m_inflight.erase(m_inflight.begin());
+    return id;
 }
 
 void PoolClient::SendLine(const std::string& line)
@@ -191,6 +215,10 @@ void PoolClient::SetJob(const UniValue& job, bool from_login)
         LogPrintf("PCoin pool miner: ignoring a job with missing fields\n");
         return;
     }
+    if (job_id.get_str().size() > MAX_ID_LEN) {
+        LogPrintf("PCoin pool miner: ignoring a job with an id of %u bytes\n", job_id.get_str().size());
+        return;
+    }
 
     const auto bytes{TryParseHex<uint8_t>(blob.get_str())};
     if (!bytes.has_value() || bytes->size() != 80) {
@@ -238,7 +266,7 @@ void PoolClient::SetJob(const UniValue& job, bool from_login)
         m_status.clear();
     }
     LogPrintf("PCoin pool miner: %s job %s for height %d\n",
-              from_login ? "first" : "new", job_id.get_str(), parsed_height);
+              from_login ? "first" : "new", SanitizeString(job_id.get_str()), parsed_height);
 }
 
 void PoolClient::HandleLine(const std::string& line)
@@ -274,16 +302,16 @@ void PoolClient::HandleLine(const std::string& line)
     if (kind == REQ_LOGIN) {
         if (!err.isNull()) {
             const UniValue& m{err.isObject() ? err.find_value("message") : err};
-            const std::string why{m.isStr() ? m.get_str() : "the pool refused the login"};
+            const std::string why{PoolText(m, "the pool refused the login")};
             // A refusal is an ANSWER -- the allowlist, a bad address -- and it
-            // will not fix itself in a second. Say what the pool said, verbatim,
-            // because it is the only thing the user can act on.
+            // will not fix itself in a second. Say what the pool said, because it
+            // is the only thing the user can act on.
             Fail("pool refused this address: " + why, /*refused=*/true);
             return;
         }
         m_backoff_seconds = 1;
         const UniValue& sid{result.isObject() ? result.find_value("id") : NullUniValue};
-        if (sid.isStr()) m_session = sid.get_str();
+        if (sid.isStr() && sid.get_str().size() <= MAX_ID_LEN) m_session = sid.get_str();
         if (result.isObject()) SetJob(result.find_value("job"), /*from_login=*/true);
         return;
     }
@@ -292,8 +320,7 @@ void PoolClient::HandleLine(const std::string& line)
         if (!err.isNull()) {
             m_rejected++;
             const UniValue& m{err.isObject() ? err.find_value("message") : err};
-            LogPrintf("PCoin pool miner: share rejected (%s)\n",
-                      m.isStr() ? m.get_str() : "no reason given");
+            LogPrintf("PCoin pool miner: share rejected (%s)\n", PoolText(m, "no reason given"));
             // A STUCK JOB LOOKS EXACTLY LIKE MINING.
             //
             // An occasional stale share is normal: a block lands while a nonce
@@ -326,7 +353,9 @@ void PoolClient::HandleLine(const std::string& line)
         }
         return;
     }
-    // Keepalive replies carry nothing worth acting on.
+    // A keepalive reply carries nothing but the fact that this pool sends them,
+    // which is what lets Pump call a later silence "gone".
+    m_answers_keepalive = true;
 }
 
 void PoolClient::FlushSubmits()
@@ -345,12 +374,7 @@ void PoolClient::FlushSubmits()
             // work the pool judged.
             break;
         }
-        int64_t id;
-        {
-            std::lock_guard<std::mutex> lock(m_inflight_mutex);
-            id = m_next_id++;
-            m_inflight[id] = REQ_SUBMIT;
-        }
+        const int64_t id{NewRequest(REQ_SUBMIT)};
         UniValue params(UniValue::VOBJ);
         params.pushKV("id", m_session);
         params.pushKV("job_id", s.job_id);
@@ -401,6 +425,7 @@ void PoolClient::Pump(std::chrono::milliseconds budget)
                 return;
             }
         } else {
+            m_last_heard = std::chrono::steady_clock::now();
             m_rx.append(buf, static_cast<size_t>(n));
             if (m_rx.size() > MAX_RX) {
                 Fail("pool " + Describe() + " sent an oversized line", /*refused=*/false);
@@ -425,15 +450,18 @@ void PoolClient::Pump(std::chrono::milliseconds budget)
     }
 
     if (!m_sock) return;
+    // A pool that answers keepalives and then says nothing at all has gone, even
+    // though the socket still looks open: a phone that moves from Wi-Fi to mobile
+    // data keeps "mining" a job nobody pays for until TCP gives up, which can
+    // take a quarter of an hour.
+    if (m_answers_keepalive && std::chrono::steady_clock::now() - m_last_heard >= SILENCE_TIMEOUT) {
+        Fail("pool " + Describe() + " stopped answering", /*refused=*/false);
+        return;
+    }
     FlushSubmits();
 
     if (m_sock && std::chrono::steady_clock::now() - m_last_keepalive >= KEEPALIVE_INTERVAL) {
-        int64_t id;
-        {
-            std::lock_guard<std::mutex> lock(m_inflight_mutex);
-            id = m_next_id++;
-            m_inflight[id] = REQ_KEEPALIVE;
-        }
+        const int64_t id{NewRequest(REQ_KEEPALIVE)};
         UniValue params(UniValue::VOBJ);
         params.pushKV("id", m_session);
         UniValue req(UniValue::VOBJ);
