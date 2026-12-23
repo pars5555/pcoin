@@ -27,8 +27,18 @@
 # with it, so these two also go, encrypted, to a host at another company. That
 # covers losing a host or a provider. It is not a copy nobody can delete.
 #
-# WHAT IS NOT HERE: wallets, seed phrases, key files, the files with service
-# passwords. These are ledgers and settings.
+# THE COPY FOR THE VAULTS. The first good copy of each day also goes, encrypted,
+# into OUTBOX. The owner's first vault server fetches it from there with a key that
+# can only read that folder (pcoin-vault-copies), the second vault server mirrors
+# the first. This host has no way into either of them, so whoever breaks in here
+# cannot delete what is there.
+#
+# THE SERVERS' OWN PASSWORDS are the sets named in PRIVATE, a file of root's that is
+# not in the repository. They are encrypted before they touch the disk here: there
+# is no readable copy of them outside the server that uses them.
+#
+# WHAT IS NOT HERE: wallets and seed phrases, and the keys that can move money. The
+# owner seals those under a passphrase that is typed and on no server.
 #
 # How to put a copy back: README.md beside this file.
 #
@@ -42,6 +52,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -62,10 +73,14 @@ PAUSE = float(os.environ.get("BACKUP_PAUSE", "5"))                     # before 
 H_EXCHANGE, H_PANEL, H_MARKET = "152.53.36.236", "178.105.3.51", "178.105.178.27"
 H_SITE, H_PRICE3 = "35.239.156.16", "167.233.113.189"
 SECOND_HOST, SECOND_DIR = H_MARKET, "/var/backups/pcoin-second"
+OUTBOX = Path(os.environ.get("BACKUP_OUTBOX", "/var/backups/pcoin-outbox"))
+PRIVATE = os.environ.get("BACKUP_PRIVATE", "/etc/pcoin/backup-private.json")
 
 KEEP_NEWEST = 48        # two days of hourly copies,
 KEEP_DAYS = 30          # then the first one of each day for a month
 MAX_AGE_H = 4
+KEEP_OUTBOX_DAYS = 4    # long enough for a vault server that was down for a weekend
+MAX_AGE_VAULT_H = 30    # one a day
 
 # The exchange names its own database file. Ask it, so that a move to another
 # file is followed; without an answer it is the file it has always been.
@@ -85,7 +100,7 @@ SETS = [
     dict(name="pool2", says="the second pool: blocks it found and who is paid for them", second=True,
          kind="sqlite", host=None, path="/opt/pcoin-pool/pool.sqlite",
          # Shares are nearly all of that file, and the pool itself drops them after a day.
-         last_day={"shares": "at"}, rows=("blocks", "payouts"), grows=("blocks",)),
+         newest={"shares": ("at", 24)}, rows=("blocks", "payouts"), grows=("blocks",)),
     dict(name="pcnaibot", says="the chat bot: users, balances, deposit addresses",
          kind="sqlite", host=H_PANEL, path="/var/lib/pcnaibot/pcnaibot.db",
          rows=("users", "ledger", "pcn_addresses"), grows=("users", "ledger")),
@@ -149,27 +164,41 @@ SETS += [
 
 # Taken by pcoin-vault-pull into the same folder; only watched here.
 ELSEWHERE = [
-    dict(name="pool", says="the main pool: shares, blocks it found and who is paid for them"),
+    # Nearly all of it is shares, and the pool pays from those of about its last two blocks.
+    dict(name="pool", says="the main pool: shares, blocks it found and who is paid for them",
+         for_vault=dict(host=None, newest={"shares": ("at", 3)}, rows=("blocks", "payouts"))),
     dict(name="market", says="the market: customers, orders, sign-ins", max_age_h=14),     # every 6 hours
 ]
+
+
+def private_sets():
+    """The settings that hold passwords. Which files those are is nobody's business, so the list is not in here."""
+    with open(PRIVATE, encoding="utf-8") as fh:
+        found = json.load(fh)
+    return [dict(name="private-" + p["name"], says="the passwords and settings of the server of " + p["says"],
+                 kind="tar", host=p["host"], paths=p["paths"], need=tuple(p["need"]), sealed=True) for p in found]
+
 
 EXT = {"sqlite": "sqlite.gz", "tar": "tar.gz", "json": "json.gz"}
 FINISHED = re.compile(r"[a-z0-9-]+-(\d{8}T\d{6}Z)\.(?:sqlite|tar|json|sql)\.gz(?:\.enc)?")
 
 # Runs beside the live database and writes one consistent copy of it to stdout,
-# compressed. It opens the file read-only, and nothing touches the disk there.
+# compressed. It opens the file read-only, and nothing touches the disk there. Of a
+# table named as table:column:hours it takes only the rows of its last hours.
 DUMP = r'''
-import gzip, sqlite3, sys, time
-path, last_day = sys.argv[1], dict(p.split(":") for p in sys.argv[2:] if p)
+import gzip, sqlite3, sys
+path, newest = sys.argv[1], {}
+for p in filter(None, sys.argv[2:]):
+    table, column, hours = p.split(":")
+    newest[table] = (column, int(hours) * 3600000)
 src = sqlite3.connect("file:" + path + "?mode=ro", uri=True, timeout=30)
 out = sqlite3.connect(":memory:")
-if not last_day:
+if not newest:
     src.backup(out)
 else:
     # Everything inside one read transaction, so all tables are of one moment.
     src.isolation_level = None
     src.execute("BEGIN")
-    since = int((time.time() - 86400) * 1000)
     made = src.execute("SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL"
                        " AND name NOT LIKE 'sqlite~_%' ESCAPE '~' ORDER BY type = 'table' DESC").fetchall()
     for kind, name, sql in made:
@@ -178,7 +207,10 @@ else:
             continue
         q = '"' + name.replace('"', '""') + '"'
         width = len(src.execute("PRAGMA table_info(" + q + ")").fetchall())
-        where = ' WHERE "%s" >= %d' % (last_day[name], since) if name in last_day else ""
+        where = ""
+        if name in newest:
+            column, ms = newest[name]
+            where = ' WHERE "%s" >= (SELECT max("%s") FROM %s) - %d' % (column, column, q, ms)
         out.executemany("INSERT INTO " + q + " VALUES (" + ",".join("?" * width) + ")",
                         src.execute("SELECT * FROM " + q + where))
     # Row numbers go on where they were, or a restored pool would hand out old ones again.
@@ -229,7 +261,7 @@ def remote(host, command, stdin=b"", ok=(0,)):
 # ---- one kind of set each: fetch it, open it, say what is in it -------------------
 
 def take_sqlite(s):
-    args = " ".join(shlex.quote("%s:%s" % p) for p in s.get("last_day", {}).items())
+    args = " ".join(shlex.quote("%s:%s:%d" % (t, *how)) for t, how in s.get("newest", {}).items())
     data = remote(s["host"], 'python3 - "%s" %s' % (s["path"], args), DUMP.encode())
     db = sqlite3.connect(":memory:")
     try:
@@ -384,13 +416,18 @@ def crypt(data, secret, *how):
     return r.stdout
 
 
-def send_second(s, name, data):
+def seal(data):
     secret = passphrase()
     if not secret:
         raise Failed("no ENC_PASS in %s, and it does not leave this host unencrypted" % CONF)
     sealed = crypt(data, secret, "-salt")
     if crypt(sealed, secret, "-d") != data:
         raise Failed("the encrypted copy does not open again")
+    return sealed
+
+
+def send_second(s, name, data):
+    sealed = seal(data)
     folder, name = "%s/%s" % (SECOND_DIR, s["name"]), name + ".enc"
     there = remote(SECOND_HOST,
                    "umask 077 && mkdir -p {d} && cd {d} && rm -f -- *.part && cat > {n}.part"
@@ -402,6 +439,63 @@ def send_second(s, name, data):
     if drop:
         remote(SECOND_HOST, "cd %s && rm -f -- %s" % (folder, " ".join(drop)))
     return len(there) - len(drop)
+
+
+# ---- the copy for the vaults --------------------------------------------------------
+
+def to_outbox(name, file, content):
+    """The first good copy of a day, encrypted, where the vault server fetches it. `content` is
+    called only when today's is not there yet. True if one was added."""
+    folder, now = OUTBOX / name, time.time()
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    there, plain = finished(folder), not file.endswith(".enc")
+    if plain:
+        file += ".enc"
+    if file in there or (there and when(there[0]) // 86400 == now // 86400):
+        return False
+    data = seal(content()) if plain else content()
+    if not data.startswith(b"Salted__"):
+        raise Failed("what should go to the vaults is not encrypted")
+    write(folder / file, data)
+    for n in there:
+        if now - when(n) > KEEP_OUTBOX_DAYS * 86400:
+            (folder / n).unlink(missing_ok=True)
+    return True
+
+
+def for_vault(s, file, content):
+    folder = DEST / s["name"]
+    try:
+        if to_outbox(s["name"], file, content):
+            log("     today's copy for the vaults is ready")
+        (folder / ".vault-error").unlink(missing_ok=True)
+    except Failed as e:
+        note_failure(folder, str(e), ".vault-error")
+        log("FAIL %s, copy for the vaults: %s" % (s["name"], e))
+
+
+def taken_elsewhere(s):
+    """A set that pcoin-vault-pull takes: its newest copy, made smaller where the set says how."""
+    folder = DEST / s["name"]
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    names = finished(folder)
+    if not names:
+        note_failure(folder, "there is no copy of it here yet", ".vault-error")
+        return
+
+    def content():
+        if not s.get("for_vault"):
+            return (folder / names[0]).read_bytes()
+        work = folder / ".work-vault.sqlite"
+        try:
+            with gzip.open(folder / names[0]) as packed, open(work, "wb") as fh:
+                shutil.copyfileobj(packed, fh, 1 << 20)
+            return take_sqlite(dict(s["for_vault"], path=str(work)))[0]
+        except (OSError, EOFError, zlib.error) as e:
+            raise Failed("the newest copy here does not open: %s" % e) from None
+        finally:
+            work.unlink(missing_ok=True)
+    for_vault(s, names[0], content)
 
 
 # ---- run ---------------------------------------------------------------------------
@@ -428,6 +522,8 @@ def one_set(s):
     try:
         data, inside = attempt(s)
         name = "%s-%s.%s" % (s["name"], stamp, EXT[s["kind"]])
+        if s.get("sealed"):
+            name, data = name + ".enc", seal(data)
         write(folder / name, data)
     except Failed as e:
         note_failure(folder, str(e))
@@ -438,6 +534,7 @@ def one_set(s):
     fewer(s, folder, name, inside)
     for old in too_many(finished(folder), time.time()):
         (folder / old).unlink(missing_ok=True)
+    for_vault(s, name, lambda: data)
     if not s.get("second"):
         return
     try:
@@ -472,14 +569,25 @@ def run():
         log("another pcoin-backup-pull is still running; nothing done")
         return 0
     broken = 0
-    for s in SETS:
+    sets, unread = all_sets()
+    if unread:
+        log("FAIL the private sets: " + unread)
+    for take, s in [*((one_set, s) for s in sets), *((taken_elsewhere, s) for s in ELSEWHERE)]:
         try:
-            one_set(s)
+            take(s)
         except Exception as e:                  # a mistake in here costs one set, not the ones after it
             traceback.print_exc()
             log("FAIL %s: this script broke on it (%s)" % (s["name"], e))
             broken = 1
     return broken
+
+
+def all_sets():
+    """(the sets this script takes, why the private ones are missing or "")"""
+    try:
+        return [*SETS, *private_sets()], ""
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        return list(SETS), "the list of them, %s, cannot be read (%s)" % (PRIVATE, type(e).__name__)
 
 
 # ---- check --------------------------------------------------------------------------
@@ -527,13 +635,20 @@ def lost_rows():
 def behind(now):
     """Every copy that is missing or too old."""
     late = []
-    for s in [*SETS, *ELSEWHERE]:
+    sets, unread = all_sets()
+    if unread:
+        late.append(dict(set="private", says="the passwords and settings of the servers", last="unknown",
+                         why=unread, key="private-list"))
+    for s in [*sets, *ELSEWHERE]:
         folder, limit = DEST / s["name"], s.get("max_age_h", MAX_AGE_H) * 3600
         newest = finished(folder)
-        copies = [(s["says"], when(newest[0]) if newest else None, ".last-error")]
+        copies = [(s["says"], when(newest[0]) if newest else None, ".last-error", limit)]
         if s.get("second"):
-            copies.append((s["says"] + " (the encrypted second copy)", moment(note(folder, ".second")), ".second-error"))
-        for says, at, errors in copies:
+            copies.append((s["says"] + " (the encrypted second copy)", moment(note(folder, ".second")), ".second-error", limit))
+        waiting = finished(OUTBOX / s["name"])
+        copies.append((s["says"] + " (the daily copy for the vaults)", when(waiting[0]) if waiting else None,
+                       ".vault-error", MAX_AGE_VAULT_H * 3600))
+        for says, at, errors, limit in copies:
             if at is None or now - at > limit:
                 late.append(dict(
                     set=s["name"], says=says, last=ago((now - at) / 3600) if at else "never",
@@ -567,7 +682,7 @@ def check():
         if told:
             alarm.unlink(missing_ok=True)
         said = said and told
-    every = len(SETS) + len(ELSEWHERE)
+    every = len(all_sets()[0]) + len(ELSEWHERE)
     log("%d of %d sets have a fresh copy" % (every - len({l["set"] for l in late}), every))
     if not said:
         log("NOT DELIVERED: Telegram did not take a message about the backups; the next check sends it again")
@@ -577,13 +692,15 @@ def check():
 
 def show():
     now = time.time()
-    for s in [*SETS, *ELSEWHERE]:
+    for s in [*all_sets()[0], *ELSEWHERE]:
         folder = DEST / s["name"]
         names = finished(folder)
         newest = "%5.1f h old, %s" % ((now - when(names[0])) / 3600, size((folder / names[0]).stat().st_size)) if names else "none"
         second = moment(note(folder, ".second"))
         extra = ", second copy %.1f h old" % ((now - second) / 3600) if second else ""
-        log("%-14s %3d copies, newest %s%s   %s" % (s["name"], len(names), newest, extra, note(folder, ".last-error")))
+        waiting = finished(OUTBOX / s["name"])
+        extra += ", for the vaults %.1f h old" % ((now - when(waiting[0])) / 3600) if waiting else ", none for the vaults"
+        log("%-16s %3d copies, newest %s%s   %s" % (s["name"], len(names), newest, extra, note(folder, ".last-error")))
     return 0
 
 

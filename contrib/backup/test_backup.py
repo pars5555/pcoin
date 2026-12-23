@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The backups: a finished copy is a good copy, and a missing one is told.
 
-    python3 test_backup.py [part ...]       parts: run second check vault
+    python3 test_backup.py [part ...]       parts: run second check vaults vault
 
 Linux only (flock, GNU tar, openssl). Nothing leaves this machine: `ssh` is a
 script that runs the command here, the notifier writes to a file, and every path
@@ -75,7 +75,9 @@ class Bench:
         conf = self.tmp / "vault.conf"
         conf.write_text("# a comment\nTG_TOKEN=x\nENC_PASS=\"%s\"   # quoted\n" % SECRET.replace("$", "\\$"))
         os.environ.update(FAKE=str(self.fake), PATH="%s:%s" % (self.tmp / "bin", ORIGINAL_PATH), BACKUP_DIR=str(self.dest),
-                          BACKUP_CONF=str(conf), PCOIN_NOTIFY=str(self.tmp / "bin" / "notify"), BACKUP_PAUSE="0")
+                          BACKUP_CONF=str(conf), PCOIN_NOTIFY=str(self.tmp / "bin" / "notify"), BACKUP_PAUSE="0",
+                          BACKUP_OUTBOX=str(self.tmp / "outbox"), BACKUP_PRIVATE=str(self.tmp / "private.json"))
+        (self.tmp / "private.json").write_text("[]")
         self.conf = conf
         loader = importlib.machinery.SourceFileLoader("backup_under_test", str(SRC / "pcoin-backup-pull"))
         loader.path_stats = lambda p: (_ for _ in ()).throw(OSError())      # leave no __pycache__ behind
@@ -101,7 +103,7 @@ class Bench:
                            "CREATE TABLE payouts (height INTEGER, miner TEXT, amount INTEGER, PRIMARY KEY (height, miner));"
                            "PRAGMA user_version = 7;")
         pool.executemany("INSERT INTO shares (at, miner) VALUES (?, ?)",
-                         [(now - 90000_000, "old")] * 40 + [(now - 3600_000, "new")] * 10)
+                         [(now - 100000_000, "old")] * 35 + [(now - 18000_000, "mid")] * 5 + [(now - 3600_000, "new")] * 10)
         pool.execute("DELETE FROM shares WHERE id = 50")                    # the counter is past the newest row
         pool.executemany("INSERT INTO blocks VALUES (?, ?)", [("aa", 1), ("bb", 2)])
         pool.executemany("INSERT INTO payouts VALUES (?, ?, ?)", [(1, "m1", 49 * 10**8), (2, "é", 2**53 + 1)])
@@ -117,7 +119,7 @@ class Bench:
             dict(name="exchange", says="the exchange", second=True, kind="sqlite", host="h1",
                  path="$(printf %%s \"%s/ledger.sqlite\")" % self.live, rows=("accounts",), grows=("ledger",)),
             dict(name="pool2", says="the second pool", kind="sqlite", host=None, path=str(self.live / "pool.sqlite"),
-                 last_day={"shares": "at"}, rows=("blocks", "payouts"), grows=("blocks",)),
+                 newest={"shares": ("at", 24)}, rows=("blocks", "payouts"), grows=("blocks",)),
             dict(name="wrap-desk", says="the wrap desk", kind="tar", host="h2", paths=rel + "/desk",
                  need=(rel + "/desk/requests.json",)),
             dict(name="labels", says="the labels", kind="json", host="h2", need=("fleet",),
@@ -186,7 +188,7 @@ def part_run(b):
 
     (b.tmp / "pool.sqlite").write_bytes(b.newest("pool2"))
     r = sqlite3.connect(b.tmp / "pool.sqlite")
-    check(r.execute("SELECT count(*), min(miner) FROM shares").fetchone() == (9, "new"), "the pool copy has the last day's shares only")
+    check(r.execute("SELECT count(*), min(miner) FROM shares").fetchone() == (14, "mid"), "the pool copy has the last day's shares only")
     check(r.execute("SELECT * FROM payouts ORDER BY height").fetchall() == [(1, "m1", 49 * 10**8), (2, "é", 2**53 + 1)],
           "and every payout, to the last digit")
     check(r.execute("SELECT seq FROM sqlite_sequence").fetchall() == [(50,)] and r.execute("PRAGMA user_version").fetchone() == (7,),
@@ -207,8 +209,9 @@ def part_run(b):
         check(rc == 0 and b.copies(name) == before[name] and why in b.error(name), "%s -> %s" % (what, b.error(name) or out[:300]))
         for s in b.m.SETS:
             if s["name"] != name:
-                check(b.copies(s["name"])[1:] == before[s["name"]][:len(b.copies(s["name"])) - 1] and not b.error(s["name"]),
-                      "   %s went on as usual" % s["name"])
+                now, was, error = b.copies(s["name"]), before[s["name"]], b.error(s["name"])
+                fine = now[1:] == was[:len(now) - 1] and not error
+                check(fine, "   %s went on as usual%s" % (s["name"], "" if fine else ": %s, now %s, before %s\n%s" % (error, now, was, out)))
             before[s["name"]] = b.copies(s["name"])
 
     good = (b.live / "desk/requests.json").read_text()
@@ -408,11 +411,12 @@ def part_check(b):
     check("the labels\n   last good copy: never" in "".join(b.sent()), "is the oldest there is")
     b.m.ELSEWHERE = [dict(name="market", says="the market", max_age_h=14)]
     b.go("run")
-    (b.dest / "market").mkdir()
+    (b.tmp / "outbox" / "market").mkdir()
     for hours, name, late in ((13, "market-%s.sql.gz.enc", False), (15, "market-%s.sql.gz.enc", True), (1, "market-%s.sql.gz.plain", True)):
         for f in (b.dest / "market").iterdir():
             f.unlink()
         (b.dest / "market" / (name % time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(time.time() - hours * 3600)))).write_text("x")
+        (b.tmp / "outbox" / "market" / ("market-%s.sql.gz.enc" % time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()))).write_text("x")
         b.go("check")
         check(("the market" in "".join(b.sent())) == late, "the other job's copy, %d h old, %s: %s" % (hours, name[10:], "told" if late else "fine"))
 
@@ -468,6 +472,111 @@ def part_check(b):
         docker.chmod(0o755)
         got = subprocess.run(["bash", "-c", 'printf %%s "%s"' % t.EXCHANGE_DB], capture_output=True, text=True).stdout
         check(got == want, "the exchange says %r: %s" % (says, got))
+
+
+def part_vaults(b):
+    print("the daily copy for the vaults")
+    box, word = b.tmp / "outbox", "a-password-of-a-service"
+    stamp = lambda days: time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(time.time() - days * 86400))
+    b.put("desk/service.conf", "TOKEN=%s\n" % word)
+    b.put("desk/coins.key", "the key that moves money")
+    private = [dict(name="desk", says="the desk", host="h2", paths="--exclude=%s/desk/coins.key %s/desk" % (b.rel, b.rel),
+                    need=[b.rel + "/desk/service.conf"])]
+    (b.tmp / "private.json").write_text(json.dumps(private))
+    b.m.ELSEWHERE = [dict(name="market", says="the market"),
+                     dict(name="pool", says="the main pool", for_vault=dict(host=None, newest={"shares": ("at", 3)}, rows=("blocks", "payouts")))]
+    for name, file, body in (("market", "market-%s.sql.gz.enc" % stamp(0), b"Salted__" + os.urandom(64)),
+                             ("pool", "pool-%s.sqlite.gz" % stamp(0), gzip.compress((b.live / "pool.sqlite").read_bytes()))):
+        (b.dest / name).mkdir(parents=True)
+        (b.dest / name / file).write_bytes(body)
+    b.put("desk/requests.json", '{"1": {"pcn": 5}}')
+    rc, out = b.go("run")
+    sets = ["exchange", "pool2", "wrap-desk", "labels", "private-desk", "market", "pool"]
+    check(rc == 0 and "FAIL" not in out and sorted(os.listdir(box)) == sorted(sets), "one folder a set: %s" % out.strip().replace("\n", " | ")[-300:])
+    files = {s: os.listdir(box / s) for s in sets if (box / s).exists()}
+    check(all(len(f) == 1 and f[0].endswith(".enc") and (box / s / f[0]).read_bytes()[:8] == b"Salted__" for s, f in files.items()), "one encrypted file in each")
+    check(all(oct(f.stat().st_mode)[-2:] == "00" for f in box.rglob("*")), "nobody but root may read them")
+
+    def opened(s):
+        r = subprocess.run("openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:ENC_PASS -in %s | gzip -dc" % (box / s / sorted(os.listdir(box / s))[-1]),
+                           shell=True, capture_output=True, env={**os.environ, "ENC_PASS": SECRET})
+        return r.stdout
+    check(opened("exchange") == b.newest("exchange") and opened("labels") == b.newest("labels"), "the command from the README opens it, and it is the same copy")
+    db = sqlite3.connect(":memory:")
+    db.deserialize(opened("pool"))
+    check(db.execute("SELECT count(*), min(miner) FROM shares").fetchone() == (9, "new") and db.execute("SELECT count(*) FROM payouts").fetchone() == (2,),
+          "of the main pool: the blocks, who is owed, and the shares of the last three hours")
+    check((box / "market" / files["market"][0]).read_bytes() == (b.dest / "market" / files["market"][0]).read_bytes(), "the market's is sealed already and goes as it is")
+    check(not list((b.dest / "pool").glob(".work*")), "nothing unpacked is left behind")
+
+    print("the servers' own passwords")
+    names = tarfile.open(fileobj=io.BytesIO(opened("private-desk"))).getnames()
+    check(b.rel + "/desk/service.conf" in names and not [n for n in names if n.endswith(("coins.key", ".bak-1"))], "the settings, without what is left out: %s" % names)
+
+    def readable():
+        found = []
+        for f in [*b.dest.rglob("*"), *box.rglob("*")]:
+            if f.is_file():
+                raw = f.read_bytes()
+                try:
+                    raw += gzip.decompress(raw)
+                except (OSError, EOFError):
+                    pass
+                if word.encode() in raw:
+                    found.append(f.parent.name)
+        return sorted(set(found))
+    check(all(n.endswith(".enc") for n in b.copies("private-desk")) and b.copies("private-desk"), "kept here only encrypted: %s" % b.copies("private-desk"))
+    # The wrap desk's own set takes that whole folder in this test, so there the word is expected.
+    check(readable() == ["wrap-desk"], "readable in no other place: %s" % readable())
+
+    print("once a day")
+    before = {s: sorted(os.listdir(box / s)) for s in sets}
+    time.sleep(1.1)
+    b.go("run")
+    check({s: sorted(os.listdir(box / s)) for s in sets} == before, "an hour later nothing is added")
+    for s in ("exchange", "pool"):
+        (box / s / before[s][0]).unlink()
+        for d in range(1, 9):
+            (box / s / re.sub(r"\d{8}T\d{6}Z", stamp(d), before[s][0])).write_bytes(b"Salted__old")
+    time.sleep(1.1)
+    b.go("run")
+    left = {s: sorted(os.listdir(box / s)) for s in ("exchange", "pool")}
+    check(all(3 <= len(v) <= 5 and stamp(0)[:8] in v[-1] and (box / s / v[-1]).stat().st_size > 100 for s, v in left.items()), "a new day adds one, and the oldest go: %s" % {s: len(v) for s, v in left.items()})
+
+    print("what cannot be sealed does not go")
+    good = b.conf.read_text()
+    b.conf.write_text("TG_TOKEN=x\n")
+    n, m = len(b.copies("private-desk")), len(b.copies("exchange"))
+    (box / "exchange" / left["exchange"][-1]).unlink()
+    time.sleep(1.1)
+    rc, out = b.go("run")
+    check(rc == 0 and len(b.copies("private-desk")) == n and "no ENC_PASS" in b.error("private-desk") and readable() == ["wrap-desk"], "no passphrase: the passwords are not copied at all")
+    check(len(b.copies("exchange")) == m + 1 and "no ENC_PASS" in b.error("exchange", ".vault-error"), "a ledger still is, but not for the vaults: %s" % b.error("exchange", ".vault-error"))
+    b.conf.write_text(good)
+    (b.dest / "market" / ("market-%s.sql.gz.enc" % stamp(-0.01))).write_text("INSERT INTO customers")
+    shutil.rmtree(box / "market")
+    b.go("run")
+    check(not os.listdir(box / "market") and "not encrypted" in b.error("market", ".vault-error"), "a readable file under a sealed name stays here: %s" % b.error("market", ".vault-error"))
+
+    print("the alarm")
+    b.go("check")
+    b.sent()
+    newest = sorted(os.listdir(box / "exchange"))[-1]
+    for n in os.listdir(box / "exchange"):
+        if n != newest:
+            (box / "exchange" / n).unlink()
+    (box / "exchange" / newest).rename(box / "exchange" / re.sub(r"\d{8}T\d{6}Z", stamp(1.3), newest))
+    b.m.note_failure(b.dest / "exchange", "it could not be sealed", ".vault-error")
+    b.go("check")
+    text = "".join(b.sent())
+    check("the exchange (the daily copy for the vaults)\n   last good copy: 31 hours ago\n   why: it could not be sealed" in text, "a day without one is told")
+    for text, what in (("", "is empty"), ("[{}]", "names nothing"), (None, "is gone")):
+        (b.tmp / "private.json").unlink(missing_ok=True) if text is None else (b.tmp / "private.json").write_text(text)
+        time.sleep(1.1)
+        rc, out = b.go("run")
+        b.go("check")
+        check(rc == 0 and "OK   exchange" in out and "FAIL the private sets" in out and "passwords and settings of the servers" in "".join(b.sent()),
+              "the list of private files %s: the rest is copied, and it is told" % what)
 
 
 VAULT_ANSWER = r'''#!/bin/bash
@@ -575,7 +684,7 @@ def part_vault(b):
 
 
 if __name__ == "__main__":
-    parts = sys.argv[1:] or ["run", "second", "check", "vault"]
+    parts = sys.argv[1:] or ["run", "second", "check", "vaults", "vault"]
     for p in parts:
         print("== %s" % p)
         tmp = tempfile.mkdtemp(prefix="backup-")

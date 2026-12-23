@@ -1,0 +1,12 @@
+[Unit]
+Description=The daily encrypted copies in the vault
+
+# After the backup server's first run of the day (00:40) and before the second vault
+# mirrors the first (04:17). There a drop-in sets 05:30 instead.
+[Timer]
+OnCalendar=*-*-* 03:20:00 UTC
+RandomizedDelaySec=300
+Persistent=true
+
+[Install]
+WantedBy=timers.target

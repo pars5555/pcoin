@@ -1,0 +1,16 @@
+[Unit]
+Description=The daily encrypted copies in the vault: fetch them and say when one is missing
+After=network-online.target
+Wants=network-online.target
+OnFailure=pcoin-alert@%n.service
+
+# On the second vault server, which mirrors the first, a drop-in replaces the job:
+#   [Service]
+#   ExecStart=
+#   ExecStart=/usr/local/bin/pcoin-vault-copies check
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/pcoin-vault-copies run
+TimeoutStartSec=40min
+Nice=10
+IOSchedulingClass=idle

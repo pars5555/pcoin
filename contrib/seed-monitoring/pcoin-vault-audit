@@ -28,6 +28,12 @@
 # one disk of one PC. Only the owner can pack it, because the passphrase is typed, so
 # the most a server can do is say that it is time. Said once, then every 14 days.
 #
+# AND WHETHER ANYTHING IN HERE CAN SIMPLY BE READ. A vault holds sealed files; one that
+# was put here unsealed is a set of keys lying open, and it looks like a good backup.
+# In our folders a file is sealed, or it is a document or a program without a key in it,
+# or its name is in $READABLE_OK. Any other is reported, by name only. Said once, again
+# when another one comes, and after 14 days.
+#
 # Exit 0: the check ran and whatever it found was delivered; a detected problem is an
 # alert, not a non-zero exit. Exit 2: the notifier did not take an alert, so OnFailure
 # has to speak instead. Exit 3 and above: the script itself broke.
@@ -44,6 +50,9 @@ BUNDLE="${BUNDLE:-$VAULT_DIR/pcoin-bundle.enc.json}"
 BUNDLE_MAX_DAYS="${BUNDLE_MAX_DAYS:-45}"
 BUNDLE_AGAIN_DAYS="${BUNDLE_AGAIN_DAYS:-14}"
 STATE="${VAULT_AUDIT_STATE:-/var/lib/pcoin-monitor/vault-bundle-told}"
+OUR_FOLDERS="${OUR_FOLDERS:-pcoin pcoin-custody aicontrol-pcn-custody}"      # beside $VAULT_DIR
+READABLE_OK="${READABLE_OK:-/etc/pcoin/vault-readable.conf}"                 # patterns, one a line, # why
+READABLE_STATE="${READABLE_STATE:-/var/lib/pcoin-monitor/vault-readable-told}"
 
 UNDELIVERED=0
 DRY_RUN=0
@@ -173,6 +182,65 @@ $HOW"
     then
         # Only after it was delivered: this file is what keeps it from being said again.
         mkdir -p "$(dirname "$STATE")" && printf '%s %s\n' "$NOW" "$MADE" > "$STATE.new" && mv "$STATE.new" "$STATE"
+    fi
+fi
+
+# ---------------------------------------------------------------------------
+# Is there a file in our folders that is not sealed and may hold keys?
+# ---------------------------------------------------------------------------
+KEY_SHAPES='BEGIN [A-Z ]*PRIVATE KEY|[0-9]{8,10}:AA[A-Za-z0-9_-]{33}|gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{40}|xprv[1-9A-HJ-NP-Za-km-z]{100}'
+mapfile -t OK_NAMES < <(sed -e 's/#.*//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' "$READABLE_OK" 2>/dev/null | grep -v '^$')
+OPEN=(); DOCS=(); SEEN=0
+allowed() {
+    local p
+    # shellcheck disable=SC2254      # a pattern is what it is
+    for p in ${OK_NAMES[@]+"${OK_NAMES[@]}"}; do case "$1" in $p) return 0 ;; esac; done
+    return 1
+}
+cd "$(dirname "$VAULT_DIR")" || exit 4
+for folder in $OUR_FOLDERS; do
+    if [ ! -d "$folder" ]; then
+        alert "vault audit cannot find a folder" "$folder is not in the vault on $(hostname), so nothing in it was checked."
+        continue
+    fi
+    while IFS= read -r -d '' f; do
+        SEEN=$((SEEN + 1)); start=''
+        case "$f" in
+            *.enc)       LC_ALL=C read -r -N 8 start < "$f" 2>/dev/null; [ "$start" = Salted__ ] && continue ;;
+            *.enc.json*) LC_ALL=C read -r -N 600 start < "$f" 2>/dev/null; case "$start" in *'"kdf"'*) continue ;; esac ;;
+        esac
+        allowed "$f" && continue
+        case "${f,,}" in
+            *secret*.md|*token*.md|*password*.md|*credential*.md) OPEN+=("$f") ;;
+            *.md|*.puml|*.mjs|*.js|*.py|*.ps1|*.sh|*.cpp|*.patch|*.html|*.css|*.service|*.timer) DOCS+=("$f") ;;
+            *.png|*.jpg|*.svg) ;;
+            *) OPEN+=("$f") ;;
+        esac
+    done < <(find "$folder" -type f -print0 | LC_ALL=C sort -z)
+done
+if [ "${#DOCS[@]}" -gt 0 ]; then
+    while IFS= read -r f; do OPEN+=("$f"); done < <(grep -lE "$KEY_SHAPES" -- "${DOCS[@]}")
+fi
+if [ "${#OPEN[@]}" -eq 0 ]; then
+    log "$SEEN files in our folders, none that can simply be read holds keys"
+    [ "$DRY_RUN" = "1" ] && printf 'OK: %d files looked at, nothing readable that may hold keys\n' "$SEEN"
+    [ "$DRY_RUN" = "1" ] || rm -f "$READABLE_STATE"
+else
+    LIST=$(printf '%s\n' "${OPEN[@]}")
+    SUM=$(printf '%s' "$LIST" | sha256sum | cut -c1-16)
+    TOLD=0; TOLD_FOR=''
+    [ -r "$READABLE_STATE" ] && read -r TOLD TOLD_FOR < "$READABLE_STATE"
+    case "$TOLD" in *[!0-9]*|'') TOLD=0 ;; esac
+    if [ "$TOLD_FOR" = "$SUM" ] && [ $(( NOW - TOLD )) -lt $(( BUNDLE_AGAIN_DAYS * 86400 )) ]; then
+        log "${#OPEN[@]} readable files, said on $(date -u -d "@$TOLD" +%F)"
+        [ "$DRY_RUN" = "1" ] && printf 'READABLE: %d files, already said\n' "${#OPEN[@]}"
+    elif alert "🟡 Files in the key vault that are not encrypted" \
+               "They may hold passwords or keys:
+$(printf '%s\n' "${OPEN[@]:0:20}" | sed 's/^/• /')$([ "${#OPEN[@]}" -gt 20 ] && printf '\n• and %d more' $(( ${#OPEN[@]} - 20 )))
+Customers affected: no. Whoever gets into one of the two vault servers can read them.
+What to do: put a sealed copy in their place and delete them. If there is nothing secret in one, add its name to $READABLE_OK on $(hostname)."
+    then
+        mkdir -p "$(dirname "$READABLE_STATE")" && printf '%s %s\n' "$NOW" "$SUM" > "$READABLE_STATE.new" && mv "$READABLE_STATE.new" "$READABLE_STATE"
     fi
 fi
 

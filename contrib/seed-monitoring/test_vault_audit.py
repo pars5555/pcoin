@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""pcoin-vault-audit: are the sealed keys there, and is the credentials bundle old?
+"""pcoin-vault-audit: are the sealed keys there, is the credentials bundle old, and can
+anything in the vault simply be read?
 
     python test_vault_audit.py
 
@@ -21,6 +22,7 @@ SCRIPT = os.path.join(os.path.abspath(os.environ.get("SEEDMON_DIR") or HERE), "p
 FAILS = []
 DAY = 86400
 NOW = 1798000000
+SEALED = '{"v": 1, "kdf": "scrypt", "ct": "AAAA"}'
 
 
 def check(cond, what):
@@ -39,7 +41,10 @@ class World:
         os.makedirs(os.path.join(self.dir, "bin"))
         self.write("rails.conf", "# made-up rails\nalpha\nbeta   # with a comment\n\n")
         for r in ("alpha", "beta"):
-            self.write("vault/%s-seed.enc.json" % r, "{}")
+            self.write("vault/%s-seed.enc.json" % r, SEALED)
+        os.makedirs(os.path.join(self.dir, "more"))
+        self.write("more/README.md", "how to open them\n")
+        self.write("more/copy.tar.gz.enc", "Salted__xxxxxxxx")
         self.bundle(10)
         self.write("bin/notify", '#!/bin/bash\nprintf \'%s\\n%s\\n=====\\n\' "$1" "$2" >> "$FAKE/sent"\n'
                                  'exit "$(cat "$FAKE/notify-rc" 2>/dev/null || echo 0)"\n')
@@ -63,7 +68,7 @@ class World:
             return ""
 
     def bundle(self, days, now=NOW):
-        self.write("vault/pcoin-bundle.enc.json", "{}")
+        self.write("vault/pcoin-bundle.enc.json", SEALED)
         t = now - days * DAY
         os.utime(self.path("vault/pcoin-bundle.enc.json"), (t, t))
 
@@ -71,6 +76,7 @@ class World:
         fwd = self.dir.replace("\\", "/")
         e = dict(os.environ, FAKE=fwd, NOTIFY=fwd + "/bin/notify", VAULT_DIR=fwd + "/vault",
                  MANIFEST=fwd + "/rails.conf", VAULT_AUDIT_STATE=fwd + "/state/told", NOW=str(now),
+                 OUR_FOLDERS="vault more", READABLE_OK=fwd + "/readable.conf", READABLE_STATE=fwd + "/state/readable",
                  PATH=os.path.join(self.dir, "bin") + os.pathsep + os.environ["PATH"], **env)
         before = len(self.messages())
         r = subprocess.run([shutil.which("bash") or "bash", SCRIPT, *args], env=e, capture_output=True,
@@ -105,11 +111,11 @@ def complete(w):
 def rails(w):
     """missing, unlisted and empty seeds"""
     os.unlink(w.path("vault/beta-seed.enc.json"))
-    w.write("vault/gamma-seed.enc.json", "{}")
+    w.write("vault/gamma-seed.enc.json", SEALED)
     w.write("vault/alpha-seed.enc.json", "")
     w.run()
     text = "".join(w.new)
-    check(len(w.new) == 3, "three messages (%d)" % len(w.new))
+    check(len(w.new) == 4, "four messages, the last because an empty file is not sealed either (%d)" % len(w.new))
     check("NOT in the vault" in text and "beta" in text, "the missing one")
     check("EMPTY" in text and "alpha" in text, "the empty one")
     check("stale" in text and "gamma" in text, "the one nobody listed")
@@ -174,7 +180,7 @@ def no_bundle(w):
     check(len(w.new) == 1 and "missing" in w.new[0], "said")
     w.write("vault/pcoin-bundle.enc.json", "")
     w.run()
-    check(len(w.new) == 1 and "missing" in w.new[0], "an empty file is not a bundle")
+    check(len(w.new) == 2 and "missing" in w.new[0], "an empty file is not a bundle")
 
 
 def broken_state(w):
@@ -204,8 +210,54 @@ def not_configured(w):
     check(w.rc == 2, "exit 2 when it could not be delivered (%s)" % w.rc)
 
 
+def readable(w):
+    """a file that is not sealed and may hold keys"""
+    w.write("more/project-backup.tar.gz", "not sealed")
+    w.write("more/API-TOKENS.md", "one, two\n")
+    w.write("more/notes.md", "-----BEGIN " + "OPENSSH PRIVATE KEY" + "-----\n")
+    w.write("more/later.tar.gz.enc", "SQLite format 3")
+    w.run()
+    m = "".join(w.new)
+    check(len(w.new) == 1 and w.rc == 0, "one message (%d, exit %s) %s" % (len(w.new), w.rc, w.out[-200:]))
+    check(all("• more/" + n in m for n in ("project-backup.tar.gz", "API-TOKENS.md", "notes.md", "later.tar.gz.enc")),
+          "an archive, a name that says it, a document with a key in it, and one that is only called sealed")
+    check("README" not in m and "alpha" not in m and "copy.tar" not in m and "What to do:" in m, "and nothing else")
+    w.run(now=NOW + DAY)
+    check(not w.new and w.rc == 0, "not again the next day")
+    w.write("more/database.txt", "x")
+    w.run(now=NOW + 2 * DAY)
+    check(len(w.new) == 1 and "database.txt" in w.new[0], "another one is news")
+    w.run(now=NOW + 15 * DAY)
+    check(not w.new, "13 days later: quiet")
+    w.run(now=NOW + 16 * DAY)
+    check(len(w.new) == 1, "14 days later: again")
+    w.write("readable.conf", "# looked at\nmore/*.tar.gz   # an old release\nmore/API-TOKENS.md\nmore/database.txt\nmore/later*\n")
+    w.run(now=NOW + 17 * DAY)
+    check(len(w.new) == 1 and "notes.md" in w.new[0] and "project" not in w.new[0], "what is on the list is not reported")
+    os.unlink(w.path("more/notes.md"))
+    w.run(now=NOW + 18 * DAY)
+    check(not w.new and w.read("state/readable") == "" and "none that can simply be read" in w.read("log"), "all gone: forgotten")
+
+
+def readable_not_delivered(w):
+    """the notifier refuses that message"""
+    w.write("more/database.txt", "x")
+    w.write("notify-rc", "1")
+    w.run()
+    check(w.rc == 2 and w.read("state/readable") == "", "exit 2, and not written down as said")
+    w.write("notify-rc", "0")
+    w.run(now=NOW + DAY)
+    check(len(w.new) == 1 and w.rc == 0, "the next run says it")
+    w.write("more/other.txt", "x")
+    w.run("--dry-run", now=NOW + 2 * DAY)
+    check(not w.new and "WOULD ALERT" in w.out and "other.txt" in w.out, "--dry-run only prints")
+    shutil.rmtree(w.path("more"))
+    w.run(now=NOW + 2 * DAY)
+    check(len(w.new) == 1 and "more is not in the vault" in w.new[0], "a folder that is gone is not 'nothing to check'")
+
+
 for f in (complete, rails, old_bundle, limit, packed_again, not_delivered, no_bundle, broken_state, dry_run,
-          not_configured):
+          not_configured, readable, readable_not_delivered):
     world(f)
 print()
 if FAILS:

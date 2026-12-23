@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+# The daily encrypted copies in the two vaults: fetch them, and say when one is missing.
+#
+#   pcoin-vault-copies run      on the first vault server: fetch, thin out, check
+#   pcoin-vault-copies check    on the second, which mirrors the first: only check
+#   pcoin-vault-copies list     how many copies there are of each set, how old, how big
+#
+# The backup server puts one encrypted copy a day of every set into its outbox
+# (pcoin-backup-pull). THIS HOST FETCHES THEM, with a key that can only read that
+# folder. Nothing can be pushed in here, and a copy that has arrived is never replaced.
+# Whoever breaks into the backup server cannot change or delete what is here.
+#
+# ONLY ENCRYPTED FILES STAY. One that does not begin the way openssl begins an
+# encrypted file is removed again and reported.
+#
+# KEPT are all copies of the last 60 days, and after that the first of each month.
+#
+# A SET THAT STOPS ARRIVING IS TOLD: every folder here must have a copy younger than
+# two days. A set that was given up on purpose: rename its folder to <set>.retired.
+#
+# How to open a copy: README.md beside this file.
+#
+# EXIT CODES: 0 = done, and whoever has to know was told. 2 = there was something to
+# say and it could not be delivered. 1 = this script broke, or it is not configured.
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+CONF = os.environ.get("VAULT_COPIES_CONF", "/etc/pcoin/vault-copies.json")     # dir, name; to fetch also from, key
+STATE = Path(os.environ.get("VAULT_COPIES_STATE", "/var/lib/pcoin-monitor/vault-copies-told"))
+NOTIFY = os.environ.get("PCOIN_NOTIFY", "/usr/local/bin/pcoin-notify")
+MAX_AGE_H = 50
+KEEP_DAYS, KEEP_AT_LEAST = 60, 30
+NAME = re.compile(r"[a-z0-9-]+-(\d{8}T\d{6}Z)\.(?:sqlite|tar|json|sql)\.gz\.enc")
+
+
+def log(*words):
+    print(*words, flush=True)
+
+
+def when(name):
+    m = NAME.fullmatch(name)
+    try:
+        return datetime.strptime(m.group(1), "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc).timestamp() if m else None
+    except ValueError:
+        return None
+
+
+def sets(top):
+    """{set: [names of its copies, newest first]}"""
+    try:
+        folders = sorted(e.name for e in os.scandir(top) if e.is_dir(follow_symlinks=False) and not e.name.endswith(".retired"))
+    except FileNotFoundError:
+        return {}
+    return {f: sorted((n for n in os.listdir(top / f) if when(n)), key=when, reverse=True) for f in folders}
+
+
+def fetch(c, top):
+    """Why it did not work, or ""."""
+    top.mkdir(mode=0o700, parents=True, exist_ok=True)
+    had = {(s, n) for s, names in sets(top).items() for n in names}
+    ssh = "ssh -i %s -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=20 -o StrictHostKeyChecking=accept-new" % c["key"]
+    try:
+        r = subprocess.run(["rsync", "-rt", "--ignore-existing", "--chmod=D700,F600", "--include=*/", "--include=*.enc", "--exclude=*",
+                            "--timeout=120", "-e", ssh, c["from"] + ":/", str(top) + "/"],
+                           capture_output=True, timeout=1500, text=True, errors="replace")
+        lines = [l for l in r.stderr.strip().splitlines() if l.strip() and not l.startswith("**")]
+        why = "" if r.returncode == 0 else "rsync stopped with code %d: %s" % (r.returncode, lines[0][:200] if lines else "it gave no reason")
+    except (OSError, subprocess.TimeoutExpired) as e:
+        why = "rsync did not finish: %s" % type(e).__name__
+    new = [(s, n) for s, names in sets(top).items() for n in names if (s, n) not in had]
+    readable = []
+    for s, n in new:
+        with open(top / s / n, "rb") as fh:
+            sealed = fh.read(8) == b"Salted__"
+        if not sealed:
+            (top / s / n).unlink()
+            readable.append(n)
+    log("%d new copies" % (len(new) - len(readable)) + (", FAIL " + why if why else ""))
+    if readable:
+        log("REMOVED, not encrypted: " + ", ".join(readable))
+        why = ("; ".join([why, "these arrived without encryption and were removed again: " + ", ".join(readable)])).strip("; ")
+    return why
+
+
+def not_needed(names, now):
+    """Older than KEEP_DAYS and not the first of its month. Never the last ones there are."""
+    first = {}
+    for n in names:                             # newest first, so the last one written is the first of the month
+        first[time.strftime("%Y%m", time.gmtime(when(n)))] = n
+    return [n for n in names[KEEP_AT_LEAST:] if now - when(n) > KEEP_DAYS * 86400 and n not in first.values()]
+
+
+def ago(at, now):
+    h = (now - at) / 3600
+    return "%d hours old" % h if h < 72 else "%d days old" % (h // 24)
+
+
+def tell(subject, body, key):
+    try:
+        return subprocess.run([NOTIFY, subject, body], timeout=60, env={**os.environ, "ALERT_KEY": key},
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def check(c, top, why):
+    now, here = time.time(), sets(top)
+    late = {s: names for s, names in here.items() if not names or now - when(names[0]) > MAX_AGE_H * 3600}
+    lines = ["• %s: newest copy %s" % (s, ago(when(n[0]), now)) if n else "• %s: no copy at all" % s for s, n in late.items()]
+    if not here:
+        lines = ["• everything: there is not one copy here"]
+    # A failed night is written down and costs nothing yet; readable files are told at once.
+    if lines or "without encryption" in why:
+        reason = why or ("the backup server had nothing newer" if c.get("from") else
+                         "the first vault had nothing newer, or the nightly mirror did not run (/var/log/vault-mirror.log)")
+        for l in lines:
+            log("LATE " + l[2:])
+        told = tell("🟡 Copies in the %s are missing" % c["name"],
+                    "Every night the %s gets one encrypted copy of each PCoin database and of the servers' settings.\n%s\nWhy: %s.\n"
+                    "Customers affected: no. The hourly backups are a separate thing.\n"
+                    "What to do: on the backup server run `pcoin-backup-pull list`. If it shows fresh copies for the vaults, run"
+                    " `pcoin-vault-copies %s` here and read what it says.\n—\ntech: %s:%s"
+                    % (c["name"], "\n".join(lines) or "• a copy came in readable and was removed", reason,
+                       "run" if c.get("from") else "check", socket.gethostname(), top),
+                    "vault-copies %s %s" % (c["name"], " ".join("%s@%s" % (s, n[0] if n else 0) for s, n in late.items()) or "readable"))
+        if told:
+            STATE.parent.mkdir(parents=True, exist_ok=True)
+            STATE.write_text("told\n")
+        return told
+    log("%d sets, all with a copy from the last two days%s" % (len(here), " (tonight: %s)" % why if why else ""))
+    if STATE.exists():
+        if not tell("🟢 The copies in the %s are complete again" % c["name"], "Customers affected: no.\nWhat to do: nothing.",
+                    "vault-copies-fine %s %d" % (c["name"], STATE.stat().st_mtime)):
+            return False
+        STATE.unlink()
+    return True
+
+
+def main(job):
+    try:
+        with open(CONF, encoding="utf-8") as fh:
+            c = json.load(fh)
+        for k in ("dir", "name", *(("from", "key") if job == "run" else ())):
+            c[k] + ""                           # there, and text
+        top = Path(c["dir"])
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        log("NOT CONFIGURED: %s (%s)" % (CONF, type(e).__name__))
+        return 1
+    if job == "list":
+        for s, names in sets(top).items():
+            size = sum((top / s / n).stat().st_size for n in names)
+            log("%-18s %3d copies, %6.1f MB, newest %s" % (s, len(names), size / 1e6, ago(when(names[0]), time.time()) if names else "none"))
+        return 0
+    why = ""
+    if job == "run":
+        why = fetch(c, top)
+        for s, names in sets(top).items():
+            for n in not_needed(names, time.time()):
+                (top / s / n).unlink()
+    if check(c, top, why):
+        return 0
+    log("NOT DELIVERED: Telegram did not take the message; the next run sends it again")
+    return 2
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="replace")
+    if len(sys.argv) != 2 or sys.argv[1] not in ("run", "check", "list"):
+        print("usage: pcoin-vault-copies run|check|list", file=sys.stderr)
+        sys.exit(1)
+    sys.exit(main(sys.argv[1]))
