@@ -118,10 +118,20 @@ export function exchangeSection({ base, creds, actor, sendLogPath = null,
     const [r, h] = await Promise.all([call('GET', '/admin/api/overview'), call('GET', '/admin/api/house')]);
     if (!ok(r)) return unknown('the overview', r);
     const hb = ok(h) ? h.json : null;
+    // What the bots quote and why (exchange lib/bots.mjs houseQuotes). Absent while
+    // bot_quote_mode is 'index': then both quote off the PCN index.
+    const hq = r.json.lastBots?.result?.quotes ?? null;
+    const usd6 = (m) => (m === null || m === undefined || !Number.isFinite(Number(m)) ? 'unknown' : `$${(Number(m) / 1e6).toFixed(6)}`);
+    const WHY = {
+      people: 'by the average', index: 'by the PCN index: nobody offers PCN',
+      limit_paid: 'at the limit: 10% above what our bots paid on average in 30 days', limit_own_bid: 'at the limit: 5% above our own bid',
+    };
+    const quotesRow = !hq ? '' : `<tr><td>Prices now</td><td>buys at <b>${esc(usd6(hq.bidMicro))}</b> (${esc(WHY[hq.bidBy] ?? hq.bidBy)}) · sells at <b>${esc(usd6(hq.askMicro))}</b> (${esc(WHY[hq.askBy] ?? hq.askBy)}).
+          ${hq.averageMicro === null ? '' : `Average of the cheapest $${esc((Number(hq.offeredMicro) / 1e6).toFixed(2))} that people offer: ${esc(usd6(hq.averageMicro))}, from ${esc(hq.orders)} order(s).`}</td></tr>`;
     const houseCard = !hb
       ? `<div class="card"><h2>House bots</h2><p class="bad"><b>UNKNOWN</b> — could not read the house accounts: ${esc(h.reason || (h.json && h.json.error) || `HTTP ${h.status}`)}</p></div>`
       : `<div class="card"><h2>House bots</h2><table>
-        <tr><td style="width:40%">Ask bot PCN — what it can sell</td><td><b>${esc(hb.ask.pcn.available)}</b> available · ${esc(hb.ask.pcn.locked)} in orders</td></tr>
+        ${quotesRow}<tr><td style="width:40%">Ask bot PCN — what it can sell</td><td><b>${esc(hb.ask.pcn.available)}</b> available · ${esc(hb.ask.pcn.locked)} in orders</td></tr>
         <tr><td>Ask bot deposit address</td><td>${hb.ask.depositAddress ? mono(hb.ask.depositAddress) : form('house_address', '', 'Show the ask bot deposit address')}</td></tr>
         <tr><td>Bid bot USD — negative is what its purchases owe</td><td>${esc(hb.bid.usd.available)} · ${esc(hb.bid.usd.locked)} in orders</td></tr>
         <tr><td>Bid bot PCN bought</td><td>${esc(hb.bid.pcn.available)}</td></tr>

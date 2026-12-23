@@ -291,9 +291,9 @@ function indexPage(d, { p, s, pool, credit }) {
      railsOnIndex
        ? '= the index. <code>/credit-rate</code> answers 503 while the index is unknown or stale, and every rail holds.'
        : '<b class="bad">not the index yet</b> (useIndex is 0): the legacy walk still sets it.'],
-    ['Exchange house bots', 'ask index + 3% · bid index − 30%',
-     'Ask up to $120 a day; bid up to $50 a day in five $10 rounds (00:00, 04:48, 09:36, 14:24, 19:12 UTC). '
-     + 'House fills never count toward the index. Live state: the Exchange page.'],
+    ['Exchange house bots', 'sell: average + 30% · buy: average − 30%',
+     'The average price of the cheapest $50 of PCN that people offer on the exchange (since 2026-12-23), not the index. '
+     + 'They sell up to $100 a day and buy up to $50 a day. House fills never count toward the index. Live prices and limits: the Exchange page.'],
     ['Keeper (wPCN pool)', USD(pool, 8),
      'Held within its dead band (3%) of the index in BOTH directions when <code>anchor_index</code> is on, every '
      + 'minute, at most $10 / 400 wPCN a run and $50 / 2,000 wPCN a day. The pool is NOT an input to the price. '
