@@ -38,7 +38,7 @@ param(
     # and the install aborts on a mismatch, so a forgotten bump here breaks
     # every new install rather than failing quietly.
     [string]$Version = '1.5.1',
-    [string]$Sha256 = '8526bc9f0aecc4d480e73473003ca17f7acac729d764482257cb37f8daa80341',
+    [string]$Sha256 = 'fdf59b082dab59c4522d99f86315304bb46cd85f71ada306d6b51650a9cb74bd',
     # All three seeds, not just one. The node also carries them compiled in as
     # of v1.2.1, so this is belt and braces rather than the only route in.
     [string[]]$AddNode = @('35.239.156.16:9444', '178.105.3.51:9444', '152.53.171.190:9444'),
