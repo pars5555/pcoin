@@ -74,6 +74,7 @@
 #include <ranges>
 #include <span>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <tuple>
 #include <utility>
@@ -4213,7 +4214,13 @@ bool HasValidProofOfWork(const std::vector<CBlockHeader>& headers, const Consens
     std::vector<std::thread> threads;
     threads.reserve(num_threads - 1);
     for (size_t t{1}; t < num_threads; ++t) {
-        threads.emplace_back(worker);
+        try {
+            threads.emplace_back(worker);
+        } catch (const std::system_error&) {
+            // The system has no thread to spare. Whoever is running does the work, only slower;
+            // letting this through would destroy joinable threads, which ends the process.
+            break;
+        }
     }
     worker();
     for (auto& th : threads) {

@@ -55,7 +55,7 @@ static std::string FormatVersion(int nVersion)
 
 std::string FormatFullVersion()
 {
-    static const std::string CLIENT_BUILD(BUILD_DESC BUILD_SUFFIX);
+    static const std::string CLIENT_BUILD(BUILD_DESC BUILD_SUFFIX " (PCoin release v" PCOIN_RELEASE ")");
     return CLIENT_BUILD;
 }
 

@@ -17,13 +17,13 @@ class UacommentTest(BitcoinTestFramework):
         self.setup_clean_chain = True
 
     def run_test(self):
-        self.log.info("test multiple -uacomment")
-        test_uacomment = self.nodes[0].getnetworkinfo()["subversion"][-12:-1]
-        assert_equal(test_uacomment, "(testnode0)")
+        self.log.info("test the PCoin release and multiple -uacomment")
+        subversion = self.nodes[0].getnetworkinfo()["subversion"]
+        assert re.fullmatch(r"/PCoin:[0-9.]+\(v[0-9]+\.[0-9]+\.[0-9]+; testnode0\)/", subversion), subversion
 
         self.restart_node(0, ["-uacomment=foo"])
-        foo_uacomment = self.nodes[0].getnetworkinfo()["subversion"][-17:-1]
-        assert_equal(foo_uacomment, "(testnode0; foo)")
+        foo_uacomment = self.nodes[0].getnetworkinfo()["subversion"][-18:-1]
+        assert_equal(foo_uacomment, " testnode0; foo)")
 
         self.log.info("test -uacomment max length")
         self.stop_node(0)

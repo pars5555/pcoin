@@ -18,6 +18,14 @@
 #define COPYRIGHT_STR "2009-" STRINGIZE(COPYRIGHT_YEAR) " " COPYRIGHT_HOLDERS_FINAL
 
 /**
+ * The PCoin release this node belongs to. CLIENT_VERSION is the version of Bitcoin Core underneath
+ * and stays the same over many releases. Every node tells it to its peers ("/PCoin:29.4.0(v1.5.1)/"),
+ * so that before a soft fork one can count who has upgraded. RAISE IT WITH EVERY RELEASE THAT HAS A
+ * NEW NODE; contrib/linux-deb/build-deb.sh and contrib/windows-tray/pack-win64.py refuse an old one.
+ */
+#define PCOIN_RELEASE "1.5.1"
+
+/**
  * bitcoind-res.rc includes this file, but it cannot cope with real c++ code.
  * WINDRES_PREPROC is defined to indicate that its pre-processor is running.
  * Anything other than a define should be guarded below.
