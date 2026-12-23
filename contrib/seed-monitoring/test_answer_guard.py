@@ -142,7 +142,7 @@ check(H("How do I install the Windows miner?", "Open PowerShell and paste: irm h
       "a plain how-to answer is not held")
 check(H("I'm having trouble holding peers on one PC.", "Allow PCoin through Windows Firewall and restart.", "medium", None, {}) == [],
       "medium confidence troubleshooting is NOT held")
-check(H("When is my withdrawal paid?", "Withdrawals are sent by hand within 48 hours of the request.", "high", None, {}) == [],
+check(H("When is my withdrawal paid?", "Withdrawals are sent by hand, at the weekend only.", "high", None, {}) == [],
       "standard withdrawal timing FAQ is NOT held")
 check(H("any updates on Exchanges yet?", "The pinned Road to exchange listing post in @PCoinPCN counts every $20+ purchase toward 1,000.", "high", None, {}) == [],
       "official listing counter FAQ is NOT held")
