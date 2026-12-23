@@ -330,6 +330,21 @@ function holdsClaim(req, key) {
   return Boolean(t) && verifySigned(t, CLAIM_KEY) === `claim:${key}`;
 }
 
+// THE SIGN-IN WORD. /signin gives this browser a random word, and the same word is
+// in the address market.pc.am sends the person back to; /sso opens a session only
+// where the two are the same. Without it a stranger could sign in at the market as
+// THEMSELVES, keep the link that comes back and have somebody else open it: that
+// person would then make their wraps inside the stranger's account. `__Host-` means
+// no other *.pc.am site can plant the cookie.
+const WORD_COOKIE = '__Host-wd_signin';
+const WORD = /^[A-Za-z0-9_-]{16,64}$/;
+const WORD_SECONDS = 86400;       // a new account opens the emailed link in between
+const wordCookie = (word, maxAge) => `${WORD_COOKIE}=${word}; Path=/; Max-Age=${maxAge}; HttpOnly; Secure; SameSite=Lax`;
+function sameWord(a, b) {
+  if (!WORD.test(a || '') || !WORD.test(b || '') || a.length !== b.length) return false;
+  return timingSafeEqual(Buffer.from(a), Buffer.from(b));
+}
+
 function sessionOf(req) {
   if (!SSO_ON) return null;
   const t = cookieValue(req, 'wd');
@@ -980,8 +995,9 @@ const NAV = [['/', 'Wrap'], ['/redeem', 'Redeem'], ['/proof', 'Proof'], ['/faq',
 
 const LOGO = `<svg width="26" height="26" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#161b22"/><path d="M16 5 L18.4 13.6 L27 16 L18.4 18.4 L16 27 L13.6 18.4 L5 16 L13.6 13.6 Z" fill="#2dd4bf"/></svg>`;
 
-// Sign-in goes through market.pc.am, which owns the accounts and the captcha.
-const SIGNIN = `${SSO_START}?return=${encodeURIComponent('https://wrapdesk.pc.am/sso')}`;
+// Sign-in goes through market.pc.am, which owns the accounts and the captcha. Every
+// link goes to /signin here first: that is where the browser gets its word.
+const SIGNIN = '/signin';
 
 const short = (s) => (s && s.length > 14 ? `${s.slice(0, 6)}…${s.slice(-4)}` : String(s || ''));
 
@@ -2140,8 +2156,7 @@ createServer((req, res) => viewer.run({ acct: accountOf(req), ev: accountVerifie
       // thing they need to do, rather than being told they are unauthorised.
       if (!who) {
         if (!SSO_ON) return send(503, await home('<p class="err">Sign-in is not configured on this desk.</p>'));
-        res.writeHead(302, { Location: SSO_START + '?return=' +
-          encodeURIComponent('https://wrapdesk.pc.am/sso?next=/my') });
+        res.writeHead(302, { Location: `${SIGNIN}?next=/my` });
         return res.end();
       }
       // Everything an account has wrapped now lives on the Wrap tab.
@@ -2155,15 +2170,30 @@ createServer((req, res) => viewer.run({ acct: accountOf(req), ev: accountVerifie
 
     // ── allocate (or return) a deposit address ──────────────────────────────
     // ---- sign in / out via market.pc.am ----
+    if (isGet && p === '/signin') {
+      if (!SSO_ON) return send(503, await home('<p class="err">Sign-in is not configured on this desk.</p>'));
+      // A word this browser already holds is used again: with a new one, a sign-in
+      // still open in another tab would be refused when it came back.
+      const held = cookieValue(req, WORD_COOKIE);
+      const word = WORD.test(held || '') ? held : randomBytes(24).toString('base64url');
+      const back = `https://wrapdesk.pc.am/sso?state=${word}` + (url.searchParams.get('next') === '/my' ? '&next=/my' : '');
+      res.writeHead(302, { Location: `${SSO_START}?return=${encodeURIComponent(back)}`,
+        'Set-Cookie': wordCookie(word, WORD_SECONDS), 'Cache-Control': 'no-store' });
+      return res.end();
+    }
     if (p === '/sso') {
       if (!SSO_ON) return send(503, await home('<p class="err">Sign-in is not configured on this desk.</p>'));
+      if (!sameWord(cookieValue(req, WORD_COOKIE), url.searchParams.get('state'))) {
+        return send(400, await home(`<p class="err">This sign-in was not started in this browser, or it was left
+          open for more than a day. Please <a href="${SIGNIN}">sign in again</a>.</p>`));
+      }
       const tok = parseSigned(url.searchParams.get('sso') || '', SSO_SECRET);
       const who = tok ? tok.email : null;
       if (!who) {
         // Expired is the common case (the token lives 120 seconds) and is
         // deliberately indistinguishable from forged here. Say what to do, not
         // which of the two it was.
-        return send(400, await home('<p class="err">That sign-in link is no longer valid. Please start again from market.pc.am.</p>'));
+        return send(400, await home(`<p class="err">That sign-in link is no longer valid. Please <a href="${SIGNIN}">sign in again</a>.</p>`));
       }
       // Where to land. An ALLOW-LIST of three literal paths, not "any path
       // starting with /" and certainly not the raw parameter: a redirect
@@ -2176,7 +2206,9 @@ createServer((req, res) => viewer.run({ acct: accountOf(req), ev: accountVerifie
       const dest = NEXT_OK.includes(nxt) ? nxt : '/';
       res.writeHead(302, {
         Location: dest,
-        'Set-Cookie': `wd=${encodeURIComponent(signSession(who, tok.ev))}; Path=/; Max-Age=${7 * 86400}; HttpOnly; Secure; SameSite=Lax`,
+        'Set-Cookie': [`wd=${encodeURIComponent(signSession(who, tok.ev))}; Path=/; Max-Age=${7 * 86400}; HttpOnly; Secure; SameSite=Lax`,
+          wordCookie('', 0)],
+        'Cache-Control': 'no-store',
       });
       return res.end();
     }
@@ -2312,7 +2344,7 @@ createServer((req, res) => viewer.run({ acct: accountOf(req), ev: accountVerifie
         // second to discover the first.
         if (REQUIRE_ACCOUNT && !acct) {
           return send(403, await home(`<p class="err">This desk now needs a
-            <a href="${SSO_START}?return=https%3A%2F%2Fwrapdesk.pc.am%2Fsso">market.pc.am
+            <a href="${SIGNIN}">market.pc.am
             account</a> &mdash; the same one you use for the market and the exchange.
             Signing in gives you <b>${ACCOUNT_MONTHLY_PCN} PCN a month</b> instead of
             ${PER_PERSON} PCN, and lets you see every wrap you have ever made
@@ -2324,7 +2356,7 @@ createServer((req, res) => viewer.run({ acct: accountOf(req), ev: accountVerifie
             Every account now confirms its email address before wrapping. Open
             <a href="https://market.pc.am">market.pc.am</a>, press <b>Send confirmation
             email</b>, and click the link in that email. Then
-            <a href="${SSO_START}?return=https%3A%2F%2Fwrapdesk.pc.am%2Fsso">sign in here
+            <a href="${SIGNIN}">sign in here
             again</a> and wrap. Nothing you have already sent is affected.</p>`));
         }
         if (acct) {

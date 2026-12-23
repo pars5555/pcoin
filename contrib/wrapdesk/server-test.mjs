@@ -155,6 +155,49 @@ await Promise.all([
     await s.stop();
   }]),
 
+  section('a sign-in belongs to the browser that started it', [async (ok) => {
+    const s = await start();
+    const head = (r, name) => (new RegExp(`^${name}: (.*)$`, 'im').exec(r.body.split('\r\n\r\n')[0]) || [])[1] || '';
+    const cookies = (r) => [...r.body.split('\r\n\r\n')[0].matchAll(/^set-cookie: (.*)$/gim)].map((m) => m[1]);
+    const wordOf = (r) => (/^__Host-wd_signin=([^;]*)/.exec(cookies(r).find((c) => c.startsWith('__Host-')) || '') || [])[1];
+    const token = (email) => { const v = `v2|${email}|1|${Date.now() + 100_000}`;
+      return encodeURIComponent(`${v}.${createHmac('sha256', SSO).update(v).digest('hex')}`); };
+
+    const go = await s.get('/signin');
+    const word = wordOf(go);
+    const to = new URL(head(go, 'location') || 'http://none');
+    ok('the desk gives a word and the market is asked to send it back', [go.status, to.origin + to.pathname, to.searchParams.get('return')],
+      [302, 'https://market.pc.am/sso/wrapdesk', `https://wrapdesk.pc.am/sso?state=${word}`]);
+    ok('the cookie is one no other pc.am site can set', cookies(go), [`__Host-wd_signin=${word}; Path=/; Max-Age=86400; HttpOnly; Secure; SameSite=Lax`]);
+    ok('it is never cached, and another browser gets another word', [head(go, 'cache-control'), /^[\w-]{32}$/.test(word), wordOf(await s.get('/signin')) !== word], ['no-store', true, true]);
+    ok('a second tab keeps the word', wordOf(await s.get('/signin', { Cookie: `__Host-wd_signin=${word}` })), word);
+    ok('a word that is not ours is not carried on', [wordOf(await s.get('/signin', { Cookie: '__Host-wd_signin=%0d%0aX-Bad:%20yes-it-is' }))?.length, wordOf(await s.get('/signin', { Cookie: '__Host-wd_signin=%' }))?.length], [32, 32]);
+    const my = await s.get('/my');
+    ok('My wraps, signed out: the same way in', [my.status, head(my, 'location')], [302, '/signin?next=/my']);
+    ok('and it remembers where to go', /%26next%3D%2Fmy$/.test(head(await s.get('/signin?next=/my'), 'location')), true);
+    ok('but only to a page of ours', /evil/.test(head(await s.get('/signin?next=https://evil.test'), 'location')), false);
+
+    const link = `/sso?sso=${token('stranger@example.com')}&state=${word}`;
+    for (const [name, path, cookie] of [
+      ['a browser that never pressed Sign in', link, ''],
+      ['a browser with a word of its own', link, 'another-word-of-another-browser'],
+      ['a link without the word', link.replace(/&state=.*/, ''), word],
+      ['two empty words', link.replace(/&state=.*/, '&state='), ' '],
+      ['a broken cookie', link, '%'],
+    ]) {
+      const r = await s.get(path, cookie ? { Cookie: `__Host-wd_signin=${cookie.trim()}` } : {});
+      ok(`${name}: nobody is signed in`, [r.status, cookies(r).length, /href="\/signin"/.test(r.body)], [400, 0, true]);
+    }
+    const mine = await s.get(`${link}&next=/my`, { Cookie: `__Host-wd_signin=${word}` });
+    ok('the browser that started it is signed in, and the word is taken back', [mine.status, head(mine, 'location'), cookies(mine).map((c) => c.split('=')[0]), wordOf(mine)],
+      [302, '/my', ['wd', '__Host-wd_signin'], '']);
+    ok('that session is the account of the token', (await s.get('/', { Cookie: (cookies(mine)[0] || '').split(';')[0] })).body.includes('stranger@example.com'), true);
+    ok('a forged token with the right word is still refused', (await s.get(`/sso?sso=${token('a@b.co').slice(0, -1)}x&state=${word}`, { Cookie: `__Host-wd_signin=${word}` })).status, 400);
+    const pages = (await Promise.all(['/', '/redeem', '/track', '/faq', '/proof'].map((p) => s.get(p)))).map((r) => r.body).join('');
+    ok('no page links to the market sign-in directly', /market\.pc\.am\/sso/.test(pages), false);
+    await s.stop();
+  }]),
+
   section('pc1z only from block 24,000; unknown height is "not yet"', [
     ['height 22,181', '22181', false],
     ['height 23,999', '23999', false],
