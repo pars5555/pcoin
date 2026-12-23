@@ -69,6 +69,38 @@ pcn "pcn: a match again says so"              "match the chain again" '{"state":
 pcn "pcn: and only once"                      NONE             '{"state":"ok"}'
 pcn "pcn: a heartbeat without the check is not a match" "cannot be checked" ''
 
+# hb <name> <expected subject regex or NONE> <extra fields of the bot's heartbeat>
+# Failed orders and the chat model, one after the other over the same state files.
+printf '{"at": %s, "pcn_books": {"state": "ok"}}\n' "$now" > "$T/watch.json"
+rm -f "$T"/*.alerted
+hb() {
+  name=$1; want=$2
+  rm -f "$T/sent"
+  printf '{"at": %s, "stars_parked": 0, "stars_books": {"state":"ok","checked_at":%s}, %s}\n' "$now" "$now" "$3" > "$T/bot.json"
+  NOTIFY="$T/notify" BOT_HB="$T/bot.json" WATCH_HB="$T/watch.json" STATE_DIR="$T" sh "$HERE/heartbeat-check.sh" >/dev/null 2>&1
+  got=$(cat "$T/sent" 2>/dev/null || true)
+  if [ "$want" = NONE ]; then
+    [ -z "$got" ] && echo "ok   $name" || { echo "FAIL $name: sent '$got'"; fail=1; }
+  else
+    printf '%s' "$got" | grep -qE "$want" && echo "ok   $name" || { echo "FAIL $name: wanted /$want/, sent '$got'"; fail=1; }
+  fi
+}
+hb "orders: none failed is quiet"              NONE             '"failed_orders":{"count":0,"ids":[],"last":null}'
+hb "orders: a failed one alerts"               "did not get an order" '"failed_orders":{"count":1,"ids":[23],"last":"a video with m: no operator key can serve"}'
+hb "orders: the same one alerts once"          NONE             '"failed_orders":{"count":1,"ids":[23],"last":"a video with m: no operator key can serve"}'
+hb "orders: another one alerts again"          "did not get an order" '"failed_orders":{"count":2,"ids":[24,23],"last":"x"}'
+hb "orders: an older number that failed later" "did not get an order" '"failed_orders":{"count":3,"ids":[22,24,23],"last":"x"}'
+hb "orders: leaving the list is quiet"         NONE             '"failed_orders":{"count":1,"ids":[22],"last":"x"}'
+hb "orders: the bot does not say: nothing"     NONE             '"failed_orders":null'
+hb "chat: answers"                             NONE             '"chat":{"ok":true,"why":null,"since":null}'
+hb "chat: not checked yet"                     NONE             '"chat":{"ok":null,"why":"not checked yet","since":null}'
+hb "chat: failing for 5 minutes: wait"         NONE             "\"chat\":{\"ok\":false,\"why\":\"503\",\"since\":$((now - 300))}"
+hb "chat: failing for 20 minutes alerts"       "does not answer" "\"chat\":{\"ok\":false,\"why\":\"503\",\"since\":$((now - 1200))}"
+hb "chat: and only once"                       NONE             "\"chat\":{\"ok\":false,\"why\":\"503\",\"since\":$((now - 1500))}"
+hb "chat: answers again says so"               "answers again"  '"chat":{"ok":true,"why":null,"since":null}'
+hb "chat: and only once"                       NONE             '"chat":{"ok":true,"why":null,"since":null}'
+rm -f "$T"/*.alerted
+
 # Telegram refuses (pcoin-notify exits non-zero). Under `set -e` the first refusal used to end the
 # whole check, and an alert nobody received was written down as told.
 ok() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: wanted '$3', got '$2'"; fail=1; fi; }
@@ -85,24 +117,24 @@ exit 1
 EOF
 chmod +x "$T/refuse"
 rm -f "$T/pcn-books.alerted" "$T/stars-books.alerted"
-printf '{"at": %s, "stars_parked": 2, "stars_books": {"state":"mismatch","checked_at":%s,"problems":["x"]}}\n' "$((now - 7200))" "$now" > "$T/bot.json"
+printf '{"at": %s, "stars_parked": 2, "stars_books": {"state":"mismatch","checked_at":%s,"problems":["x"]}, "failed_orders":{"count":1,"ids":[5],"last":"x"}, "chat":{"ok":false,"why":"x","since":1}}\n' "$((now - 7200))" "$now" > "$T/bot.json"
 printf '{"at": %s, "pcn_books": %s}\n' "$((now - 7200))" "$one" > "$T/watch.json"
 once "$T/refuse"
-ok "refused: all five alerts are tried"        "$(lines "$T/tried")" 5
+ok "refused: all seven alerts are tried"       "$(lines "$T/tried")" 7
 ok "refused: the run fails, with 2"            "$rc" 2
 ok "refused: nothing is written down as told"  "$(told)" 0
 once "$T/nobody-home"
 ok "no notifier on this host: the same"        "$rc $(told)" "2 0"
 once "$T/notify"
-ok "the next run sends all five"               "$(lines "$T/sent") $rc" "5 0"
+ok "the next run sends all seven"              "$(lines "$T/sent") $rc" "7 0"
 once "$T/notify"
-ok "and then not the two that are on record"   "$(grep -c 'DO NOT MATCH' "$T/sent")" 0
-printf '{"at": %s, "stars_parked": 0, "stars_books": {"state":"ok","checked_at":%s}}\n' "$now" "$now" > "$T/bot.json"
+ok "and then not the four that are on record"  "$(grep -cE 'DO NOT MATCH|did not get|does not answer' "$T/sent")" 0
+printf '{"at": %s, "stars_parked": 0, "stars_books": {"state":"ok","checked_at":%s}, "failed_orders":{"count":0,"ids":[],"last":null}, "chat":{"ok":true}}\n' "$now" "$now" > "$T/bot.json"
 printf '{"at": %s, "pcn_books": {"state": "ok"}}\n' "$now" > "$T/watch.json"
 once "$T/refuse"
-ok "an all-clear that is refused is kept"      "$rc $(told)" "2 2"
+ok "an all-clear that is refused is kept"      "$rc $(told)" "2 4"
 once "$T/notify"
-ok "and sent by the next run"                  "$(grep -c 'again' "$T/sent") $(told)" "2 0"
+ok "and sent by the next run"                  "$(grep -c 'again' "$T/sent") $(told)" "3 1"
 once "$T/notify"
 ok "a healthy bot: exit 0, nothing sent"       "$rc $(lines "$T/sent")" "0 0"
 

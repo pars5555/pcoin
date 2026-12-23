@@ -175,6 +175,15 @@ Re-audit, 2026-09-27 (migration 017):
   check stale) and once when it clears. A failed or partial read is never "the books match".
 * A read error on a clip gets the same 3 h as a clip in progress, not 45 min.
 
+After a customer's three videos failed unseen (2026-11-30), added 2026-12-23:
+
+* **A failed order is reported.** The heartbeat carries `failed_orders` (`lib/failures.mjs`: the last 24 h,
+  without what the provider's content filter refused) and `heartbeat-check.sh` alerts once for each new one,
+  at most every 6 h while they go on failing. `chat` does the same for the chat model, once no model has
+  answered for 15 minutes; a failed customer message starts that check at once.
+* **"We cannot make this just now" reads as busy** in the chat, whatever status the provider sends it with. It
+  used to read as "refused", with the provider's own words.
+
 Third review, 2026-12-22 (migrations 018 and 019):
 
 * **A PCN payment cannot be skipped.** An address's new totals are saved only together with the

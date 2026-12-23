@@ -223,6 +223,62 @@ if [ -n "$pcn" ]; then
     esac
 fi
 
+# Orders customers confirmed and did not get (lib/failures.mjs). One alert for each NEW one; while
+# more keep failing, pcoin-notify holds the repeats back for 6 hours (ALERT_KEY). The file keeps the
+# numbers already told; they leave the heartbeat after 24 hours by themselves.
+ORDERS_SENT="$STATE_DIR/failed-orders.alerted"
+orders=$(python3 -c "
+import json, sys
+try:
+    f = json.load(open(sys.argv[1])).get('failed_orders')
+    ids = [int(i) for i in f['ids']]
+except Exception:
+    sys.exit(0)
+try:
+    told = set(open(sys.argv[2]).read().split())
+except Exception:
+    told = set()
+if [i for i in ids if str(i) not in told]:
+    print(' '.join(map(str, ids)) + '|' + str(int(f['count'])) + '|' + str(f.get('last')).replace('|', '/').replace(chr(10), ' '))
+" "$BOT_HB" "$ORDERS_SENT" 2>/dev/null || true)
+if [ -n "$orders" ]; then
+    o_ids=${orders%%|*}; o_rest=${orders#*|}; o_count=${o_rest%%|*}; o_last=${o_rest#*|}
+    export ALERT_KEY="pcnaibot-failed-orders"
+    alert "PCoin AI bot: a customer did not get an order" \
+          "Orders that failed in the last 24 hours: $o_count. The newest: $o_last. A failed order is not charged. What to do: order the same thing yourself in the bot. If it fails too, the model is down at OonaCode: choose another one on admin.pc.am, PcoinAiBot."
+    unset ALERT_KEY
+    [ "$told" = 0 ] || printf '%s\n' "$o_ids" > "$ORDERS_SENT" 2>/dev/null || true
+fi
+
+# No chat model answers, the fallbacks included, for 15 minutes or more (the bot asks again every 10
+# minutes while it fails): nobody can order anything. Once when it starts and once when it is over.
+CHAT_SENT="$STATE_DIR/chat-model.alerted"
+chat=$(python3 -c "
+import json, sys, time
+try:
+    c = json.load(open(sys.argv[1])).get('chat')
+    ok = c['ok']
+except Exception:
+    sys.exit(0)
+if ok is True:
+    print('ok|')
+elif ok is False and time.time() - float(c.get('since') or 0) >= 900:
+    print('down|' + str(c.get('why')).replace('|', '/').replace(chr(10), ' ')[:200])
+" "$BOT_HB" 2>/dev/null || true)
+case "$chat" in
+    down*)
+        if [ ! -f "$CHAT_SENT" ]; then
+            alert "PCoin AI bot: the chat does not answer" \
+                  "No chat model answers, the reserve models included (${chat#*|}). Customers get 'not available' and cannot order. What to do: test the models on admin.pc.am, PcoinAiBot, and put one that answers first. If none does, OonaCode is down or our key there is out of credit."
+            [ "$told" = 0 ] || printf 'down\n' > "$CHAT_SENT" 2>/dev/null || true
+        fi ;;
+    ok*)
+        if [ -f "$CHAT_SENT" ]; then
+            tell "PCoin AI bot: the chat answers again" "The earlier alert about the chat has cleared. Nothing to do."
+            [ "$told" = 0 ] || rm -f "$CHAT_SENT"
+        fi ;;
+esac
+
 check "pcnaibot (telegram)" "$BOT_HB" \
       "systemctl status pcnaibot -- note Restart=always means a crash loop still reports active (running)."
 check "pcnaibot (watcher)" "$WATCH_HB" \

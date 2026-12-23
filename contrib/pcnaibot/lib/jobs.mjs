@@ -27,6 +27,7 @@ import { MEDIA_MODELS, MediaError, priceFor, usdToMicro, moneyLabel, balanceLabe
 import { escapeHtml } from './telegram.mjs';
 import { t, langOf } from './i18n.mjs';
 import { itemChargedMicro } from './rewards.mjs';
+import { isOutage } from './failures.mjs';
 
 export const CARD_TTL_SEC = 24 * 3600;
 // A clip normally takes 1-5 minutes. One the provider still calls unfinished after this is given
@@ -239,7 +240,7 @@ export function refusalText(r, lang = 'en') {
 function failureText(e, { what, lang = 'en' }) {
   if (!(e instanceof MediaError)) return t(lang, `fail.${what}.generic`);
   if (e.bucket === Bucket.UNKNOWN) return t(lang, `fail.${what}.unknown`);
-  if (e.bucket === Bucket.BACKOFF || e.bucket === Bucket.NOT_BILLED) return t(lang, `fail.${what}.busy`);
+  if (e.bucket === Bucket.BACKOFF || e.bucket === Bucket.NOT_BILLED || isOutage(e.message)) return t(lang, `fail.${what}.busy`);
   // PERMANENT: the request itself was refused -- most often a content filter. Say what it said.
   return t(lang, `fail.${what}.refused`, { why: escapeHtml(e.message.slice(0, 200)) });
 }

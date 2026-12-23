@@ -52,6 +52,7 @@ import { turnQueue } from './lib/turns.mjs';
 import { claimMessage, startTurn, finishTurn, recoverTurns } from './lib/inbox.mjs';
 import { gracefulStop, installShutdown, DRAIN_TIMEOUT_MS } from './lib/shutdown.mjs';
 import { botHeartbeat } from './lib/heartbeat.mjs';
+import { failedOrders } from './lib/failures.mjs';
 import { t, langOf, LANGS, LANG_CODES, detectLang, detectLangFromText, isLang, everyLabel, whenLabel } from './lib/i18n.mjs';
 import { openAccount, parseInvite, inviteLink, inviteStats, payInviteReward, giftsToday, usdToMicro as dollarsToMicro } from './lib/rewards.mjs';
 
@@ -272,7 +273,8 @@ async function mediaFreshEnough() {
   }
 }
 
-// The chat model's last health check (a tool call it must make), for /stats and the logs.
+// The chat model's last health check (a tool call it must make), for /stats, the logs and the
+// heartbeat. `since` is when it began to fail: heartbeat-check.sh alerts once that is a while ago.
 let chatHealth = { model: null, ok: null, why: 'not checked yet', at: 0 };
 function scheduleChatRecheck() {
   // Re-check soon rather than tomorrow. Seen 2026-09-27 12:49: a restart landed in a minute-long
@@ -307,7 +309,7 @@ async function checkChatModel() {
       return;
     }
   }
-  chatHealth = { model, ok: false, why: r.why ?? null, at: nowSec() };
+  chatHealth = { model, ok: false, why: r.why ?? null, at: nowSec(), since: chatHealth.ok === false ? chatHealth.since : nowSec() };
   log.error('CHAT MODEL CHECK FAILED -- the studio cannot propose anything', { model, why: r.why ?? null });
   scheduleChatRecheck();
 }
@@ -1087,6 +1089,11 @@ async function runChat(chatId, updateId, userContent) {
     r = await chatTurn({ db, oona, settings: s, offer, marginE6: m, balanceMicro: BigInt(u.balance_micro_usd), botFacts: botFacts(s), lang: langNow, langName: LANGS[langNow].name }, { chatId, userContent });
   } catch (e) {
     log.warn('chat turn failed', { chat: chatTag(chatId), model: s.chatModel, ...errFields(e) });
+    // Every configured model was tried. Look now, not at tomorrow's check, so that somebody is told.
+    if (nowSec() - chatHealth.at > 300) {
+      chatHealth = { ...chatHealth, at: nowSec() };
+      checkChatModel().catch((err) => log.error('chat model check failed', errFields(err)));
+    }
     await tg.sendMessage(chatId, t(L, 'chat.unavailable'));
     return;
   }
@@ -2033,7 +2040,8 @@ async function main() {
     // money on one side only: heartbeat-check.sh alerts on both (lib/heartbeat.mjs).
     lastBeat = botHeartbeat({
       processed, offset, inFlight: inFlightTurns.size, waiting: turns.waiting.length, making,
-      starsParked: parkedCount(db), starsBooks, startedAt: STARTED_AT,
+      starsParked: parkedCount(db), starsBooks, failedOrders: failedOrders(db, nowSec()),
+      chat: { ok: chatHealth.ok, why: chatHealth.why, since: chatHealth.since ?? null }, startedAt: STARTED_AT,
     });
     await writeBotHeartbeat(lastBeat);
   }
