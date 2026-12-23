@@ -126,6 +126,28 @@ def _total(x, places):
     return out.rstrip("0").rstrip(".") if "." in out else out
 
 
+def totals_before(total, later):
+    """The feed's totals without `later`, the payouts that get their own post after this one.
+
+    Two purchases settled in one minute on 2026-12-23 and both posts said "34 purchases":
+    the feed's totals hold every paid payout, also those not posted yet. Totals that cannot
+    be worked out this way are used as they are.
+    """
+    t = dict(total)
+    try:
+        if t.get("count"):
+            t["count"] = int(t["count"]) - len(later)
+            if t["count"] < 1:
+                return total
+        for asset, key in (("USD", "usdSent"), ("PCN", "pcnSent")):
+            if t.get(key):
+                t[key] = Decimal(str(t[key])) - sum(Decimal(str(q["sent"])) for q in later
+                                                    if q.get("asset") == asset)
+    except (InvalidOperation, KeyError, TypeError, ValueError):
+        return total
+    return t
+
+
 def is_purchase(p):
     """A PCN payout the exchange says was a purchase. `is True`, not truthiness:
     a feed from before 2026-09-25 has no field, and a missing field is "no"."""
@@ -283,7 +305,8 @@ def main():
 
     done, held = 0, None
     n = None
-    for p in fresh[:MAX_PER_RUN]:
+    for i, p in enumerate(fresh[:MAX_PER_RUN]):
+        later = fresh[i + 1:]                 # counted in the totals, but not posted yet
         if is_purchase(p):
             if n is None:
                 n, why = banner_number(feed)
@@ -294,10 +317,10 @@ def main():
                     # the channel keeps its order.
                     held = "payout %s is a purchase and the purchase count cannot be read: %s" % (p["id"], why)
                     break
-            text = purchase_text(p, n)
+            text = purchase_text(p, max(1, n - sum(1 for q in later if is_purchase(q))))
             source = "exchange-purchase"      # auto-published, like market purchases
         else:
-            text = post_text(p, total)
+            text = post_text(p, totals_before(total, later))
             source = "pcoin-payout-announce"  # auto-published once verified on-chain (owner, 2026-12-14)
         if DRY:
             print("  would queue payout %s:\n%s\n" % (p["id"], text))

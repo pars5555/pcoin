@@ -307,7 +307,10 @@ PER_USER_HOUR = int(os.environ.get("ANSWER_PER_USER_HOUR", 2))
 # approval queue.
 PER_HOUR = int(os.environ.get("ANSWER_PER_HOUR", 10))
 WINDOW = 3600
-MAX_TOKENS = int(os.environ.get("ANSWER_MAX_TOKENS", 3000))
+# What the model may write, its thinking included. A hard question took the main
+# model 6,000 tokens (2026-12-23); at 3,000 it ended with half an answer or none and
+# another model had to be asked. 10,000 still fits in the 120 seconds one call may take.
+MAX_TOKENS = int(os.environ.get("ANSWER_MAX_TOKENS", 10000))
 
 
 def conf(path):
@@ -1300,7 +1303,8 @@ def ask_model(cfg, system, message, author, model=None, image=None):
     # The model is asked for bare JSON but may fence it. Take the first object.
     m = re.search(r"\{.*\}", raw, re.S)
     if not m:
-        raise RuntimeError("model did not return JSON: " + raw[:200])
+        raise RuntimeError("model did not return JSON (stop_reason=%s): %s"
+                           % (j.get("stop_reason"), " ".join(raw.split())[:200]))
     return json.loads(m.group(0))
 
 

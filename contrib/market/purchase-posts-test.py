@@ -486,6 +486,31 @@ class PayoutAnnounce(unittest.TestCase):
         self.assertEqual(len(asked), 1)
         self.assertIs(asked[0], f)                                  # this run's snapshot, not a re-read
 
+    def test_payouts_posted_in_one_run_count_up_one_by_one(self):
+        # 2026-12-23: two purchases settled in the same minute, and both posts said 34.
+        rc, _ = self.run_with([self.p(4, purchase=True), self.p(3, asset="USD", sent="5.540000"),
+                               self.p(2, purchase=True, sent="700.00000000")], number=(34, None))
+        self.assertEqual(rc, 0)
+        t = self.texts()
+        self.assertIn("That’s 33 purchases", t["payout-2"])
+        self.assertIn("That’s 34 purchases", t["payout-4"])
+        # The feed says 6 payouts, $45.54 and 7,200 PCN; payout 4 is one of them and still to come.
+        self.assertIn("5 payouts so far \u00b7 $45.54 paid out in USDT \u00b7 5492 PCN paid out as PCN.",
+                      t["payout-3"].replace(",", ""))
+
+    def test_payouts_beyond_this_run_are_not_counted_yet(self):
+        rc, _ = self.run_with([self.p(i, purchase=True) for i in (2, 3, 4, 5, 6)], number=(34, None))
+        self.assertEqual(rc, 0)
+        t = self.texts()                                            # three a run
+        self.assertEqual([t["payout-%d" % i].split("That’s ")[1].split(" ")[0] for i in (2, 3, 4)],
+                         ["30", "31", "32"])
+        self.assertEqual(len(t), 3)
+
+    def test_totals_that_make_no_sense_are_used_as_they_are(self):
+        odd = {"count": 1, "usdSent": "x"}
+        self.assertIs(self.po.totals_before(odd, [self.p(3)]), odd)
+        self.assertEqual(self.po.totals_before({"count": 6}, []), {"count": 6})
+
     def test_banner_number_uses_the_real_banner_with_this_feed(self):
         # The real pcoin-listing-banner, its database stubbed: the feed passed in
         # is the one the exchange half of N comes from.
