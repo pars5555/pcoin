@@ -9,6 +9,15 @@
                                                                    restart via the PCoinMiner task
     python fleet-upgrade.py mining [PC ...]                        the node's own getcpuminerinfo, one line
 
+Node AND tray, by running the release's own installer (it keeps the PC's pool, level and payout):
+
+    python fleet-upgrade.py install VER PS1SHA [--from URL ZIPSHA] [PC ...]
+                                                                   ELEVATED, in the background. PS1SHA is the hash of
+                                                                   pc.am/dl/install.ps1; --from takes i.ps1 and m.zip
+                                                                   from URL instead, for a build not published yet
+    python fleet-upgrade.py state  [PC ...]                        installer's last line, node release, height, miner
+    python fleet-upgrade.py log    [PC ...]                        everything the installer printed
+
 PC defaults to the seven office miners. VER is e.g. 1.4.37; ZIPSHA is the
 pcoin-win64-miner.zip hash from the release's SHA256SUMS; EXESHA is the hash of
 pcoin-<VER>/PCoinTray.exe inside that zip.
@@ -19,9 +28,10 @@ and memory/fleet-tray-upgrade-without-uac.md):
     waits on the device: the download and the swap run as detached processes
     and write a status file; `status` reads it. Poll from HERE.
   * Every script travels base64 via psb64.py, so no quote is mutated in transit.
-  * Only PCoinTray.exe is replaced. install.ps1 is NOT run: it rewrites
-    pcoin-tray.cfg, and each PC's pool, thread level and payout are its own.
-    The node keeps running throughout; the new tray adopts it.
+  * stage + swap replace only PCoinTray.exe: the node keeps running and the new
+    tray adopts it. For a release with a new node use `install`: the installer
+    keeps every setting since v1.5.1, which it did not when this was written.
+    The files it replaces are kept in C:\\PCoin\\before-<VER>.
   * The swap needs elevation (the tray runs elevated for large pages). On the
     owner's PCs UAC is "never notify" (ConsentPromptBehaviorAdmin=0), so
     Start-Process -Verb RunAs elevates silently. `probe` prints CPBA: on a PC
@@ -127,6 +137,48 @@ Write-Output ("{0} | {1}" -f $env:COMPUTERNAME, $s)
 """
 
 
+INSTALL = r"""
+$ps = 'C:\Users\Public\pcoin-upd.ps1'
+Set-Content $ps -Encoding UTF8 -Value @'
+$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
+$log = 'C:\Users\Public\pcoin-upd.log'
+$d = Join-Path $env:SystemRoot ('Temp\pcoin-upd-' + [guid]::NewGuid().ToString('N'))
+try {
+  Set-Content $log ('START @VER@ ' + (Get-Date -Format s))
+  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+  New-Item -ItemType Directory $d | Out-Null
+  $b = 'C:\PCoin\before-@VER@'
+  if (-not (Test-Path $b)) {
+    New-Item -ItemType Directory $b | Out-Null
+    foreach ($f in 'bitcoind.exe','bitcoin-cli.exe','PCoinTray.exe','pcoin-tray.cfg','.pcoin_version') { if (Test-Path "C:\PCoin\$f") { Copy-Item "C:\PCoin\$f" $b } }
+  }
+  Invoke-WebRequest -UseBasicParsing '@PSURL@' -OutFile "$d\install.ps1"
+  if ((Get-FileHash "$d\install.ps1").Hash -ne '@PSSHA@') { throw 'the installer has another hash' }
+  $a = @{ NoElevate = $true }
+  if ('@ZIPURL@') { Invoke-WebRequest -UseBasicParsing '@ZIPURL@' -OutFile "$d\m.zip"; $a.ZipPath = "$d\m.zip"; $a.Sha256 = '@ZIPSHA@' }
+  & "$d\install.ps1" @a *>&1 | ForEach-Object { Add-Content $log "$_" }
+  Add-Content $log 'DONE'
+} catch { Add-Content $log ('FAILED ' + $_.Exception.Message) }
+finally { Remove-Item $d -Recurse -Force -ErrorAction SilentlyContinue }
+'@
+Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',$ps
+Write-Output "$env:COMPUTERNAME installer started (elevated)"
+"""
+
+STATE = r"""
+$ErrorActionPreference = 'SilentlyContinue'
+$c = { & 'C:\PCoin\bitcoin-cli.exe' '-datadir=C:\PCoin\data' '-rpcclienttimeout=20' @args 2>$null | Out-String }
+$n = (& $c getnetworkinfo) | ConvertFrom-Json; $m = (& $c getcpuminerinfo) | ConvertFrom-Json
+$t = Get-Process PCoinTray | Select-Object -First 1
+$l = (Get-Content 'C:\Users\Public\pcoin-upd.log' -Tail 1); $v = (Get-Content 'C:\PCoin\.pcoin_version') -join ''
+Write-Output ("{0} | installer: {1} | version {2} | node {3} height {4} peers {5} | tray session {6} | mining={7} H/s={8:N0} threads={9} {10} largepages={11} pool={12} shares {13}/{14}" -f $env:COMPUTERNAME, $l, $v, $n.subversion, (& $c getblockcount).Trim(), $n.connections, $t.SessionId, $m.mining, [double]$m.hashespersec, $m.threads, $m.mode, $m.largepages, $m.pool, $m.sharesaccepted, $m.sharesrejected)
+"""
+
+LOG = r"""
+Get-Content 'C:\Users\Public\pcoin-upd.log' -ErrorAction SilentlyContinue | ForEach-Object { Write-Output ($env:COMPUTERNAME + ' | ' + $_) }
+"""
+
+
 def run(pc, script):
     r = subprocess.run([sys.executable, os.path.join(HERE, "psb64.py"), pc, "-"], input=script,
                        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
@@ -135,7 +187,7 @@ def run(pc, script):
 
 
 def main(a):
-    if len(a) < 2 or a[1] not in ("probe", "stage", "status", "swap", "mining"):
+    if len(a) < 2 or a[1] not in ("probe", "stage", "status", "swap", "mining", "install", "state", "log"):
         sys.exit(__doc__)
     cmd, rest = a[1], a[2:]
     fill = {}
@@ -148,9 +200,18 @@ def main(a):
     elif cmd == "status":
         fill = {"@TAG@": rest[0].replace(".", "")}
         rest = rest[1:]
-    script = {"probe": PROBE, "stage": STAGE, "status": STATUS, "swap": SWAP, "mining": MINING}[cmd]
+    elif cmd == "install":
+        fill = {"@VER@": rest[0], "@PSSHA@": rest[1].lower(), "@PSURL@": "https://pc.am/dl/install.ps1", "@ZIPURL@": "", "@ZIPSHA@": ""}
+        rest = rest[2:]
+        if rest[:1] == ["--from"]:
+            fill.update({"@PSURL@": rest[1] + "/i.ps1", "@ZIPURL@": rest[1] + "/m.zip", "@ZIPSHA@": rest[2].lower()})
+            rest = rest[3:]
+    script = {"probe": PROBE, "stage": STAGE, "status": STATUS, "swap": SWAP, "mining": MINING,
+              "install": INSTALL, "state": STATE, "log": LOG}[cmd]
     for k, v in fill.items():
         script = script.replace(k, v)
+    if len(script) > 3000:      # cmd.exe cuts a command line at 8191 characters, and base64 of UTF-16 is 2.7 per character
+        sys.exit("the script is too long for this transport: %d characters" % len(script))
     for pc in (rest or FLEET):
         run(pc, script)
 
