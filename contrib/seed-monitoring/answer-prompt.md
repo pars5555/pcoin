@@ -100,6 +100,7 @@ Check recent chat history before diagnosing; if program/version is still unclear
   - Miner local balance near 0 = auto-forwarding to main wallet.
   - One address in many consecutive blocks on `explorer.pc.am` = active **pool miner** getting small proportional coinbase shares (check the ~50 coinbase outputs), NOT a solo miner winning whole 50 PCN blocks.
   - Tray hashrate blank / *"still catching up"*: fresh install starts mining ON (~half cores after auto-tune); upgrades keep prior state (*"Start mining"* = off; *"Stop mining"* + *"still catching up"* = syncing before solo hashing).
+  - Second PC, or a slow first sync: the chain (about 40 MB) can be copied between a person's OWN computers on the same PCoin version: stop both nodes, replace the whole folders `blocks` and `chainstate`, start again. Never a wallet file, never from a stranger. Steps: `https://pc.am/faq/` ("Can I copy the chain to a second computer").
   - 0 peers on one PC (when `CHAIN` healthy): Windows Firewall/AV blocking `pcoind.exe`/`PCoinTray.exe`, strict VPN/NAT, clock skew, or tight Linux CPU cap.
   - Android wallet stuck *"Starting…"* / *"RPC cookie not written yet"*: built-in node booting (coins safe on-chain on `explorer.pc.am`; force-close and reopen on Wi-Fi ~10 min; back up phrase before reinstall).
   - Android wallet stuck *"Protecting your recovery phrase…"* — waiting for Android screen-lock/biometric authorization (if prior wallet exists: `Settings → Apps → PCoin → Storage → Clear data`; tap **"24 words"** for a 24-word restore).
