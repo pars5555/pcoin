@@ -60,6 +60,18 @@ That installs, asks whether to mine alone or for a pool and where to pay you, an
 starts mining -- no unzipping and nothing to place by hand.
 """
 
+def check_node_release(exe, want):
+    """The node must say that it is this release (PCOIN_RELEASE in src/clientversion.h): before a soft
+    fork that number is how anybody counts who has upgraded, and a forgotten one makes a new node look
+    old. A zip that carries an older node on purpose says which one with --node-release."""
+    with open(exe, "rb") as fh:
+        says = sorted(set(m.decode() for m in re.findall(rb"\(PCoin release v(\d+\.\d+\.\d+)\)", fh.read())))
+    if says != [want]:
+        sys.exit("REFUSING: %s says it is PCoin release %s, expected %s. Raise PCOIN_RELEASE and build the "
+                 "node again, or pass --node-release if the older node is meant."
+                 % (os.path.basename(exe), ", ".join(says) or "(none)", want))
+    print("release inside %s: %s" % (os.path.basename(exe), want))
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--version", required=True)
@@ -70,6 +82,8 @@ def main():
                          help="directory containing freshly built bitcoind.exe and bitcoin-cli.exe")
     ap.add_argument("--tray", default=os.path.join(HERE, "PCoinTray.exe"))
     ap.add_argument("--uninstaller", default=os.path.join(HERE, "uninstall.ps1"))
+    ap.add_argument("--node-release", default=None,
+                    help="the release bitcoind.exe says it is, when this zip has no new node (default: --version)")
     ap.add_argument("--out", default=None)
     a = ap.parse_args()
 
@@ -151,6 +165,7 @@ def main():
                 bitcoind = grab("bitcoind.exe")
                 bitcoincli = grab("bitcoin-cli.exe")
                 copying = grab("COPYING")
+        check_node_release(bitcoind, a.node_release or a.version)
 
         with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
             z.write(a.tray,   "%s/PCoinTray.exe" % top)

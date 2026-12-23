@@ -204,6 +204,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--version", required=True)
     ap.add_argument("--node-zip", default=None, help="the node zip pack-win64.py takes")
+    ap.add_argument("--node-release", default=None, help="passed on to pack-win64.py: the release of an older node")
     ap.add_argument("--notes", default=None, help="file with the release notes")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--verify-only", action="store_true")
@@ -245,6 +246,8 @@ def main():
     out = os.path.join(HERE, ASSET)
     cmd = [sys.executable, os.path.join(HERE, "pack-win64.py"), "--version", v,
            "--node-zip", a.node_zip, "--tray", tray, "--out", out]
+    if a.node_release:
+        cmd += ["--node-release", a.node_release]
     if a.dry_run:
         print("dry run: would pack with %s" % " ".join(cmd[1:]))
     else:

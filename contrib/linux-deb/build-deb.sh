@@ -20,6 +20,18 @@ rm -rf "$OUT"; mkdir -p "$OUT/pkg/DEBIAN" "$OUT/pkg/opt/pcoin/bin" \
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
+# The node has to say that it is this release (PCOIN_RELEASE in src/clientversion.h). Before a soft
+# fork, that number is how anybody counts who has upgraded; a forgotten one makes a new node look
+# old. For a package that carries an older node on purpose: NODE_RELEASE=1.5.1 build-deb.sh ...
+NODE_RELEASE="${NODE_RELEASE:-$VER}"
+SAYS=$("$SRC/bitcoind" --version | sed -n 's/.*(PCoin release v\([0-9.]*\)).*/\1/p' | head -1)
+if [ "$SAYS" != "$NODE_RELEASE" ]; then
+    echo "REFUSING TO BUILD: this bitcoind says it is PCoin release '${SAYS:-none}', not '$NODE_RELEASE'." >&2
+    echo "Raise PCOIN_RELEASE in src/clientversion.h and build the node again." >&2
+    exit 1
+fi
+echo "the node says it is release $SAYS"
+
 install -m 755 "$SRC/bitcoind"    "$OUT/pkg/opt/pcoin/bin/bitcoind"
 install -m 755 "$SRC/bitcoin-cli" "$OUT/pkg/opt/pcoin/bin/bitcoin-cli"
 ln -s /opt/pcoin/bin/bitcoind    "$OUT/pkg/usr/bin/pcoind"
