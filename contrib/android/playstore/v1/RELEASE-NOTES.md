@@ -1,5 +1,16 @@
 # PCoin Wallet — release notes
 
+## 0.3.2 (versionCode 27) — submitted 2026-12-23
+
+Play copy (en-US):
+
+```
+- Addresses that start with pc1z are refused until block 24,000 (about 4 January 2027). Before that block, anyone could take coins sent to one.
+- Contains the PCoin v1.5.1 node, which closes four published security holes in the software it is built on.
+```
+
+Tried on the Z Flip 5 (Android 16): setup, the node synced inside the app, a valid `pc1z…` address is refused with the reason, a `pc1q…` address goes on to the balance check, no crash. All native libraries are 16 KB-aligned. Signed AAB `pcoin-wallet-0.3.2.aab` (`SHA-256: c4da1abf5d4bbb2bee21b45fc45f149288682e6f5e8d43d89bb1bd5064d390af`), Google Play production edit `13439571994012399237`, sent through the Publishing API.
+
 ## 0.3.1 (versionCode 26) — submitted 2026-12-05
 
 Play copy (en-US):
