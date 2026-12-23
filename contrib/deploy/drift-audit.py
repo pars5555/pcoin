@@ -57,7 +57,7 @@ TARGETS_FILE = Path(os.environ.get(
 # be pulled into the repo.
 DEPLOYMENTS = {
     "market": ("contrib/market", "/opt/pcoin-market", "~/.ssh/id_ed25519",
-               ["*.mjs", "*.css", "*.html", "*.sql", "*.sh"]),
+               ["*.mjs", "*.css", "*.html", "*.sql", "*.sh", "package.json", "package-lock.json"]),
     # contrib/wrapdesk is the only copy. Until 2026-12-22 there was a second one,
     # contrib/wpcn/wrapdesk-server.mjs, and this entry compared the server with
     # that instead: a fix made in one file could look deployed because of the other.
@@ -102,7 +102,7 @@ DEPLOYMENTS = {
     # @PcoinAiBot's BUILD CONTEXT: the bot and its watcher run from an image
     # built out of this directory, so a drift here ships on the next rebuild.
     "pcnaibot": ("contrib/pcnaibot", "/opt/pcnaibot", "~/.ssh/id_ed25519",
-                 ["*.mjs", "lib/*.mjs", "migrations/*.sql", "Dockerfile"]),
+                 ["*.mjs", "lib/*.mjs", "migrations/*.sql", "Dockerfile", "package.json", "package-lock.json"]),
     # What signs with the keeper's key. deploy.py is imported by the keeper and by
     # the watchers; bsctx.py is the rule that one payment is only ever paid once.
     "wpcn": ("contrib/wpcn", "/opt/wpcn", "~/.ssh/id_ed25519", ["deploy.py", "bsctx.py"]),
@@ -137,7 +137,9 @@ NOT_DEPLOYED_OK = {
 }
 
 # Never compared: state, generated files, or files holding credentials.
-IGNORE = {"config.json", "package-lock.json", "cap-history.json"}
+# package-lock.json was in here until 2026-12-23. It says which version of every package gets
+# installed: an old one on the server brings the old holes back with the next install.
+IGNORE = {"config.json", "cap-history.json"}
 
 
 def norm(b):
