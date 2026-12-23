@@ -130,6 +130,19 @@
   <main>
 
     <article class="entry">
+      <div class="meta"><time>2026-12-23</time><span class="tag chain">Release</span></div>
+      <h2>v1.5.1: security fixes, and what to do before block 24,000</h2>
+      <p>PCoin is built on a line of Bitcoin Core that stopped getting fixes on 27 October 2026.
+      v1.5.1 carries the fixes for four security holes published since then; the most serious let a
+      stranger freeze a node with one message. If you run a node, mine solo or run a pool,
+      <b>update before block 24,000</b> (around 4 January 2027).</p>
+      <p>Version 0.3.2 of the Android wallet refuses <code>pc1z&hellip;</code> addresses until that
+      block, because before it anyone could take coins sent to one; it reaches phones through Google
+      Play. All changes and files:
+      <a href="https://github.com/pars5555/pcoin/releases/tag/v1.5.1" rel="noopener">v1.5.1 on GitHub</a>.</p>
+    </article>
+
+    <article class="entry">
       <div class="meta"><time>2026-12-05</time><span class="tag infra">Mining</span></div>
       <h2>Our two pools take no new miners for now</h2>
       <p>On 5 December 2026 <code>pool.pc.am</code> and <code>pool2.pc.am</code> had together found
@@ -161,7 +174,7 @@
       <code>pc1q…</code> until block 24,000, and unlock <code>pc1z…</code> receiving plus 1-click
       migration automatically once active. Do not send mainnet PCN to a <code>pc1z…</code> address
       before block 24,000.</p>
-      <p><b>Added 23 December 2026 &mdash; you run a node, mine solo or run a pool?</b> Update to v1.5.0 or
+      <p><b>Added 23 December 2026 &mdash; you run a node, mine solo or run a pool?</b> Update to v1.5.1 or
       newer before block 24,000 (around 4 January 2027). An older node keeps running but cannot check the
       new signatures, so it could follow a block that the updated network refuses.
       <a href="/quantum/#nodes">How to update and check</a>.</p>
