@@ -281,8 +281,8 @@ case "${UNIT%.service}" in
         IMPACT_BROKE="no -- only this warning is missing." ;;
     pcoin-thirdparty-pool-watch)
         NAME="Outside pools check"
-        WHAT="tells you when a mining pool run by somebody else starts finding blocks"
-        IMPACT_BROKE="no -- only this news is missing." ;;
+        WHAT="checks that the outside pools on pc.am/mining take new miners and mine on our chain"
+        IMPACT_BROKE="no -- but nobody would be told if newcomers were sent to a pool that does not work." ;;
     pcoin-timer-rearm)
         NAME="Timer check"
         WHAT="restarts background checks that the server stopped scheduling, usually after a reboot"

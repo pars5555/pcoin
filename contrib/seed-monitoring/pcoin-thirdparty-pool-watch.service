@@ -1,5 +1,5 @@
 [Unit]
-Description=PCoin: say once when an independent (third-party) pool comes alive
+Description=PCoin: the outside pools on pc.am/mining take new miners and mine on our chain
 After=network-online.target
 Wants=network-online.target
 OnFailure=pcoin-alert@%n.service
@@ -8,3 +8,14 @@ OnFailure=pcoin-alert@%n.service
 Type=oneshot
 ExecStart=/usr/local/bin/pcoin-thirdparty-pool-watch
 Nice=10
+TimeoutStartSec=5min
+MemoryMax=128M
+# It talks to strangers' servers, and needs root only for the notifier's token.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/pcoin-monitor
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=

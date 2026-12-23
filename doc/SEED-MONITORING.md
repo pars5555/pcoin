@@ -129,6 +129,28 @@ did not answer".
 For the next rule change, set `RULE` and `ACTIVATION` at the top of the script
 and rewrite its messages. A state file of an earlier upgrade is ignored.
 
+## The outside pools on pc.am/mining
+
+While our own pools take no new miners, that page sends newcomers to pools other
+people run. `pcoin-thirdparty-pool-watch` (every half hour, on 178.105.3.51 only)
+reads the list from the page and logs in to each pool as a new miner would,
+without ever sending a share:
+
+- does it take the login and give out `rx/pcoin` work;
+- does that work build on a block our explorer has, at most three under the
+  newest one. A pool whose node is too old for the upgrade at block 24,000 can
+  end up on a chain of its own, and this is where it shows first.
+
+It speaks after two hours of trouble, for another chain after two looks in a row,
+again every three days, and once when the pool is fine again. A pool added to the
+page is watched from the next run on; the watcher only has to be able to read the
+list, so keep its form: `<li><code>host:port</code> — Name, ...` under
+`id="pools"`. If it finds none there it fails, and `pcoin-alert@` says so.
+
+```bash
+pcoin-thirdparty-pool-watch --dry-run     # one line per pool, sends nothing
+```
+
 ## Servers
 
 Access details are in `D:\pc.am\PCOIN-SERVERS.md`, deliberately not in this

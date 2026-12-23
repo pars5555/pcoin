@@ -2,7 +2,7 @@
 """An alert counts as sent only when it really was: pcoin-notify and the monitors.
 
     python test_alert_delivery.py [part ...]        parts: notify solvency disk
-                                                    majority thirdparty concentration
+                                                    majority concentration
 
 Until 2026-12-22 several monitors wrote "already said" into their state file
 whatever the notifier answered. One refused message was then never repeated, and
@@ -608,32 +608,6 @@ def majority(tmp):
     check(len(run(40)[1]) == 1 and run(40) == (0, []), "the way down: the same")
 
 
-# ===================================================== pcoin-thirdparty-pool-watch
-def thirdparty(tmp):
-    """thirdparty-pool-watch: a step nobody was told about is not marked as said"""
-    m = load("pcoin-thirdparty-pool-watch")
-    n = Notifier(m)
-    m.STATE = os.path.join(tmp, "s", "pools.json")
-    api = {"pools": [{"poolStats": {"poolHashrate": 1200, "connectedMiners": 2}, "totalBlocks": 0}]}
-    m.fetch = lambda url: api
-    n.rc = 1
-    rc, _ = run_main(m)
-    check(len(n.take()) == 2 and rc != 0, "pool active and hashing, both messages refused: the run fails")
-    n.rc = 0
-    rc, _ = run_main(m)
-    check(len(n.take()) == 2 and rc == 0, "the next run sends both")
-    rc, _ = run_main(m)
-    check(n.take() == [] and rc == 0, "and then it is silent")
-    api["pools"][0]["totalBlocks"] = 1
-    m.NOTIFY = os.path.join(tmp, "nothing-here")
-    n.exc = FileNotFoundError(2, "no notifier")
-    rc, _ = run_main(m)
-    m.NOTIFY, n.exc = os.path.abspath(__file__), None
-    n.take()
-    run_main(m)
-    check([s for s, _ in n.take() if "first PCN block" in s] != [], "a host without the notifier did not swallow the first block")
-
-
 # ======================================================== pcoin-concentration-watch
 def concentration(tmp):
     """concentration-watch: 'suppressed: unchanged' only after a delivered message"""
@@ -682,7 +656,7 @@ PARTS = {
                notify_no_answer, notify_markdown, notify_named_problem, notify_token],
     "solvency": [solvency_lost_alert, solvency_stays_open, solvency_second_fall, solvency_tiny_fall,
                  solvency_acknowledged, solvency_planned, solvency_other_alerts, solvency_low_supply, solvency_dry_run],
-    "disk": [disk], "majority": [majority], "thirdparty": [thirdparty], "concentration": [concentration],
+    "disk": [disk], "majority": [majority], "concentration": [concentration],
 }
 
 if __name__ == "__main__":

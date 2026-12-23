@@ -1,135 +1,232 @@
 #!/usr/bin/env python3
-"""Watch pools that OTHER people run for PCoin, and say once when one comes alive.
-
-Why: our own pool finds ~75% of blocks, the estate's biggest risk. Every
-independent pool that starts finding blocks is the fix arriving by itself, and
-the independent-pool bounty (pc.am/bounty, programme 2) pays one that reaches 5
-miners and blocks on 7 days within 30. The owner asked on 2026-09-26 to "watch"
-the Rabid Mining pool announced in Discord that day; its API then reported no
-active PCN pool at all.
-
-What it does: every run it reads each pool's public API and records what it
-sees. It alerts the ops channel ONCE per step -- first active pool, first
-hashrate, first block -- never on every run. An unreadable API is not a change
-(a failed read resolves nothing, CLAUDE.md 7.1): it is only noted in the journal.
-A step counts as said only when pcoin-notify exited 0; one it could not deliver is
-sent again by the next run, and this run exits 1.
-
-    pcoin-thirdparty-pool-watch            normal run (timer)
-    pcoin-thirdparty-pool-watch --dry-run  print what it sees and would send
-"""
+# The mining pools pc.am sends newcomers to: do they take one, and do they mine on our chain?
+#
+# Our own pools have been closed to new miners since 5 December 2026, so https://pc.am/mining/ names
+# pools that other people run, and the Android miner starts with one of them. When such a pool stops,
+# no monitor of ours notices: a newcomer sees an error and gives up.
+#
+# Every half hour this reads the list from that page, as a visitor would, and logs in to each pool the
+# way a miner does. It never sends a share. A pool is fine when
+#
+#   it takes the login, and hands out rx/pcoin work
+#   that builds on a block our explorer has, not more than BEHIND under the newest one
+#
+# The second line is what matters around block 24,000: a pool whose node is too old to know that
+# upgrade can end up on a chain of its own, and everything its miners do there is lost.
+#
+# Said once when a pool has been bad for GRACE, again every REMIND, and once when it is fine again.
+# What could not be found out (the page, the explorer) changes nothing. What a pool answers is text
+# from strangers: it is shortened, stripped and quoted, never followed.
+#
+# (Until 2026-12-23 this script waited for the first block of Rabid Mining, which came long ago.)
+#
+# EXIT CODES: 0 = checked, and what had to be said was delivered. 2 = Telegram did not take it; the
+# next run says it again. 1 = the page names no pool any more, or this script itself broke.
 import json
 import os
+import re
+import socket
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 
-NOTIFY = "/usr/local/bin/pcoin-notify"
+PAGE = os.environ.get("POOLS_PAGE", "https://pc.am/mining/")
+EXPLORER = os.environ.get("POOLS_EXPLORER", "http://127.0.0.1:8080")     # this host's own; elsewhere the public one
 STATE = os.environ.get("THIRDPARTY_POOL_STATE", "/var/lib/pcoin-monitor/thirdparty-pools.json")
+NOTIFY = os.environ.get("PCOIN_NOTIFY", "/usr/local/bin/pcoin-notify")
 
-# name -> (public API URL, page shown to a person)
-POOLS = {
-    "Rabid Mining": ("https://pool.rabidmining.com/api/pools/pcn", "https://pool.rabidmining.com/pcn"),
-}
-
-
-def fetch(url):
-    req = urllib.request.Request(url, headers={"User-Agent": "pcoin-thirdparty-pool-watch"})
-    with urllib.request.urlopen(req, timeout=20) as r:
-        return json.load(r)
+LOGIN = "pc1q7hhzmdkkx0zjtzj6qkwmuvhlgwfqjrc6j2dk52"    # the public wPCN reserve address, only to log in with
+BEHIND = 3
+GRACE = {"chain": 20 * 60}                              # two looks in a row; everything else:
+GRACE_OTHER = 2 * 3600
+REMIND = 3 * 86400
+AGENT = {"User-Agent": "pcoin-pool-check/2"}
 
 
-def reading(j):
-    """(pools, hashrate, miners, blocks) from either API shape seen so far, or None."""
-    if not isinstance(j, dict):
-        return None
-    pools = j.get("pools")
-    if isinstance(pools, list):  # the shape Rabid Mining served on 2026-09-26
-        hr = miners = blocks = 0
-        for p in pools:
-            if not isinstance(p, dict):
-                continue
-            st = p.get("poolStats") or p
-            hr += float(st.get("poolHashrate") or st.get("hashrate") or 0)
-            miners += int(st.get("connectedMiners") or st.get("miners") or 0)
-            blocks += int(p.get("totalBlocks") or p.get("blocks") or 0)
-        return len(pools), hr, miners, blocks
-    p = j.get("pool") if isinstance(j.get("pool"), dict) else None
-    if p:  # a MiningCore-style single pool
-        st = p.get("poolStats") or {}
-        return 1, float(st.get("poolHashrate") or 0), int(st.get("connectedMiners") or 0), int(p.get("totalBlocks") or 0)
-    return None
-
-
-def load():
+def get(url):
+    """(HTTP status, body); no status when nobody answered."""
     try:
-        with open(STATE) as fh:
-            s = json.load(fh)
-        return s if isinstance(s, dict) else {}
+        with urllib.request.urlopen(urllib.request.Request(url, headers=AGENT), timeout=20) as r:
+            return r.status, r.read(2_000_000).decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        return e.code, ""
     except (OSError, ValueError):
-        return {}
+        return None, ""
 
 
-def save(s):
-    os.makedirs(os.path.dirname(STATE), exist_ok=True)
-    tmp = STATE + ".tmp"
-    with open(tmp, "w") as fh:
-        json.dump(s, fh, indent=2)
-    os.replace(tmp, STATE)
+def listed(html):
+    """{host:port: name} from the list under "Solo or pool"."""
+    part = re.split(r"<h2", html.partition('id="pools"')[2])[0]
+    found = re.findall(r"<li>\s*<code>([a-z0-9.-]+:\d{2,5})</code>\s*(?:—|&mdash;)\s*([^,<]{1,40})", part)
+    return dict(found[:12])
+
+
+def words(s):
+    """A stranger's text, fit to be shown: one short line, and nothing pcoin-notify's Markdown would act on."""
+    return re.sub(r"\s+", " ", "".join(c if c.isprintable() and c not in "[]()*_`" else " " for c in str(s))).strip()[:160]
+
+
+def work(address):
+    """The first job a new miner gets here. Raises OSError when there is no conversation at all."""
+    host, port = address.rsplit(":", 1)
+    ask = {"id": 1, "jsonrpc": "2.0", "method": "login",
+           "params": {"login": LOGIN, "pass": "x", "agent": "pcoin-pool-check/2", "algo": ["rx/pcoin"]}}
+    until = time.monotonic() + 30
+    with socket.create_connection((host, int(port)), timeout=15) as s:
+        s.settimeout(15)
+        s.sendall(json.dumps(ask).encode() + b"\n")
+        buf = b""
+        while b"\n" not in buf and len(buf) < 65536 and time.monotonic() < until:
+            more = s.recv(16384)
+            if not more:
+                break
+            buf += more
+    if not buf:
+        raise ConnectionError("it hangs up without a word")
+    return json.loads(buf.split(b"\n")[0])
+
+
+def judge(address):
+    """(kind, sentence): ("ok", ...), ("unknown", ...) or what is wrong with this pool."""
+    try:
+        a = work(address)
+    except (ValueError, RecursionError):
+        return "down", "it answers something that is not the miners' language"
+    except OSError as e:
+        return "down", "it does not answer (%s)" % words(e.strerror or e or type(e).__name__)
+    if not isinstance(a, dict):
+        return "down", "it answers something that is not the miners' language"
+    if a.get("error"):
+        e = a["error"]
+        return "refused", 'it refuses a new miner. It says: "%s"' % words(e.get("message") if isinstance(e, dict) else e)
+    job = a.get("result")
+    job = job.get("job") if isinstance(job, dict) else None
+    if not isinstance(job, dict) or not re.fullmatch(r"[0-9a-fA-F]{160,}", str(job.get("blob"))):
+        return "work", "it takes a new miner and gives out no work"
+    if job.get("algo") not in ("rx/pcoin", None):
+        return "work", 'it gives out work for "%s", which is not PCoin' % words(job["algo"])
+
+    # The 80 bytes to hash are a block header: version, then the block it builds on, least significant byte first.
+    prev = bytes.fromhex(job["blob"][8:72])[::-1].hex()
+    status, body = get("%s/api/block/%s?limit=1" % (EXPLORER, prev))
+    if status == 404:
+        s2, b2 = get(EXPLORER + "/api/status")
+        try:
+            if s2 == 200 and json.loads(b2)["index"]["stale"] is False:
+                return "chain", "it builds on block %s…, which our explorer does not have" % prev[:16]
+        except (ValueError, KeyError, TypeError):
+            pass
+        return "unknown", "our explorer is not up to date"
+    try:
+        d = json.loads(body)
+        tip, block = d["index"]["indexed_height"], d["block"]
+        if status != 200 or d["index"]["stale"] is not False or block["hash"] != prev:
+            raise ValueError
+        if block["orphaned"]:
+            return "chain", "it builds on block %d, %s…, which is not part of the chain" % (block["height"], prev[:16])
+        if tip - block["height"] > BEHIND:
+            return "behind", "it builds on block %d, and the chain is at %d" % (block["height"], tip)
+        return "ok", "takes a new miner; builds on block %d, the chain is at %d" % (block["height"], tip)
+    except (ValueError, KeyError, TypeError):
+        return "unknown", "our explorer gave no usable answer"
+
+
+def ago(seconds):
+    return "%d minutes" % (seconds / 60) if seconds < 5400 else "%d hours" % round(seconds / 3600) if seconds < 172800 else "%d days" % (seconds / 86400)
+
+
+def message(name, address, kind, why, since, others, now):
+    if kind == "chain":
+        return ("🔴 The mining pool %s is on another chain" % name,
+                "%s is one of the pools pc.am/mining sends new miners to. For %s: %s.\n"
+                "Customers affected: its miners. What they mine there is worth nothing on our chain.\n"
+                "What to do: tell the people who run it to install the current PCoin release on their node; from block 24,000"
+                " an older one can follow a chain that all others refuse. Take it off pc.am/mining until it is back."
+                % (address, ago(now - since), why))
+    return ("🟡 The mining pool %s does not work for new miners" % name,
+            "%s is one of the pools pc.am/mining sends new miners to. For %s: %s.\n%s\n"
+            "What to do: %s" % (address, ago(now - since), why,
+                                "The other one(s) on that page work: %s." % ", ".join(others) if others
+                                else "None of the others on that page works either, so newcomers have nowhere to go but solo.",
+                                "nothing today. If this comes again in three days, take it off pc.am/mining." if others
+                                else "put a pool that works on pc.am/mining, or say there that only solo works for now."))
 
 
 def send(dry, subject, body):
     """True only when the message is in the channel (or this is a dry run)."""
     if dry:
-        print("WOULD SEND:", subject, "|", body)
+        print("WOULD SEND: %s\n%s" % (subject, body))
         return True
     try:
         rc = subprocess.run([NOTIFY, subject, body], timeout=60).returncode
     except (OSError, subprocess.SubprocessError) as e:
         rc = type(e).__name__
     if rc != 0:
-        print("delivery FAILED (%s), the next run sends it again: %s" % (rc, subject), file=sys.stderr)
+        print("delivery FAILED (%s), the next run says it again: %s" % (rc, subject), file=sys.stderr)
     return rc == 0
 
 
-def main():
-    dry = "--dry-run" in sys.argv
-    state = load()
-    failed = False
-    for name, (api, page) in POOLS.items():
-        try:
-            r = reading(fetch(api))
-        except Exception as e:  # unreadable resolves nothing
-            print("%s: API unreadable (%s) -- no change recorded" % (name, type(e).__name__))
+def load():
+    try:
+        with open(STATE, encoding="utf-8") as fh:
+            s = json.load(fh)
+        return s if isinstance(s.get("listed"), dict) and isinstance(s.get("bad"), dict) else {"listed": {}, "bad": {}}
+    except (OSError, ValueError, AttributeError):
+        return {"listed": {}, "bad": {}}
+
+
+def save(s):
+    os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    with open(STATE + ".tmp", "w", encoding="utf-8") as fh:
+        json.dump(s, fh, indent=2, ensure_ascii=False)
+    os.replace(STATE + ".tmp", STATE)
+
+
+def main(dry=False):
+    now, state, failed = int(time.time()), load(), False
+    status, html = get(PAGE)
+    pools = listed(html) if status == 200 else state["listed"]
+    if status != 200:
+        print("%s: no answer (%s); using the list from the last time" % (PAGE, status))
+    if not pools:
+        print("%s names no pool: did the page change?" % PAGE, file=sys.stderr)
+        return 1
+    state["listed"] = pools
+    bad = state["bad"] = {a: b for a, b in state["bad"].items() if a in pools}
+
+    seen = {a: judge(a) for a in pools}
+    for a, (kind, why) in seen.items():
+        print("%s (%s): %s -- %s" % (pools[a], a, kind, why))
+        # Nothing at all answers, not even our own page: that is this server's connection, not the pools.
+        if kind == "unknown" or (kind == "down" and status is None):
             continue
-        if r is None:
-            print("%s: API answered in a shape this script does not know -- no change recorded" % name)
+        if kind == "ok":
+            if bad.get(a, {}).get("open") and not send(dry, "🟢 The mining pool %s works again" % pools[a],
+                                                       "%s takes new miners and is on our chain. Nothing to do." % a):
+                failed = True               # still "open", so the next run says it
+                continue
+            bad.pop(a, None)
             continue
-        pools, hr, miners, blocks = r
-        print("%s: pools=%d hashrate=%.0f H/s miners=%d blocks=%d" % (name, pools, hr, miners, blocks))
-        seen = state.setdefault(name, {})
-        steps = [
-            ("active", pools > 0, "has an active PCN pool now"),
-            ("hashing", hr > 0, "has miners hashing (%.0f H/s, %d miner(s))" % (hr, miners)),
-            ("block", blocks > 0, "found its first PCN block (%d so far)" % blocks),
-        ]
-        for key, now, words in steps:
-            if now and not seen.get(key):
-                if not send(dry, "🟢 Independent pool: %s %s" % (name, words),
-                            "An independent PCoin pool is coming alive -- good for the chain, whose biggest "
-                            "risk is that our own pool finds most blocks.\n"
-                            "What to do: nothing now. If it keeps finding blocks (5 separate miners, blocks on 7 "
-                            "days within 30) it can qualify for the independent-pool bounty; check it before "
-                            "listing it anywhere.\n%s" % page):
-                    failed = True
-                elif not dry:
-                    seen[key] = int(time.time())
-        seen["last"] = {"at": int(time.time()), "pools": pools, "hashrate": hr, "miners": miners, "blocks": blocks}
+        # A pool that changes from one trouble to another has not been fine in between, but being on another
+        # chain is news of its own.
+        b = bad.get(a)
+        if not b or (kind == "chain") != (b["kind"] == "chain"):
+            b = {"since": now, "told": 0, "open": bool(b and b["open"])}
+        bad[a] = b
+        b["kind"] = kind
+        if now - b["since"] < GRACE.get(kind, GRACE_OTHER) or now - b["told"] < REMIND:
+            continue
+        others = [pools[x] for x, (k, _) in seen.items() if x != a and k == "ok"]
+        if send(dry, *message(pools[a], a, kind, why, b["since"], others, now)):
+            b.update(told=now, open=True)
+        else:
+            failed = True
     if not dry:
         save(state)
-    return 1 if failed else 0
+    return 2 if failed else 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main("--dry-run" in sys.argv))
