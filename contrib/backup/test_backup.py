@@ -7,12 +7,14 @@ Linux only (flock, GNU tar, openssl). Nothing leaves this machine: `ssh` is a
 script that runs the command here, the notifier writes to a file, and every path
 is in a temporary folder.
 """
+import fnmatch
 import gzip
 import importlib.machinery
 import importlib.util
 import io
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -448,6 +450,18 @@ def part_check(b):
     check(all(t.FINISHED.fullmatch("%s-20261222T000000Z.%s" % (s["name"], t.EXT[s["kind"]])) for s in t.SETS), "every name reads back as a finished copy")
     r = subprocess.run(["bash", "-n", "-c", "\n".join('python3 - "%s"' % s["path"] for s in t.SETS if s["kind"] == "sqlite")], capture_output=True, text=True)
     check(r.returncode == 0, "the exchange's path is good shell %s" % r.stderr)
+    setups = [s for s in t.SETS if s["name"].startswith("setup-")]
+    check(len({s["host"] for s in setups}) == len(setups) >= 6 and all(s["need"] for s in setups), "%d servers with their setup" % len(setups))
+    r = subprocess.run(["bash", "-c", "printf '%s\\n' " + t.SETUP], capture_output=True, text=True)
+    got = r.stdout.split()
+    check(r.returncode == 0 and "etc/systemd/system" in got and "etc/hosts" in got
+          and all(Path("/" + g).exists() and not g.startswith("/") for g in got), "it lists what this machine has, and nothing it has not: %d" % len(got))
+    named = re.findall(r"(?:etc|var)/[^ )]+", t.SETUP)
+    check(all(any(n == p or n.startswith(p + "/") for p in named) for s in setups for n in s["need"]), "what a setup must have is among the files it takes")
+    # The folders that hold keys or passwords are not named, nor is anything above them.
+    keys = ("etc/caddy/certs/x.key", "etc/caddy/cloudflare.env", "etc/pcoin/keeper.conf", "etc/pcoin/alert.conf", "etc/letsencrypt/live/x/privkey.pem",
+            "etc/ssh/ssh_host_ed25519_key", "etc/apache2/certs/x.key", "etc/shadow", "opt/wpcn/wpcn.conf", "root/.ssh/id")
+    check(not [k for k in keys if any(k == p or k.startswith(p + "/") or fnmatch.fnmatch(k, p) for p in named)], "no key file and no password file is among them")
     docker = b.tmp / "bin" / "docker"
     for says, want in (("/data/other.sqlite", "/var/lib/pcoin-exchange/data/other.sqlite"), ("", "/var/lib/pcoin-exchange/data/exchange.sqlite")):
         docker.write_text("#!/bin/bash\nprintf %%s '%s'\n[ -n '%s' ]\n" % (says, says))

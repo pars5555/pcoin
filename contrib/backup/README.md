@@ -24,6 +24,7 @@ pcoin-backup-pull check     what the hourly alarm looks at
 | `price-state` | the price service | `pcoin-backup-pull` |
 | `bots` | waiting posts, answers given, removed messages, monthly pool reports | `pcoin-backup-pull` |
 | `labels` | names given by hand to miners, machines and accounts | `pcoin-backup-pull` |
+| `setup-explorer`, `setup-market`, `setup-exchange`, `setup-site`, `setup-price3`, `setup-backup` | how each server is set up: unit files, web server, firewall, cron tables | `pcoin-backup-pull`; exchange and backup also with a second copy |
 | `pool` | the main pool | `pcoin-vault-pull`, hourly |
 | `market` | the market database, encrypted | `pcoin-vault-pull`, every 6 hours |
 
@@ -35,8 +36,10 @@ A failed run is written to `<set>/.last-error` and to the journal. Telegram hear
 about it when the newest good copy is more than 4 hours old (the market: 14), or
 at once when a ledger has fewer rows than an hour before.
 
-Not in here, on purpose: wallets, recovery phrases, service passwords. They are
-kept offline.
+Not in here, on purpose: wallets and recovery phrases, which are kept offline, key
+files, and the files with service passwords (`/etc/pcoin`, `/opt/*/config.json`).
+Most of those passwords only exist on the server that uses them. Nothing is lost
+with them, but a rebuilt server needs new ones.
 
 ## Putting a copy back
 
@@ -84,6 +87,25 @@ tar -xpzf wrapdesk-<time>.tar.gz -C / var/lib/wrapdesk/requests.json
 
 Copies from before 2026-12-23 were packed from inside the folder, so their paths
 begin at `wrapdesk/`, `data/` or `state.json`.
+
+### A server that is gone (`setup-…`)
+
+Never unpack one of these over a running server. Unpack it into a folder of its own
+on the new one, then copy over what you need:
+
+```bash
+mkdir /root/setup && tar -xpzf setup-explorer-<time>.tar.gz -C /root/setup
+```
+
+1. Users and folders first: the `User=` and `ReadWritePaths=` lines of the unit files
+   say which.
+2. The programs: from the repository (`contrib/`), the node from a release.
+3. `etc/systemd/system/pcoin-*`, then `etc/caddy/` or `etc/apache2/`, the cron tables,
+   the firewall.
+4. The ledgers from the sets above.
+5. New passwords and tokens, on both ends of each connection.
+6. Start the timers one at a time and read what each one says. A unit named
+   `pcoin-miner` stays off: no server mines.
 
 ### An encrypted copy (`market`, and every second copy)
 
