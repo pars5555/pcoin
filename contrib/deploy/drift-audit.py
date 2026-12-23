@@ -106,6 +106,9 @@ DEPLOYMENTS = {
     # What signs with the keeper's key. deploy.py is imported by the keeper and by
     # the watchers; bsctx.py is the rule that one payment is only ever paid once.
     "wpcn": ("contrib/wpcn", "/opt/wpcn", "~/.ssh/id_ed25519", ["deploy.py", "bsctx.py"]),
+    # The two name servers behind dnsseed.pc.am, the name a new node asks first.
+    "dnsseed-ns1": ("contrib/dnsseed", "/opt/pcoin-dnsseed", "~/.ssh/id_ed25519", ["*.mjs"]),
+    "dnsseed-ns2": ("contrib/dnsseed", "/opt/pcoin-dnsseed", "~/.ssh/parsos_server", ["*.mjs"]),
     # The unified admin panel, including the pinned Move PCN crypto bundle: a
     # drifted bundle is refused by the panel itself, but a drifted server.mjs
     # is not, and it is the file that decides which routes can spend.
@@ -122,10 +125,12 @@ NOT_DEPLOYED_OK = {
     "pool2": {"blocktest.mjs", "coinbasetest.mjs", "duptest.mjs", "pqv2test.mjs",
               "storetest.mjs", "testminer.mjs", "servertest.mjs", "weighttest.mjs"},
     "market": {"gen_ladder.mjs", "ops-send-test.mjs", "announce-spool-test.mjs", "email-verify-test.mjs", "ipn-deploy-test.sh",
-               "ipn-deploy.sh", "ipn-e2e-test.mjs", "ipn-test.mjs", "ladder-index-test.mjs", "price-feed-test.mjs", "address-test.mjs"},
+               "ipn-deploy.sh", "ipn-e2e-test.mjs", "ipn-test.mjs", "ladder-index-test.mjs", "price-feed-test.mjs", "address-test.mjs", "sso-test.mjs"},
     "admin": {"send-test.mjs", "transfer-test.mjs", "transfer-crypto.entry.mjs", "admin-gate-test.mjs",
               "exchange-preview.mjs", "exchange-preview-drive.mjs", "exchange-preview-cf-drive.mjs",
-              "pay-hot-test.mjs", "pay-keeper-test.mjs", "price-feed-test.mjs", "wrap-code-test.mjs"},
+              "pay-hot-test.mjs", "pay-keeper-test.mjs", "price-feed-test.mjs", "wrap-code-test.mjs",
+              "ai-config-test.mjs", "code-gate-test.mjs", "contacts-test.mjs", "owner-actions-test.mjs",
+              "reserve-moves-test.mjs", "wrap-refund-test.mjs"},
     "wpcn-pay": {"rate-test.mjs", "server-test.mjs"},
     "wrapdesk": {"server-test.mjs"},
     "pcnaibot": {"livetest.mjs"},

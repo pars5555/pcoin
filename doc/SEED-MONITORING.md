@@ -151,6 +151,23 @@ list, so keep its form: `<li><code>host:port</code> — Name, ...` under
 pcoin-thirdparty-pool-watch --dry-run     # one line per pool, sends nothing
 ```
 
+## Can a new node still join?
+
+`pcoin-bootstrap-watch` (every 15 minutes, on 116.203.221.42, which is not a
+seed) looks in from where a stranger stands:
+
+- `seed.pc.am` resolves, to exactly our three seeds, and is not behind the
+  Cloudflare proxy;
+- port 9444 of each seed accepts a connection from outside;
+- `ns1.pc.am` and `ns2.pc.am` each name nodes for `dnsseed.pc.am`. Every node
+  since v1.4.34 asks that name first, and two programs of ours answer it
+  (`contrib/dnsseed`), so nobody else would notice if they stopped. Each server is
+  asked directly, twice before it counts as silent: a public resolver would hide
+  a dead one behind the other.
+
+It runs without arguments and remembers nothing between runs. Exit 2 means it had
+something to say and could not deliver it.
+
 ## Servers
 
 Access details are in `D:\pc.am\PCOIN-SERVERS.md`, deliberately not in this

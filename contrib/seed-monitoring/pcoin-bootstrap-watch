@@ -16,6 +16,11 @@
 #   * 9444 being reachable ACROSS the internet, not just bound locally. A
 #     provider firewall, a ufw rule or a dropped Docker port publish all look
 #     like health from inside the box.
+#   * dnsseed.pc.am, the name every node since v1.4.34 asks FIRST. It is not a
+#     record at Cloudflare: two programs of ours answer it (contrib/dnsseed, on
+#     ns1 and ns2). Nothing noticed if they stopped, because running nodes do not
+#     ask and a new node falls back to seed.pc.am -- more slowly, and only ever to
+#     our own machines, which is the dependency the second name exists to remove.
 #
 # So this runs from the webbuilderbot host -- the only box in the fleet that is
 # NOT a seed -- and looks in from where a stranger stands.
@@ -25,7 +30,9 @@
 # three dead is the emergency. Paging for a single seed would train the reader
 # to ignore it, and the message that matters would go with it.
 #
-# Exit is always 0: a detected problem is an alert, not a cron mail as well.
+# Exit 0: the check ran, and whatever it found was delivered. Exit 2: there was
+# something to say and the notifier did not take it, so this run did not do its
+# job. Nothing is remembered between runs, so the next one says it again.
 
 set -u
 NOTIFY="${NOTIFY:-/usr/local/bin/pcoin-notify}"
@@ -35,16 +42,86 @@ PORT="${PORT:-9444}"
 # it here made the check alert on every run, which is how a real alert gets
 # tuned out before the next seed actually fails.
 EXPECTED="${EXPECTED:-35.239.156.16 178.105.3.51 152.53.171.190}"
+SEEDER="${SEEDER:-dnsseed.pc.am}"
+SEEDER_NS="${SEEDER_NS:-ns1.pc.am ns2.pc.am}"
+RETRY_WAIT="${RETRY_WAIT:-20}"
+UNDELIVERED=0
 
 log()   { logger -t pcoin-bootstrap-watch -- "$*" 2>/dev/null || printf '%s\n' "$*"; }
-alert() { log "ALERT: $1 -- $2"; [ -x "$NOTIFY" ] && "$NOTIFY" "$1" "$2" >/dev/null 2>&1; }
+alert() {
+    log "ALERT: $1 -- $2"
+    [ -x "$NOTIFY" ] && "$NOTIFY" "$1" "$2" >/dev/null 2>&1 && return 0
+    UNDELIVERED=1
+    log "that alert was NOT delivered"
+}
+finish() { [ "$UNDELIVERED" = 0 ] || exit 2; exit 0; }
+
+# The addresses of a name, asked of two public resolvers in turn.
+lookup() {
+    local got server
+    for server in 1.1.1.1 8.8.8.8; do
+        got=$(dig +short +time=3 +tries=2 A "$1" @$server 2>/dev/null | grep -E '^[0-9]+\.' | sort)
+        [ -n "$got" ] && { printf '%s\n' "$got"; return 0; }
+    done
+    return 1
+}
+
+# ── our own name servers, each asked directly ──
+# A public resolver would hide one dead server behind the other one. The question
+# is the one Core asks: x9 = nodes with the full chain and witness data. A server
+# that answers with an empty list is as useless as one that does not answer.
+names_nodes() {
+    dig +short +time=4 +tries=2 A "x9.$SEEDER" "@$1" 2>/dev/null | grep -qE '^[0-9]+\.'
+}
+check_name_servers() {   # $1 = 1 when this host's own lookups are known to work
+    local ns addr silent="" retry="" answered=0 unasked=0
+    for ns in $SEEDER_NS; do
+        addr=$(lookup "$ns" | head -n 1)
+        if [ -z "$addr" ]; then
+            if [ "$1" = 1 ]; then
+                silent="$silent $ns (the name has no address)"
+            else
+                unasked=1
+                log "note: could not look up $ns, so it was not asked"
+            fi
+        elif names_nodes "$addr"; then
+            answered=1
+        else
+            retry="$retry $ns=$addr"
+        fi
+    done
+    # A restart takes seconds; ask again before saying anything.
+    [ -n "$retry" ] && sleep "$RETRY_WAIT"
+    for ns in $retry; do
+        if names_nodes "${ns#*=}"; then
+            answered=1
+        else
+            silent="$silent ${ns%%=*} (${ns#*=})"
+        fi
+    done
+    if [ -z "$silent" ]; then
+        [ "$unasked" = 1 ] || log "name servers ok: each of $SEEDER_NS names nodes for $SEEDER"
+    elif [ "$answered" = 1 ]; then
+        alert "🟡 A name server for new nodes does not answer" \
+              "This name server gave no node addresses for $SEEDER, the name a new PCoin node asks first:$silent . Another one still answers, so new nodes can join.
+What to do: on that server, look at the service pcoin-dnsseed (systemctl status pcoin-dnsseed) and restart it.
+—
+tech: PCoin DNS seeder silent (redundancy reduced)"
+    elif [ "$unasked" = 1 ]; then
+        # Lookups from this host do not work (that is its own alert), so
+        # "nobody answers" would be a guess.
+        log "note: no name server answered, but not every one could be asked:$silent"
+    else
+        alert "🟡 No name server for new nodes answers" \
+              "None of our name servers gave a node address for $SEEDER, the name a new PCoin node asks first:$silent . New nodes still find the network through $NAME and the addresses built into the program, but more slowly and only through our own servers.
+What to do: on each of those servers, look at the service pcoin-dnsseed (systemctl status pcoin-dnsseed) and restart it.
+—
+tech: PCoin DNS seeder silent on every name server"
+    fi
+}
 
 # ── 1. does the name resolve at all? ──
-IPS=$(dig +short A "$NAME" @1.1.1.1 2>/dev/null | grep -E '^[0-9]+\.' | sort)
-if [ -z "$IPS" ]; then
-    IPS=$(dig +short A "$NAME" @8.8.8.8 2>/dev/null | grep -E '^[0-9]+\.' | sort)
-    [ -n "$IPS" ] && log "note: 1.1.1.1 returned nothing, 8.8.8.8 did"
-fi
+IPS=$(lookup "$NAME")
 if [ -z "$IPS" ]; then
     alert "🔴 New nodes cannot find the network: $NAME does not resolve" \
           "Two independent DNS resolvers (1.1.1.1 and 8.8.8.8) returned no address for $NAME, the name every new PCoin node looks up first.
@@ -52,8 +129,10 @@ Customers affected: new users installing a node or wallet may not connect. Every
 What to do: check the $NAME record in Cloudflare DNS (it must exist and be DNS-only, grey cloud).
 —
 tech: PCoin BOOTSTRAP DOWN, no A record for $NAME"
-    exit 0
+    check_name_servers 0
+    finish
 fi
+check_name_servers 1
 
 # ── 2. is it pointing where we think? ──
 # Catches an orange-cloud toggle (9444 is not HTTP, so proxying kills bootstrap
@@ -66,7 +145,7 @@ for ip in $IPS; do
 What to do: set the $NAME record back to DNS-only (grey cloud) in Cloudflare.
 —
 tech: PCoin BOOTSTRAP BROKEN: proxied record"
-            exit 0 ;;
+            finish ;;
     esac
 done
 
@@ -117,4 +196,4 @@ tech: PCoin seed unreachable on $PORT (redundancy reduced)"
 else
     log "bootstrap ok: $NAME -> $(echo $IPS | tr '\n' ' '), $UP/$TOTAL seeds accept $PORT"
 fi
-exit 0
+finish
