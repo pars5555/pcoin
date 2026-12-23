@@ -155,8 +155,8 @@ case "${UNIT%.service}" in
         NAME="Website check"; KIND=check
         WHAT="opens every public PCoin site and API (pc.am, explorer, market, price, wrap desk, pool, the payment rails)"
         FOUND_TITLE="a PCoin site or report is not answering"
-        IMPACT="yes, if a site is named above -- anyone using it gets an error. No, if only a report: is named -- then the network or pool page of the admin shows old figures."
-        TODO="open the site named above. If it is still down after 15 minutes, restart that service on its server. For a report: look at the collector on the server that sends it (journalctl -t pcoin-pool-collect or -t pcoin-ops-collect)." ;;
+        IMPACT="yes, if a site is named above -- anyone using it gets an error. No, if only a report: is named -- then the network or pool page of the admin shows old figures. If a jobs: is named, that server may have stopped ALL its alarms, or be down."
+        TODO="open the site named above. If it is still down after 15 minutes, restart that service on its server. For a report: look at the collector on the server that sends it (journalctl -t pcoin-pool-collect or -t pcoin-ops-collect). For jobs:<server>: log in there and run systemctl list-timers --all; if we retired that server, take it out of /opt/pcoin-admin/data/jobs.json on the admin server." ;;
     pcoin-explorer-watch)
         NAME="Explorer check"; KIND=check
         WHAT="checks that explorer.pc.am answers; every payment rail reads deposits through it"
@@ -332,7 +332,7 @@ case "${UNIT%.service}" in
         IMPACT_BROKE="no -- the network is fine; this check just did not run." ;;
     pcoin-vault-audit)
         NAME="Key vault audit"
-        WHAT="checks that every payment rail's keys are backed up in the vault"
+        WHAT="checks that every payment rail's keys are backed up in the vault, and that the sealed pack of secrets and runbooks there is not old"
         IMPACT_BROKE="no -- only the audit is missing." ;;
     pcoin-owner-actions)
         NAME="Needs-you digest"

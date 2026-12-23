@@ -23,18 +23,20 @@ import { esc, card, tbl, note, tiles, DASH, agoIso } from './ui.mjs';
 
 // The estate. A host here that has not reported is a fault, not an absence.
 export const EXPECTED = [
-  ['178.105.3.51',    'explorer, ops, wpcnpay, wrapdesk, keeper, admin'],
+  ['178.105.3.51',    'explorer, ops, wpcnpay, wrapdesk, keeper, chat bot, admin'],
   ['178.105.178.27',  'market, pool, price primary, group-watch'],
   ['35.239.156.16',   'seed, pc.am, announcements'],
-  ['152.53.171.190',  'seed, explorer3, miner'],
-  ['167.233.113.189', 'seed, third price origin'],
-  ['116.203.221.42',  'three payment rails, deposit-watch, bootstrap-watch'],
+  ['152.53.171.190',  'seed, explorer3, second pool, all backups'],
+  ['167.233.113.189', 'node, third price origin, pool failover'],
+  ['116.203.221.42',  'two payment rails, bootstrap-watch, vault audit'],
+  // Added 2026-12-23: a payment rail moved here on 2026-09-26 and this list did not.
+  ['89.58.3.44',      'a payment rail and its deposit watcher'],
   // Added 2026-09-13. BOTH of these ran live PCN payment rails while being
   // absent from this list, which meant they did not render as NOT REPORTING --
   // they did not render at all, and the page looked complete without them.
   // That is the precise failure this list exists to prevent, and it had it.
-  ['202.61.252.202', 'a retired payment rail and its deposit watcher'],
-  ['167.233.206.186', 'a private payment rail, its own node, and dev workers'],
+  ['202.61.252.202', 'nothing of ours any more: a retired payment rail was here'],
+  ['167.233.206.186', 'a private payment rail and a node'],
 ];
 
 // Twice the collector's half-hourly cadence, so one missed run is not an alarm

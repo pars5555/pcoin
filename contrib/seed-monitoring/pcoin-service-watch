@@ -149,6 +149,28 @@ REPORTS = [
     ("report:pool2",   "report://pools/pool2.pc.am/at", {"fresh_minutes": 60}),
 ]
 
+# A SERVER WHOSE JOBS ALL STOPPED SAYS NOTHING, and every alarm we have comes from
+# such a job. Each server sends the panel the list of its jobs every half hour; the
+# panel showed a late one on a page and told nobody. SERVICE_JOBS is the file the
+# panel keeps those lists in. Which servers to expect is read from the file itself,
+# so one that reported once is expected from then on: when a server is retired, take
+# it out of that file.
+JOBS_FILE = os.environ.get("SERVICE_JOBS", "")
+JOBS_LIMIT = 130        # minutes; four reports missed in a row
+
+
+def host_reports():
+    """One check for every server that has ever sent its list of jobs."""
+    try:
+        with open(JOBS_FILE, encoding="utf-8") as fh:
+            hosts = sorted(json.load(fh))
+    except (OSError, ValueError, TypeError):
+        hosts = []
+    # No list at all is a failure too: the empty name is in no file.
+    return [("jobs:" + (h or "file"), "jobs://" + h, {"fresh_minutes": JOBS_LIMIT})
+            for h in hosts or [""]]
+
+
 TIMEOUT = float(os.environ.get("SERVICE_TIMEOUT", "20"))
 # Consecutive bad rounds before escalating. At a 5-minute timer, 2 means a
 # service has to be bad for ~10 minutes. Caddy on 178.105.3.51 is bounced ~11
@@ -191,15 +213,15 @@ def tls_expiry(target, warn_days):
     return True, "certificate valid for %d more days" % days
 
 
-def report_age(path, limit):
+def report_age(file, steps, limit):
     """(ok, detail) for a report another server sends in: when did it last come?"""
     try:
-        with open(REPORTS_FILE, encoding="utf-8") as fh:
+        with open(file, encoding="utf-8") as fh:
             v = json.load(fh)
-        for step in path.split("/"):
+        for step in steps:
             v = v[step]
     except (OSError, ValueError, KeyError, TypeError) as e:
-        return False, "no such report in %s (%s)" % (REPORTS_FILE, type(e).__name__)
+        return False, "no such report in %s (%s)" % (file, type(e).__name__)
     if isinstance(v, (int, float)) and not isinstance(v, bool):
         then = v / 1000.0 if v > 1e11 else float(v)
     else:
@@ -218,7 +240,9 @@ def report_age(path, limit):
 def probe(url, want):
     """(ok, detail). ok=False means this service is bad, and detail says how."""
     if url.startswith("report://"):
-        return report_age(url[len("report://"):], want["fresh_minutes"])
+        return report_age(REPORTS_FILE, url[len("report://"):].split("/"), want["fresh_minutes"])
+    if url.startswith("jobs://"):
+        return report_age(JOBS_FILE, [url[len("jobs://"):], "at"], want["fresh_minutes"])
     if url.startswith("tls://"):
         return tls_expiry(url[len("tls://"):], want.get("tls_warn_days", 21))
     req = urllib.request.Request(url, headers={"User-Agent": "pcoin-service-watch"})
@@ -388,7 +412,8 @@ def main():
     st = load_state()
     bad, good, planned = [], [], []
 
-    for name, url, want in SERVICES + (REPORTS if REPORTS_FILE else []):
+    for name, url, want in (SERVICES + (REPORTS if REPORTS_FILE else [])
+                            + (host_reports() if JOBS_FILE else [])):
         if ONLY and name not in ONLY:
             continue
         ok, detail = probe(url, want)

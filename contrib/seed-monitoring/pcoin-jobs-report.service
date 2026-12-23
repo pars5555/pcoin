@@ -1,0 +1,11 @@
+[Unit]
+Description=Send this server's list of PCoin jobs to the admin panel
+Documentation=https://github.com/pars5555/pcoin
+OnFailure=pcoin-alert@%n.service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/pcoin-jobs-report
+TimeoutStartSec=120

@@ -194,7 +194,9 @@ journalctl -t pcoin-deposit-watch -n 5 --no-pager -o cat
 ## pcoin-timer-rearm: a timer that stops scheduling is silent
 
 Installed 2026-09-27 on every host with `pcoin-*` timers (178.105.3.51,
-178.105.178.27, 152.53.171.190, 89.58.3.44, 116.203.221.42, 35.239.156.16).
+178.105.178.27, 152.53.171.190, 89.58.3.44, 116.203.221.42, 35.239.156.16), and
+2026-12-23 on the two that had been left out (167.233.113.189, 167.233.206.186).
+The exchange host needs none: its one timer is an `OnCalendar`, which cannot stall.
 
 After the kernel-update reboot of 178.105.3.51 that day, three timers came back
 `active (elapsed)` with **no next run**: the wPCN keeper, the concentration
@@ -212,6 +214,22 @@ One-shot timers (a fixed `OnCalendar` date, a bare `OnBootSec`) are left alone.
 timer (a `Persistent=true` stamp dated 5 min back) before it was installed.
 
 **After any reboot, check anyway:** `systemctl list-timers --all | awk '$1=="-"'`.
+
+## A server that goes quiet
+
+Every alarm here is started by a timer. A server whose timers all stopped, or that
+is down, raises none. So each server sends the admin panel its list of jobs every
+half hour (`pcoin-jobs-report`), and since 2026-12-23 `pcoin-service-watch` on the
+admin server looks at when each list last came: more than 130 minutes ago is an
+alarm that names the server.
+
+Which servers to expect comes from the panel's own file (`SERVICE_JOBS`), so a
+server that has reported once is expected from then on.
+
+- **New server:** give it a token of its own in the panel's `ingest.json` and an
+  `/etc/pcoin/jobs-report.conf`, install the script and its two units, and add a
+  line to `EXPECTED` in `contrib/admin-panel/jobs.mjs`.
+- **Retired server:** take it out of the panel's `jobs.json` and `EXPECTED`.
 
 ## pcoin-concentration-watch runs on ONE host
 

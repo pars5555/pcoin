@@ -1,0 +1,13 @@
+[Unit]
+Description=Send this server's list of PCoin jobs to the admin panel every 30 minutes
+
+[Timer]
+# A calendar time, because a timer that counts from its own last run can stop for good
+# after a reboot (see pcoin-timer-rearm). pcoin-service-watch raises an alarm when a
+# server's list stops coming, so this is the one timer that must not stall.
+OnCalendar=*:05,35
+# Nine servers would otherwise send in the same second.
+RandomizedDelaySec=180
+
+[Install]
+WantedBy=timers.target
