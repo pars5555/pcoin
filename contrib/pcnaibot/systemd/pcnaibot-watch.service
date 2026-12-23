@@ -25,7 +25,7 @@ Type=oneshot
 User=pcnaibot
 Group=pcnaibot
 Environment=PCNAIBOT_CONF=/etc/pcoin/pcnaibot.conf
-ExecStart=/usr/bin/node /opt/pcnaibot/watch.mjs
+ExecStart=/opt/node24/bin/node /opt/pcnaibot/watch.mjs
 StateDirectory=pcnaibot
 # check_holding() in pcoin-deposit-watch is FILE-based: `[ -r "$logf" ] ||
 # return 0`. JOURNALD IS NOT A FILE. Without these two lines the one check that

@@ -4,7 +4,7 @@ After=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/node /opt/wrapdesk/server.mjs
+ExecStart=/opt/node24/bin/node /opt/wrapdesk/server.mjs
 Restart=always
 RestartSec=5
 Environment=WRAPDESK_PORT=8791

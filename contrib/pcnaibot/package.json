@@ -5,16 +5,16 @@
   "type": "module",
   "description": "PCoin AI bot -- a Telegram bot selling paid AI models for PCN",
   "engines": {
-    "node": ">=20.10.0"
+    "node": ">=22"
   },
   "scripts": {
     "migrate": "node migrate.mjs",
     "bot": "node bot.mjs",
     "watch": "node watch.mjs",
-    "test": "node --test test/"
+    "test": "node --test \"test/*.test.mjs\""
   },
   "dependencies": {
-    "better-sqlite3": "^11.7.0",
+    "better-sqlite3": "^13.2.0",
     "qrcode": "^1.5.4"
   }
 }

@@ -4,7 +4,7 @@ After=network-online.target pcoin-price.service mariadb.service
 Wants=pcoin-price.service
 
 [Service]
-ExecStart=/usr/bin/node /opt/pcoin-market/server.mjs
+ExecStart=/opt/node24/bin/node /opt/pcoin-market/server.mjs
 WorkingDirectory=/opt/pcoin-market
 Restart=always
 RestartSec=5

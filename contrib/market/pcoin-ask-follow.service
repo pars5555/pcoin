@@ -28,7 +28,7 @@ OnFailure=pcoin-alert@%n.service
 [Service]
 Type=oneshot
 WorkingDirectory=/opt/pcoin-market
-ExecStart=/usr/bin/node /opt/pcoin-market/cap-policy.mjs --curve --apply
+ExecStart=/opt/node24/bin/node /opt/pcoin-market/cap-policy.mjs --curve --apply
 # It sleeps 35s waiting for the server to reload before reading the price back,
 # so it is never quick. Generous, but bounded: a run that hangs must not sit on
 # the next one.

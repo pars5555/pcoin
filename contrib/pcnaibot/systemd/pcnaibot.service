@@ -31,7 +31,7 @@ Group=pcnaibot
 # console.error(err) on a fetch rejection, one crash dump, one
 # /proc/self/environ, and this project has a sixth credential leak.
 Environment=PCNAIBOT_CONF=/etc/pcoin/pcnaibot.conf
-ExecStart=/usr/bin/node /opt/pcnaibot/bot.mjs
+ExecStart=/opt/node24/bin/node /opt/pcnaibot/bot.mjs
 Restart=always
 RestartSec=5
 StateDirectory=pcnaibot

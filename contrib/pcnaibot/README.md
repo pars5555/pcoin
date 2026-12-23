@@ -395,15 +395,15 @@ the owner from a monitoring-setup step.
 ## Testing
 
 ```sh
-node --test test/          # 305 tests, no network
+npm test                   # 305 tests, no network
 sh test/heartbeat-check.test.sh   # the host alert script: Stars books and PCN books (needs python3)
 ```
 
-They need `better-sqlite3`, which has no Windows/node-24 prebuild (Node 20 has one) — or run them in
-the bot's own image: `docker run --rm --network none --entrypoint node -v $PWD/lib:/app/lib:ro
+They need `better-sqlite3` (`npm ci --ignore-scripts`) — or run them in the bot's own image:
+`docker run --rm --network none --entrypoint sh -v $PWD/lib:/app/lib:ro
 -v $PWD/test:/app/test:ro -v $PWD/migrations:/app/migrations:ro -v $PWD/bot.mjs:/app/bot.mjs:ro
 -v $PWD/watch.mjs:/app/watch.mjs:ro -v $PWD/migrate.mjs:/app/migrate.mjs:ro -w /app pcnaibot:latest
---test test/`. Some tests start `bot.mjs`, `watch.mjs` or `migrate.mjs` as a process, with a made-up
+-c 'node --test "test/*.test.mjs"'`. Some tests start `bot.mjs`, `watch.mjs` or `migrate.mjs` as a process, with a made-up
 config and every request sent to localhost. `wpcn-e2e.test.mjs` starts the real
 `contrib/wpcn-pay/server.mjs` and is skipped where that file is not beside this folder, as in the image.
 

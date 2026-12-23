@@ -3,8 +3,9 @@
 # bookworm-slim, not alpine: better-sqlite3 ships glibc prebuilds, and on musl
 # it would compile from source at install time -- which turns a deploy into a
 # toolchain problem on a box running the only public node surface PCoin has.
-# The host is Debian 12 with node 20, so this matches it.
-FROM node:20-bookworm-slim
+# Node 24 gets fixes until April 2028. Build with --pull, or an old copy of this
+# base stays in use: pcoin-deps-watch says when the running one has known holes.
+FROM node:24-bookworm-slim
 
 # tini so signals reach node: without an init, `docker stop` on the bot sends
 # SIGTERM to PID 1 and node as PID 1 does not get the default handlers, so the
@@ -18,8 +19,10 @@ WORKDIR /app
 
 # Dependencies first so a source edit does not re-run npm. Exactly the versions in package-lock.json,
 # checked against its hashes, or no image: falling back to `npm install` took whatever was newest.
+# --ignore-scripts: no package may run code of its own here, and none needs to. better-sqlite3 brings its
+# finished program along; without the flag `npm ci` tries to compile it, and there is no compiler.
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev
+RUN npm ci --omit=dev --ignore-scripts
 
 COPY lib/ ./lib/
 COPY migrations/ ./migrations/

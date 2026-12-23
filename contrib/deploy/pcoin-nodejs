@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# pcoin-nodejs -- the Node.js our services run on. It lives in /opt/node24, next to the system's own.
+#
+#   pcoin-nodejs                    what is installed, what is current, which services run something else
+#   pcoin-nodejs install [VERSION]  the newest release of this line: download, check the signature, unpack, switch
+#   pcoin-nodejs restart            our services that still run an older one: one by one, each has to come back
+#   pcoin-nodejs back               switch to the one used before (then: pcoin-nodejs restart)
+#
+# Not the package manager's Node, because Ubuntu patches its own only for paying customers, Debian 12 has none that
+# is still supported, and the one on 178.105.3.51 is used by other projects too. Until December 2026 our services
+# ran one that had got no fixes since April, and nobody had noticed: pcoin-deps-watch now says when it is time.
+#
+# The archive counts only when the Node.js team signed its checksum. Their keys come from github.com/nodejs/release-keys
+# (gpg-only-active-keys/pubring.kbx) and lie beside this file in the repo. A release signed by a new member of that team
+# is refused until the key file is replaced: compare the name with the list in the README of github.com/nodejs/node.
+set -euo pipefail
+
+LINE=24
+ROOT=${NODEJS_ROOT:-/opt}
+LINK=$ROOT/node$LINE
+KEYS=${NODEJS_KEYS:-/usr/local/share/pcoin/nodejs-release-keys.kbx}
+SITE=${NODEJS_SITE:-https://nodejs.org/dist}
+OURS=${NODEJS_UNITS:-'^(pcoin-|wrapdesk)'}
+
+die() { echo "pcoin-nodejs: $*" >&2; exit 1; }
+
+# "newest-of-the-line newest-with-security-fixes"
+newest() {
+  curl -fsS -m 30 "$SITE/index.json" | python3 -c '
+import json, sys
+r = [x for x in json.load(sys.stdin) if x["version"].startswith("v%s." % sys.argv[1])]
+r.sort(key=lambda x: [int(n) for n in x["version"][1:].split(".")], reverse=True)
+s = [x for x in r if x.get("security")]
+print(r[0]["version"][1:], s[0]["version"][1:] if s else "-")' "$LINE"
+}
+
+# UNIT <tab> PID <tab> the Node program it really runs, for every service of ours that is up
+running() {
+  local u p e
+  for u in $(systemctl list-units --type=service --state=running --plain --no-legend | awk '{print $1}' | grep -E "$OURS" || true); do
+    p=$(systemctl show -p MainPID --value "$u")
+    e=$(readlink "/proc/$p/exe" 2>/dev/null) || continue
+    case ${e##*/} in node|'node (deleted)') printf '%s\t%s\t%s\n' "$u" "$p" "$e" ;; esac
+  done
+}
+
+ports() { ss -Hltnp 2>/dev/null | grep -F "pid=$1," | awk '{print $4}' | sort -u | tr '\n' ' ' || true; }
+
+switch_to() {
+  local old; old=$(readlink "$LINK" 2>/dev/null || true)
+  [ "$old" = "$1" ] && return 0
+  rm -f "$LINK.new"; ln -s "$1" "$LINK.new"; mv -T "$LINK.new" "$LINK"
+  if [ -n "$old" ]; then echo "$old" > "$LINK.previous"; fi
+}
+
+case ${1:-status} in
+status)
+  now=$("$LINK/bin/node" --version 2>/dev/null || echo 'none'); echo "installed: ${now#v} in $LINK"
+  read -r new sec < <(newest) || die "cannot read $SITE/index.json"
+  echo "newest $LINE: $new, newest with security fixes: $sec"
+  want=$(readlink -f "$LINK/bin/node" 2>/dev/null || true)
+  running | while IFS=$'\t' read -r u _ e; do
+    if [ "$e" = "$want" ]; then echo "  $u: current"
+    else case $e in
+      "$ROOT"/node*) echo "  $u: still runs $e -- pcoin-nodejs restart" ;;
+      *) echo "  $u: runs $e -- its unit should say $LINK/bin/node" ;;
+    esac; fi
+  done ;;
+
+install)
+  v=${2:-}; if [ -z "$v" ]; then read -r v _ < <(newest) || die "cannot read $SITE/index.json"; fi
+  case $v in "$LINE".*[!0-9.]*|"$LINE".) die "no such version: $v" ;; "$LINE".*) ;; *) die "$v is not a release of line $LINE" ;; esac
+  name=node-v$v-linux-x64; dir=$ROOT/$name
+  if [ ! -x "$dir/bin/node" ]; then
+    [ -r "$KEYS" ] || die "no key file at $KEYS"
+    command -v gpgv >/dev/null || die "gpgv is missing: apt-get install gpgv"
+    t=$(mktemp -d "$ROOT/.node-get.XXXXXX"); trap 'rm -rf "$t"' EXIT; cd "$t"
+    curl -fsS -m 300 -O "$SITE/v$v/$name.tar.xz" -O "$SITE/v$v/SHASUMS256.txt.asc" || die "the download of $v failed"
+    gpgv --keyring "$KEYS" --output sums SHASUMS256.txt.asc 2> signature || { cat signature >&2; die "the checksums of $v are not signed by a key we know; nothing was changed"; }
+    grep -F 'Good signature' signature | sed 's/^/  /'
+    grep -E " $name\.tar\.xz$" sums > one || die "the signed list has no $name.tar.xz"
+    sha256sum -c --quiet one || die "the archive of $v does not match the signed checksum; nothing was changed"
+    tar -xJf "$name.tar.xz" --no-same-owner
+    chmod -R u+rwX,go+rX,go-w "$name"
+    [ "$("$name/bin/node" --version)" = "v$v" ] || die "$v does not run on this server; nothing was changed"
+    mv -T "$name" "$dir"
+  fi
+  switch_to "$dir"; echo "installed: $v in $LINK. Services keep the old one until: pcoin-nodejs restart" ;;
+
+restart)
+  want=$(readlink -f "$LINK/bin/node") || die "nothing is installed in $LINK"
+  running > "/run/pcoin-nodejs.$$"; trap 'rm -f "/run/pcoin-nodejs.$$"' EXIT
+  while IFS=$'\t' read -r u p e <&3; do
+    case $e in "$want") continue ;; "$ROOT"/node*) ;; *) echo "$u runs $e: not touched, its unit should say $LINK/bin/node"; continue ;; esac
+    had=$(ports "$p"); systemctl restart "$u"; ok=
+    for _ in $(seq 1 40); do
+      sleep 0.5; p=$(systemctl show -p MainPID --value "$u")
+      [ "$(readlink "/proc/$p/exe" 2>/dev/null)" = "$want" ] && [ "$(ports "$p")" = "$had" ] && { ok=1; break; }
+    done
+    [ -n "$ok" ] || die "$u did not come back the way it was (listened on: ${had:-nothing}). Look at: journalctl -u $u -n 50. Undo: pcoin-nodejs back && systemctl restart $u"
+    echo "$u: back, listening on ${had:-nothing}"
+  done 3< "/run/pcoin-nodejs.$$" ;;
+
+back)
+  old=$(cat "$LINK.previous" 2>/dev/null) || die "no earlier one is noted"
+  [ -x "$old/bin/node" ] || die "$old is gone"
+  switch_to "$old"; echo "switched to $("$LINK/bin/node" --version). Now: pcoin-nodejs restart" ;;
+
+*) die "usage: pcoin-nodejs [status | install [VERSION] | restart | back]" ;;
+esac

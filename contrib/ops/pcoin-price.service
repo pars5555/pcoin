@@ -3,7 +3,7 @@ Description=PCoin price oracle
 After=network-online.target
 
 [Service]
-ExecStart=/usr/bin/node /opt/pcoin-price/server.mjs
+ExecStart=/opt/node24/bin/node /opt/pcoin-price/server.mjs
 WorkingDirectory=/opt/pcoin-price
 Restart=always
 RestartSec=5

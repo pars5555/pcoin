@@ -9,7 +9,7 @@ Type=oneshot
 # admin dashboard can never disagree about what is outstanding. One source of
 # truth, two renderings.
 WorkingDirectory=/opt/pcoin-admin
-ExecStart=/usr/bin/node /opt/pcoin-admin/owner-actions.mjs
+ExecStart=/opt/node24/bin/node /opt/pcoin-admin/owner-actions.mjs
 
 # How often an UNCHANGED list is repeated. A list that changes is sent
 # immediately regardless, so this only governs the nag for something that has

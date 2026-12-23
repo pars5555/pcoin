@@ -131,8 +131,8 @@ enabled. Cloudflare's paid Load Balancer would have done the same thing for
 $5/month; this is the same health-check-plus-DNS-write for nothing.
 Shares already on the failed pool are paid by it when it returns.
 
-pool2 runs on Node 22 installed privately under `/opt/node22`, talks to that box's wallet-less
-node through its own `pool` rpcauth identity, and publishes stats at
+Both pools run on the Node.js in `/opt/node24`, which `contrib/deploy/pcoin-nodejs` installs and
+updates. pool2 talks to that box's wallet-less node through its own `pool` rpcauth identity, and publishes stats at
 `https://pool2.pc.am/` on a Let's Encrypt cert (the name is DNS-only, so the
 Cloudflare origin cert the other vhosts use would not be trusted).
 
