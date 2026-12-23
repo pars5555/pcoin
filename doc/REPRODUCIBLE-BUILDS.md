@@ -85,10 +85,8 @@ per host.
 4. State in the release notes which commit and which Guix revision produced
    them, so a third party can repeat it.
 
-Until step 3 happens, the honest statement — and the one currently made in
-`pc.am/dl/SHA256SUMS.txt` and in [`INTEGRATION.md`](INTEGRATION.md) — is that
-**the builds are not yet reproducible**. That sentence should be deleted only
-when it stops being true.
+Until step 3 happens, the honest statement is that **the builds are not yet
+reproducible**. That sentence should be deleted only when it stops being true.
 
 ---
 

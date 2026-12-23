@@ -17,7 +17,7 @@ So the check asks five separate questions, each a distinct way of being useless:
 |---|---|
 | `rpc` | the node does not answer `getblockchaininfo` |
 | `peers` | `getconnectioncount` is zero |
-| `progress` | the tip has not moved AND is older than `STALL_SECONDS` (2 h) |
+| `progress` | the tip has not moved AND is older than `STALL_SECONDS` (90 min, measured over every block gap since height 2800; the script says why) |
 | `listening` | TCP 9444 refuses a local connection |
 | `supply` | total supply no longer equals 50 PCN x height (sampled — `gettxoutsetinfo` is O(UTXO set); `SUPPLY_EVERY=1` forces it, and a skip is not a pass) |
 
@@ -75,27 +75,18 @@ monitor that has only ever been seen to print "ok" has not been tested.
 ## Alerting
 
 The check writes state and exits non-zero; systemd records the failure and
-`systemctl list-units --failed` shows it. On the seeds that run it, that failure
-reaches the private ops channel through a **drop-in**, not through the unit file
-in this repo:
+`systemctl list-units --failed` shows it. Every check in `contrib/seed-monitoring/`
+carries `OnFailure=pcoin-alert@%n.service` in its `[Unit]` section, so a failure
+also reaches the private ops channel: `pcoin-alert@.service` runs
+`pcoin-unit-failed`, which says in plain words what broke and sends it through
+`pcoin-notify`.
 
-```
-/etc/systemd/system/pcoin-seed-watch.service.d/10-onfailure.conf
-    [Unit]
-    OnFailure=pcoin-alert@%n.service
-```
-
-`pcoin-alert@.service` (in `contrib/seed-monitoring/`) sends the last journal
-lines of the failing unit through `pcoin-notify`. `pcoin-fork-watch.service` and
-`pcoin-fork-day.service` carry the same `OnFailure=` directly in their tracked
-unit files; only the seed-watch wiring lives in an untracked drop-in.
-
-**That asymmetry is the thing to watch.** A fresh install from this repo gets a
-seed check that fails silently until someone adds the drop-in by hand, and
-nothing detects the omission — the check still runs, still exits non-zero, and
-still tells nobody. Verify with `systemctl show pcoin-seed-watch -p OnFailure`
-rather than assuming; an empty value means this host is recording its own health
-and nothing else.
+`OnFailure=` is ignored without a warning anywhere but in `[Unit]`, and a host
+without `pcoin-alert@.service` records its own health and tells nobody. After an
+install, look instead of assuming: `systemctl show pcoin-seed-watch -p OnFailure`
+must not be empty and `systemctl cat pcoin-alert@.service` must find the file.
+`contrib/seed-monitoring/test_units.py` checks the first half for the whole
+repository.
 
 ## The upgrade at block 24,000
 

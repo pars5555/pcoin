@@ -1,17 +1,19 @@
 # PCoin — Windows always-on full node setup
 
 Package: `pcoin-win64-miner.zip` from the release that built it —
-<https://github.com/pars5555/pcoin/releases/download/v1.4.37/pcoin-win64-miner.zip>
+<https://github.com/pars5555/pcoin/releases/download/v1.5.0/pcoin-win64-miner.zip>
 (PCoin Core v29.4.0, x86-64, statically linked). Components release separately, so
 `/releases/latest/` is **not** a safe way to reach a Windows build: a release that ships only
 the Android wallet has no Windows asset and the link 404s. Assets gained a role word in
 v1.2.6 — `-miner`, `-wallet`, `-earner`; `pcoin-win64.zip` is the pre-1.2.6 spelling.
-Contents: `PCoinTray.exe` — the tray miner, and the thing you double-click — plus
-`bitcoind.exe`, `bitcoin-cli.exe`, `uninstall.ps1` and `COPYING`. There is **no**
-`PCOIN.md` and **no** example config in the archive; write `pcoin.conf` yourself
-from the template in section 2. The layout has moved between releases — older
-zips put the node binaries in `bin\`. If `bitcoind.exe` is not beside
-`PCoinTray.exe`, look one level down.
+Contents: `PCoinTray.exe` — the tray miner, and the thing you double-click —
+with `bitcoind.exe` and `bitcoin-cli.exe` in the folder `bin\` below it, plus
+`uninstall.ps1`, `START HERE.txt` and the two licences. (Older zips had the node
+binaries beside `PCoinTray.exe`.) There is **no** `PCOIN.md` and **no** example
+config in the archive; write `pcoin.conf` yourself from the template in section 2.
+
+**Use v1.5.0 or newer before block 24,000** (about 4 January 2027): older versions
+do not check the rule that starts there.
 
 The binaries are fully static (no MSVC runtime, no MinGW DLLs). Windows 10 /
 Windows Server 2016 or newer, 64-bit only.
@@ -20,7 +22,7 @@ Windows Server 2016 or newer, 64-bit only.
 
 ## 1. Where to put the files
 
-Install the programs somewhere stable, e.g.:
+Copy the two programs from `bin\` to somewhere stable, e.g.:
 
 ```
 C:\PCoin\bitcoind.exe
@@ -63,8 +65,6 @@ daemon=0
 
 rpcbind=127.0.0.1
 rpcallowip=127.0.0.1
-rpcuser=pcoinrpc
-rpcpassword=PUT_A_LONG_RANDOM_STRING_HERE
 
 dbcache=1024
 maxconnections=64
@@ -77,10 +77,12 @@ Notes:
 - `daemon=0` on Windows — `bitcoind.exe` has no real daemon mode there; the
   service wrapper (below) is what keeps it running in the background.
 - `txindex=1` requires a non-pruned node (`prune=0`, the default).
-- Change `rpcpassword`. For something better than a plaintext password, use
+- There is no password in it on purpose: `bitcoin-cli.exe` with the same
+  `-datadir` reads the cookie file the node writes at every start. Only a program
+  that cannot read that file needs a login of its own; make one with
   `share/rpcauth/rpcauth.py` from the source tree and put the resulting
-  `rpcauth=` line in the config instead of `rpcuser`/`rpcpassword`.
-- The node finds the network on its own: it resolves the DNS seed `seed.pc.am` and, if that yields nothing, falls back to compiled-in fixed seeds. `addnode=` lines pointing at the seeds (35.239.156.16:9444, 178.105.3.51:9444, 152.53.171.190:9444) or at each other are belt-and-braces, not a requirement.
+  `rpcauth=` line in the config. Never use `rpcuser`/`rpcpassword`.
+- The node finds the network on its own: it asks the DNS seeds `dnsseed.pc.am` and `seed.pc.am` and, if they yield nothing, falls back to compiled-in fixed seeds. `addnode=` lines pointing at the seeds (35.239.156.16:9444, 178.105.3.51:9444, 152.53.171.190:9444) or at each other are belt-and-braces, not a requirement.
 
 ## 3. First run (foreground, to check it works)
 

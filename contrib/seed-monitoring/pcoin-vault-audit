@@ -22,8 +22,15 @@
 # The second direction is the point. `RAILS_EXPECTED` taught this estate that a
 # rail in nobody's list is watched by nobody and nothing says so.
 #
-# Exit code is 0 unless the script itself broke. A detected problem is an alert,
-# not a non-zero exit: cron mail on top of a Telegram alert is just noise.
+# IT ALSO ASKS HOW OLD THE CREDENTIALS BUNDLE IS. The seeds above were complete on
+# 2026-12-23, while pcoin-bundle.enc.json (the secrets file, the runbooks, the app
+# signing keys) had last been packed on 2026-09-21: three months of changes existed on
+# one disk of one PC. Only the owner can pack it, because the passphrase is typed, so
+# the most a server can do is say that it is time. Said once, then every 14 days.
+#
+# Exit 0: the check ran and whatever it found was delivered; a detected problem is an
+# alert, not a non-zero exit. Exit 2: the notifier did not take an alert, so OnFailure
+# has to speak instead. Exit 3 and above: the script itself broke.
 #
 #   --dry-run   print findings, send nothing. Verified to send nothing.
 #   --list      print what is in the vault and exit.
@@ -33,28 +40,37 @@ set -uo pipefail
 VAULT_DIR="${VAULT_DIR:-/var/www/android-keys/pcoin-custody}"
 MANIFEST="${MANIFEST:-/etc/pcoin/vault-rails.conf}"
 NOTIFY="${NOTIFY:-/usr/local/bin/pcoin-notify}"
+BUNDLE="${BUNDLE:-$VAULT_DIR/pcoin-bundle.enc.json}"
+BUNDLE_MAX_DAYS="${BUNDLE_MAX_DAYS:-45}"
+BUNDLE_AGAIN_DAYS="${BUNDLE_AGAIN_DAYS:-14}"
+STATE="${VAULT_AUDIT_STATE:-/var/lib/pcoin-monitor/vault-bundle-told}"
 
+UNDELIVERED=0
 DRY_RUN=0
 for arg in "$@"; do
     case "$arg" in
         --dry-run) DRY_RUN=1 ;;
         --list)    ls -1 "$VAULT_DIR" 2>/dev/null | sed -n 's/-seed\.enc\.json$//p' | sort; exit 0 ;;
-        *) printf 'unknown argument: %s\n' "$arg" >&2; exit 2 ;;
+        *) printf 'unknown argument: %s\n' "$arg" >&2; exit 3 ;;
     esac
 done
 
 PROBLEMS=0
 log() { logger -t pcoin-vault-audit -- "$*" 2>/dev/null || printf '%s\n' "$*"; }
 
-alert() {   # alert <subject> <body>
+alert() {   # alert <subject> <body>; true only when it was delivered
     PROBLEMS=$((PROBLEMS + 1))
     log "ALERT: $1 -- $2"
     if [ "$DRY_RUN" = "1" ]; then
         printf 'WOULD ALERT: %s -- %s\n' "$1" "$2"
-        return
+        return 1
     fi
-    [ -x "$NOTIFY" ] && "$NOTIFY" "$1" "$2" >/dev/null 2>&1
+    [ -x "$NOTIFY" ] && "$NOTIFY" "$1" "$2" >/dev/null 2>&1 && return 0
+    UNDELIVERED=1
+    log "that alert was NOT delivered"
+    return 1
 }
+finish() { [ "$UNDELIVERED" = 0 ] || exit 2; exit 0; }
 
 # ---------------------------------------------------------------------------
 # A missing manifest is NOT "nothing to check".
@@ -66,13 +82,13 @@ alert() {   # alert <subject> <body>
 if [ ! -r "$MANIFEST" ]; then
     alert "vault audit NOT CONFIGURED" \
           "No rail manifest at $MANIFEST, so nothing was checked. This is a FAULT, not a pass."
-    exit 0
+    finish
 fi
 
 if [ ! -d "$VAULT_DIR" ]; then
     alert "vault audit cannot read the vault" \
           "$VAULT_DIR is not a directory on $(hostname). Nothing was verified."
-    exit 0
+    finish
 fi
 
 # Expected rails: one name per line, '#' comments and blanks ignored.
@@ -81,7 +97,7 @@ mapfile -t EXPECTED < <(sed -e 's/#.*//' -e 's/[[:space:]]//g' "$MANIFEST" | gre
 if [ "${#EXPECTED[@]}" -eq 0 ]; then
     alert "vault audit manifest is EMPTY" \
           "$MANIFEST lists no rails, so this check can never fail. Treat as unconfigured."
-    exit 0
+    finish
 fi
 
 mapfile -t PRESENT < <(ls -1 "$VAULT_DIR" 2>/dev/null | sed -n 's/-seed\.enc\.json$//p' | sort -u)
@@ -128,4 +144,36 @@ if [ "$PROBLEMS" -eq 0 ]; then
     [ "$DRY_RUN" = "1" ] && printf 'OK: all %d expected rail seeds present, nothing unlisted\n' "${#EXPECTED[@]}"
 fi
 
-exit 0
+# ---------------------------------------------------------------------------
+# The credentials bundle: is it there, and how old is it?
+# ---------------------------------------------------------------------------
+NOW="${NOW:-$(date +%s)}"
+HOW="What to do, on the PC (the passphrase is typed, 5 minutes):
+1. node D:\\pc.am\\vault\\pcoin-vault-bundle.mjs pack --root D:\\pc.am --out D:\\pc.am\\pcoin-bundle.enc.json
+2. in Git Bash: bash /d/keys/push-bundles.sh"
+if [ ! -s "$BUNDLE" ]; then
+    alert "The encrypted copy of the PCoin credentials is missing" \
+          "There is no pcoin-bundle.enc.json in the vault on $(hostname), or it is empty. It holds the secrets file, the runbooks and the app signing keys; without it their only copy is one PC.
+$HOW"
+else
+    MADE=$(stat -c %Y "$BUNDLE")
+    AGE=$(( (NOW - MADE) / 86400 ))
+    TOLD=0; TOLD_FOR=0
+    [ -r "$STATE" ] && read -r TOLD TOLD_FOR < "$STATE"
+    case "$TOLD$TOLD_FOR" in *[!0-9]*|'') TOLD=0; TOLD_FOR=0 ;; esac
+    if [ "$AGE" -lt "$BUNDLE_MAX_DAYS" ]; then
+        log "credentials bundle: $AGE days old (limit $BUNDLE_MAX_DAYS)"
+        [ "$DRY_RUN" = "1" ] && printf 'OK: the credentials bundle is %d days old (limit %d)\n' "$AGE" "$BUNDLE_MAX_DAYS"
+    elif [ "${TOLD_FOR:-0}" = "$MADE" ] && [ $(( NOW - TOLD )) -lt $(( BUNDLE_AGAIN_DAYS * 86400 )) ]; then
+        log "credentials bundle: $AGE days old, said on $(date -u -d "@$TOLD" +%F)"
+        [ "$DRY_RUN" = "1" ] && printf 'OLD: the credentials bundle is %d days old, already said\n' "$AGE"
+    elif alert "The encrypted copy of the PCoin credentials is $AGE days old" \
+               "It was packed on $(date -u -d "@$MADE" +%F). Whatever was added to the secrets file, the runbooks or the server lists since then exists on one PC only.
+$HOW"
+    then
+        # Only after it was delivered: this file is what keeps it from being said again.
+        mkdir -p "$(dirname "$STATE")" && printf '%s %s\n' "$NOW" "$MADE" > "$STATE.new" && mv "$STATE.new" "$STATE"
+    fi
+fi
+
+finish

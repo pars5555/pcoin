@@ -4,7 +4,7 @@ PCoin is an independent Layer-1 blockchain — a fork of Bitcoin Core v29.4 with
 
 Website: **https://pc.am** · Full technical manual: **[PCOIN.md](PCOIN.md)**
 
-Live surfaces: explorer **https://explorer.pc.am** · mining pool **https://pool.pc.am** · buy from the ladder **https://market.pc.am** · wPCN on BNB Smart Chain via **https://wrapdesk.pc.am** · what accepts PCN and how to integrate: **https://docs.pc.am** · announcements **https://t.me/PCoinPCN**
+Live surfaces: explorer **https://explorer.pc.am** · mining pools that take new miners **https://pc.am/mining/#pools** · buy and sell PCN **https://exchange.pc.am** · wPCN, the BNB Smart Chain version **https://wrapdesk.pc.am** · what accepts PCN and how to integrate: **https://docs.pc.am** · announcements **https://t.me/PCoinPCN**
 
 ## The mission
 
@@ -45,13 +45,14 @@ or sync from the Bitcoin network.
 archives: https://pc.am/download. Or build from source — see
 [PCOIN.md](PCOIN.md). Binaries keep their upstream names (`bitcoind`, `bitcoin-cli`).
 
-**2. Run a node.** It auto-connects to the network via `seed.pc.am`:
+**2. Run a node.** It finds the network by itself:
 
 ```bash
 mkdir -p ~/.pcoin
-printf 'server=1\nrpcuser=pcoinrpc\nrpcpassword=CHANGE_ME_long_random\n' > ~/.pcoin/pcoin.conf
+echo 'server=1' >> ~/.pcoin/pcoin.conf   # bitcoin-cli needs no password: it reads the node's cookie file
 ./bitcoind -daemon
-./bitcoin-cli getblockchaininfo   # genesis: a95d51f0cbf25cad...264a
+./bitcoin-cli getblockhash 0             # a95d51f0cbf25cad...264a means: this is PCoin
+./bitcoin-cli getblockchaininfo          # how far it has synced
 ```
 
 **3. Mine.** The built-in miner is all you need. (If you already run mining software:
@@ -87,8 +88,9 @@ steady share use a pool; those that take new miners are listed at https://pc.am/
 ## Honest disclosures
 
 PCoin is a young, experimental chain — **it is not an investment**. A small, thin
-market exists (https://price.pc.am posts the rate the payment rails use; wPCN trades
-on PancakeSwap via https://wrapdesk.pc.am) and any price can be moved by one party.
+market exists (PCN trades on https://exchange.pc.am, which the project runs itself;
+wPCN trades on PancakeSwap; https://price.pc.am posts the rate the payment rails use)
+and any price can be moved by one party.
 Like any small PoW network, its security grows with the number of independent
 participants; with few miners, a 51% attack is cheap.
 There is no premine and no sale, but the founder's own machines mined a large share

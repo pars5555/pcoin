@@ -1,30 +1,26 @@
-# Seeds
+# Fixed seeds
 
-Utility to generate the seeds.txt list that is compiled into the client
-(see [src/chainparamsseeds.h](/src/chainparamsseeds.h) and other utilities in [contrib/seeds](/contrib/seeds)).
+The addresses a PCoin node falls back to when it knows no peer yet and neither DNS
+seed (`dnsseed.pc.am`, `seed.pc.am`) answers. They are compiled into
+[src/chainparamsseeds.h](/src/chainparamsseeds.h).
 
-Be sure to update `PATTERN_AGENT` in `makeseeds.py` to include the current version,
-and remove old versions as necessary (at a minimum when SeedsServiceFlags()
-changes its default return value, as those are the services which seeds are added
-to addrman with).
+**Never fill these files from a Bitcoin seed list.** This folder comes from Bitcoin
+Core, whose README fetched the seeds of the Bitcoin network. `nodes_main.txt` once
+held 2,031 Bitcoin nodes; one regeneration would have built them into every PCoin
+node. `makeseeds.py` belongs to that procedure and is not used here.
 
-Update `MIN_BLOCKS` in  `makeseeds.py` and the `-m`/`--minblocks` arguments below, as needed.
+To change the list:
 
-The seeds compiled into the release are created from sipa's and achow101's
-DNS seed, virtu's crawler, and asmap community AS map data. Run the following commands
-from the `/contrib/seeds` directory:
+1. Edit `nodes_main.txt` by hand. The comments at its top say what may stand there:
+   PCoin nodes on a stable, hosted address that accept connections on port 9444. A
+   seed that was released once can only be withdrawn by the next release.
+2. Check each one from outside its own network: `nc -vz <address> 9444`.
+3. Generate the header and keep only `chainparams_seed_main`, because no other
+   network has fixed seeds (`src/kernel/chainparams.cpp` clears them):
 
-```
-curl https://bitcoin.sipa.be/seeds.txt.gz | gzip -dc > seeds_main.txt
-curl https://21.ninja/seeds.txt.gz | gzip -dc >> seeds_main.txt
-curl https://mainnet.achownodes.xyz/seeds.txt.gz | gzip -dc >> seeds_main.txt
-curl https://signet.achownodes.xyz/seeds.txt.gz | gzip -dc > seeds_signet.txt
-curl https://testnet.achownodes.xyz/seeds.txt.gz | gzip -dc > seeds_test.txt
-curl https://testnet4.achownodes.xyz/seeds.txt.gz | gzip -dc > seeds_testnet4.txt
-curl https://raw.githubusercontent.com/asmap/asmap-data/main/latest_asmap.dat > asmap-filled.dat
-python3 makeseeds.py -a asmap-filled.dat -s seeds_main.txt > nodes_main.txt
-python3 makeseeds.py -a asmap-filled.dat -s seeds_signet.txt -m 237800 > nodes_signet.txt
-python3 makeseeds.py -a asmap-filled.dat -s seeds_test.txt > nodes_test.txt
-python3 makeseeds.py -a asmap-filled.dat -s seeds_testnet4.txt -m 72600 > nodes_testnet4.txt
-python3 generate-seeds.py . > ../../src/chainparamsseeds.h
-```
+   ```
+   python3 contrib/seeds/generate-seeds.py contrib/seeds > /tmp/seeds.h
+   ```
+
+The live names are watched by `pcoin-bootstrap-watch`, see
+[SEED-MONITORING.md](/doc/SEED-MONITORING.md).

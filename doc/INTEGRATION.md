@@ -34,11 +34,11 @@ config are renamed, so **on a machine that also runs Bitcoin, always pass an
 explicit `-datadir`.**
 
 **wPCN is not PCN.** A 1:1 wrapped IOU, `wPCN`, exists as a BEP-20 token on BNB
-Smart Chain (`0x290A5779a419Cb9cB22fa087CDD1CD16dA2D95F1`, 8 decimals, fixed
-50,000 supply, backed by a public reserve). It is a different asset on a different
-chain: a BSC transfer is never a PCN deposit, and the PancakeSwap price is not the
-PCN reference price — that is <https://price.pc.am>. Conversion in both directions
-is manual, via <https://wrapdesk.pc.am>.
+Smart Chain (`0x290A5779a419Cb9cB22fa087CDD1CD16dA2D95F1`, 8 decimals, 50,000 at
+launch and no way to mint more, backed by a public reserve). It is a different asset
+on a different chain: a BSC transfer is never a PCN deposit, and the PancakeSwap price
+is not the PCN reference price — that is <https://price.pc.am>. Conversion is done by
+hand at <https://wrapdesk.pc.am>, which says whether new wraps are open at the moment.
 
 ---
 
@@ -54,11 +54,11 @@ is manual, via <https://wrapdesk.pc.am>.
 | Coinbase maturity | 100 blocks (spendable at depth 101) |
 | P2P / RPC | 9444 / 9443 |
 | Network magic | `cf a2 d1 b8` |
-| Address types | bech32 `pc1…`; base58 `P…` (55) and script (56); WIF 183 |
+| Address types | bech32 `pc1q…` (SegWit v0); from block 24,000 also bech32m `pc1z…` (SegWit v2, see §3); base58 `P…` (55) and script (56); WIF 183 |
 | BIP32 version bytes | **Bitcoin's** — `0488ADE4` / `0488B21E`, so extended keys serialise as `xprv…`/`xpub…` |
 | BIP44 coin type | **9444'** |
 | Genesis | `a95d51f0cbf25cad10c35961c6189356525d079835f02e83e2395f382fbe264a` |
-| DNS seed | `seed.pc.am` |
+| DNS seeds | `seed.pc.am`, `dnsseed.pc.am` |
 
 ### The coin type is load-bearing
 
@@ -81,13 +81,24 @@ use SLIP-44's universal coin type 1.
 
 ## 3. Running a node
 
+> **Run v1.5.0 or newer before block 24,000** (about 4 January 2027). A soft fork
+> adds a new address type there, `pc1z…` (SegWit v2, quantum-resistant; see
+> [`POST-QUANTUM.md`](POST-QUANTUM.md)). An older node keeps running, but it does not
+> check the new rule and can follow a block the rest of the network refuses. To see
+> that yours knows the rule: `bitcoin-cli getdeploymentinfo` lists `pqv2` with height
+> 24000.
+>
+> **Refuse withdrawals to `pc1z…` until your node is past block 24,000.**
+> `validateaddress` calls such an address valid today, but before that block anyone
+> can spend what is sent to it. Refuse every SegWit version above 2 at any height.
+> `pc1q…` addresses are not affected.
+
 ```bash
 # Linux — the archive unpacks to pcoin-<ver>/ with the binaries at its top level
-# v1.4.4 is the release pc.am/dl/SHA256SUMS.txt currently covers for this file.
-# Keep the two in step: the verify step below checks against that list, so a
-# tag here that the list does not cover produces a checksum MISMATCH, which is
-# indistinguishable from a tampered download.
-curl -fLO https://github.com/pars5555/pcoin/releases/download/v1.4.4/pcoin-linux-x86_64-miner.tar.gz
+# The tag must be the one pc.am/dl/SHA256SUMS.txt lists for this file: the verify
+# step below checks against that list, so any other tag gives a checksum MISMATCH,
+# which looks exactly like a tampered download.
+curl -fLO https://github.com/pars5555/pcoin/releases/download/v1.5.0/pcoin-linux-x86_64-miner.tar.gz
 tar xzf pcoin-linux-x86_64-miner.tar.gz && cd pcoin-*/
 ./bitcoind -datadir=/var/lib/pcoin -daemon
 ./bitcoin-cli -datadir=/var/lib/pcoin getblockchaininfo
@@ -294,24 +305,27 @@ anyway, stated up front:
 
 * **The chain launched on 1 August 2026.** Check its age and height live at
   <https://explorer.pc.am/api/status> rather than trusting a date in this file.
-* **Hashrate is small and concentrated.** Most of it goes through the project's
-  own pool, `pool.pc.am` — its share is published at <https://pool.pc.am/api/pools>
-  (`poolStats.poolHashrate` against `networkStats.networkHashrate`). A
-  well-resourced attacker could reorg this chain today.
+* **Hashrate is small and concentrated.** In the 30 days to 22 December 2026 the
+  project's own two pools found 47 % of the blocks and the largest other pool 25 %.
+  The project's pools have taken no new miners since 5 December 2026 for that reason
+  ([`DECENTRALIZATION.md`](DECENTRALIZATION.md)). Read the share of a period you care
+  about off the coinbases yourself. A well-resourced attacker could reorg this chain
+  today.
 * **Coin distribution is concentrated.** Almost all early mining was done by the
   founder's hardware; there was no premine and no sale. Do not take a figure from
   this document — the live rich list is at
   <https://explorer.pc.am/api/addresses/top>. Note that the wPCN reserve
-  (`pc1q7hhzmdkkx0zjtzj6qkwmuvhlgwfqjrc6j2dk52`, 50,000 PCN backing the wrapped
-  token) appears on that list and is not a holder.
-* **The market is tiny.** A posted rate exists at <https://price.pc.am> (the anchor
-  the payment rails price off), PCN is sold from a finite ladder at
-  <https://market.pc.am>, and a 1:1 wrapped token (wPCN, BEP-20 on BNB Smart Chain)
+  (`pc1q7hhzmdkkx0zjtzj6qkwmuvhlgwfqjrc6j2dk52`, the PCN backing the wrapped token)
+  appears on that list and is not a holder.
+* **The market is tiny.** PCN trades against USD on <https://exchange.pc.am>, an order
+  book the project runs itself, with its own bots on both sides. <https://price.pc.am>
+  publishes an index of the trades between users there; it holds its last value while
+  there is too little trading. A 1:1 wrapped token (wPCN, BEP-20 on BNB Smart Chain)
   trades on PancakeSwap with very little depth — tens of dollars move that price by
   double digits. Treat any quoted price as unproven.
 * **Difficulty changed behaviour at height 2800** (passed), switching from
   Bitcoin's 2016-block retarget to per-block LWMA. Nodes older than v1.2.0 are
-  forked off and must upgrade.
+  forked off and must upgrade. The next change is the soft fork at block 24,000 (§3).
 
 ---
 
