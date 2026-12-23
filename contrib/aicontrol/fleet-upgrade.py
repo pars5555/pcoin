@@ -143,8 +143,12 @@ Set-Content $ps -Encoding UTF8 -Value @'
 $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
 $log = 'C:\Users\Public\pcoin-upd.log'
 $d = Join-Path $env:SystemRoot ('Temp\pcoin-upd-' + [guid]::NewGuid().ToString('N'))
+# Open once and shared: Add-Content failed when `state` read the file at the same moment, and that
+# error stopped the installer half way (MAKAVST, 2026-12-23).
+$w = New-Object IO.StreamWriter (New-Object IO.FileStream $log, 'Create', 'Write', 'ReadWrite')
+$w.AutoFlush = $true
 try {
-  Set-Content $log ('START @VER@ ' + (Get-Date -Format s))
+  $w.WriteLine('START @VER@ ' + (Get-Date -Format s))
   [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
   New-Item -ItemType Directory $d | Out-Null
   $b = 'C:\PCoin\before-@VER@'
@@ -156,10 +160,10 @@ try {
   if ((Get-FileHash "$d\install.ps1").Hash -ne '@PSSHA@') { throw 'the installer has another hash' }
   $a = @{ NoElevate = $true }
   if ('@ZIPURL@') { Invoke-WebRequest -UseBasicParsing '@ZIPURL@' -OutFile "$d\m.zip"; $a.ZipPath = "$d\m.zip"; $a.Sha256 = '@ZIPSHA@' }
-  & "$d\install.ps1" @a *>&1 | ForEach-Object { Add-Content $log "$_" }
-  Add-Content $log 'DONE'
-} catch { Add-Content $log ('FAILED ' + $_.Exception.Message) }
-finally { Remove-Item $d -Recurse -Force -ErrorAction SilentlyContinue }
+  & "$d\install.ps1" @a *>&1 | ForEach-Object { $w.WriteLine("$_") }
+  $w.WriteLine('DONE')
+} catch { $w.WriteLine('FAILED ' + $_.Exception.Message) }
+finally { $w.Close(); Remove-Item $d -Recurse -Force -ErrorAction SilentlyContinue }
 '@
 Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',$ps
 Write-Output "$env:COMPUTERNAME installer started (elevated)"
