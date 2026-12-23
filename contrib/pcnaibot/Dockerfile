@@ -16,9 +16,10 @@ RUN apt-get update \
 
 WORKDIR /app
 
-# Dependencies first so a source edit does not re-run npm.
-COPY package.json package-lock.json* ./
-RUN npm ci --omit=dev 2>/dev/null || npm install --omit=dev
+# Dependencies first so a source edit does not re-run npm. Exactly the versions in package-lock.json,
+# checked against its hashes, or no image: falling back to `npm install` took whatever was newest.
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
 
 COPY lib/ ./lib/
 COPY migrations/ ./migrations/

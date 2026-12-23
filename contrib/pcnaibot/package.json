@@ -15,7 +15,6 @@
   },
   "dependencies": {
     "better-sqlite3": "^11.7.0",
-    "qrcode": "^1.5.4",
-    "@resvg/resvg-js": "^2.6.2"
+    "qrcode": "^1.5.4"
   }
 }

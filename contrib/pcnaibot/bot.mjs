@@ -27,9 +27,8 @@ import { rebatePromo } from './lib/promo.mjs';
 import { microUsdToString, trimZeros, usdToPcnString, satsToPcnString, parseScaled } from './lib/money.mjs';
 import { OonaCodeClient } from './lib/oonacode.mjs';
 import { release, ageOutReservations } from './lib/billing.mjs';
-import { WpcnService, isTxHash, STATE as WSTATE, NEEDS_PERSON, FINAL_STATES, recordCheck, noteCheck, dueChecks, giveUpChecks } from './lib/wpcn.mjs';
-import { WpcnChain, WPCN_CONTRACT } from './lib/wpcn-chain.mjs';
-import { tagText, tagExample, tagsUsed, TAGS_TOTAL } from './lib/wpcn-tags.mjs';
+import { WpcnService, WPCN_CONTRACT, isTxHash, STATE as WSTATE, NEEDS_PERSON, FINAL_STATES, recordCheck, noteCheck, dueChecks, giveUpChecks } from './lib/wpcn.mjs';
+import { tagText, tagExample, tagOfChat, tagsUsed } from './lib/wpcn-tags.mjs';
 import { alertReviews, settleReviews, reviewsWaiting } from './lib/wpcn-review.mjs';
 import { startAdminApi } from './lib/admin-api.mjs';
 import QRCode from 'qrcode';
@@ -146,8 +145,6 @@ const wpcn = new WpcnService(db, {
   token: cfg.strOr('WPCN_PAY_TOKEN', null),
   endpoint: cfg.strOr('WPCN_PAY_URL', 'https://wpcnpay.pc.am'),
   enabled: WPCN_ENABLED && !!cfg.strOr('WPCN_PAY_TOKEN', null),
-  chain: new WpcnChain({ urls: cfg.list('WPCN_RPC_URLS') }),
-  alert: alertAdmins,
 });
 
 // A global ceiling on work being handled at once. Not about money -- about not letting a burst of
@@ -683,10 +680,9 @@ const WPCN_SWAP_URL = `https://pancakeswap.finance/swap?inputCurrency=0x55d39832
 // ➕ → wPCN: pay the shared address, paste the hash. Returns { html, keyboard }.
 async function wpcnScreen(chatId, L) {
   if (!WPCN_ENABLED) return { html: t(L, 'wpcn.off'), keyboard: backKeyboard(L) };
-  const info = await wpcn.paymentInfo();
-  // No screen without the user's own tag: a payment sent without it has to wait for a person.
-  const tag = info ? wpcn.tagOf(chatId) : null;
-  if (tag === null) return { html: t(L, 'wpcn.unreachable'), keyboard: backKeyboard(L) };
+  const [info, tag] = await Promise.all([wpcn.paymentInfo(), wpcn.tagOf(chatId)]);
+  // No screen without the user's own code: a payment sent without it has to wait for a person.
+  if (!info || tag === null) return { html: t(L, 'wpcn.unreachable'), keyboard: backKeyboard(L) };
   const lines = [
     t(L, 'wpcn.title'),
     '',
@@ -775,7 +771,7 @@ function wpcnCreditedText(chatId, micro, L) {
 // A payment a person has to look at (lib/wpcn-review.mjs). The customer reads what was wrong with the
 // amount and that nothing is lost -- never whose code it did end in.
 function wpcnReviewText(chatId, { why, logs }, L) {
-  const tag = why === 'untagged' ? wpcn.tagOf(chatId) : null;
+  const tag = why === 'untagged' ? tagOfChat(db, chatId) : null;
   if (tag === null) return t(L, 'wpcn.review_other');
   return t(L, 'wpcn.review', { wpcn: satsToPcnString(logs.reduce((a, l) => a + l.raw, 0n)), tag: tagText(tag), example: tagExample(tag) });
 }
@@ -842,7 +838,9 @@ async function wpcnReviews() {
   try {
     for (const p of await settleReviews(db, wpcn.client)) {
       await tg.sendMessage(p.chatId, wpcnCreditedText(p.chatId, p.micro, langOfUser(ensureUser(p.chatId)))).catch(() => undefined);
-      if (p.elsewhere) await alertAdmins(`⚠️ The wPCN payment <code>${p.txhash}</code>, which you credited by hand to chat <code>${p.chatId}</code>, had already been claimed before that. Check that it was not used on another PCoin service.`);
+      if (p.taken) await alertAdmins(`⚠️ The wPCN payment <code>${p.txhash}</code>, which you credited by hand to chat <code>${p.chatId}</code>, `
+        + (p.taken === 'code' ? 'ends in the payment code of another customer, who can still use it. Please check whose payment it was.'
+          : 'had already been claimed before that. Check that it was not used on another PCoin service.'));
     }
     await alertReviews(db, { alert: alertAdmins, rate: async () => { const r = await readRate(kvStore, cfg); return r.usable ? r.rateE12 : null; } });
   } catch (e) { log.error('wpcn: the payments waiting for a person could not be handled', errFields(e)); } finally { reviewsBusy = false; }
@@ -1415,7 +1413,7 @@ function statsText() {
     '<b>Rail status</b>',
     `pool: ${st.issued} issued / ${st.total} (free ${st.free}, index ${st.minIndex}-${st.maxIndex})`,
     `deposits: ${dep.length ? dep.map((d) => `${d.status}=${d.n}`).join(' ') : 'none yet'}`,
-    `wPCN: ${WPCN_ENABLED ? `enabled · ${tagsUsed(db)} of ${TAGS_TOTAL} payment codes given out · waiting for a person: ${reviewsWaiting(db)}` : 'off'}`,
+    `wPCN: ${WPCN_ENABLED ? `enabled · ${tagsUsed(db)} payment codes given out · waiting for a person: ${reviewsWaiting(db)}` : 'off'}`,
     '',
     '<b>Studio</b>',
     `chat: ${orderedChatModels(s).map((m) => escapeHtml(m)).join(' → ')} — ${chatHealth.ok === true ? 'OK' : chatHealth.ok === false ? `FAILING (${escapeHtml(chatHealth.why ?? '')})` : `unchecked (${escapeHtml(chatHealth.why ?? '')})`}`,
@@ -1748,9 +1746,8 @@ async function main() {
   };
   every(askWpcn, 60000);
   askWpcn();
-  // The bot reads the chain itself since 2026-12-22: without it no wPCN payment is credited, so the
-  // log says at every start whether it can.
-  if (WPCN_ENABLED) wpcn.chain.probe().then((p) => log[p.answer ? 'info' : 'error']('wpcn: BNB Smart Chain RPCs that answer', p));
+  // Without the verifier no wPCN payment is credited, so the log says at every start whether it answers.
+  if (WPCN_ENABLED) wpcn.paymentInfo().then((i) => (i ? log.info('wpcn: the verifier answers', i) : log.error('wpcn: the verifier does not answer')));
 
   for (const m of recovered) {
     await tg.sendMessage(m.chatId, m.text).catch(() => undefined);

@@ -16,10 +16,8 @@ import { reconcile } from '../lib/deposits.mjs';
 import { freshDb, paidVideo, user } from './fixtures.mjs';
 
 const BOT = join(dirname(fileURLToPath(import.meta.url)), '..', 'bot.mjs');
-const TOKEN = '0x290a5779a419cb9cb22fa087cdd1cd16da2d95f1';
 const PAY_TO = `0x${'aa'.repeat(20)}`;
 const SENDER = `0x${'bb'.repeat(20)}`;
-const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
 const RATE = 0.0297;
 const START = 1_000_000;
 const OWNER = 99;
@@ -47,6 +45,8 @@ test('bot.mjs: the wPCN code from the screen to the credit, and a refund it owes
 
   const txs = new Map();
   const claimed = new Map();
+  const codes = new Map();                                // as the verifier gives them out: user -> code
+  let noCodes = false;
   const pay = (n, amount) => { txs.set(word(n), parseScaled(amount, 8)); return word(n); };
   const updates = [];
   const said = [];                                        // every message, as { chat, text }
@@ -60,18 +60,31 @@ test('bot.mjs: the wPCN code from the screen to the credit, and a refund it owes
     }
     if (host === 'wpcnpay.pc.am') {
       if (path === '/health') return { ok: true, payTo: PAY_TO, bonusPercent: 0, minConfirmations: 3 };
+      if (path === '/code') {
+        if (noCodes) return null;
+        if (!codes.has(body.user_ref)) codes.set(body.user_ref, String(60001 + codes.size));
+        const code = codes.get(body.user_ref);
+        return { ok: true, code, example: `50.000${code}`, payTo: PAY_TO, minConfirmations: 3 };
+      }
       const rows = [...claimed.values()];
       if (path === '/claims') return { ok: true, claims: rows.filter((c) => c.ref === query.get('user_ref')) };
+      const raw = txs.get(body.txhash);
+      if (raw === undefined) return { ok: false, state: 'pending' };
       const had = claimed.get(body.txhash);
+      const wpcn = Number(raw) / 1e8;
+      const codeOf = String(raw % 100_000n).padStart(5, '0');
+      const owner = [...codes].find(([, c]) => c === codeOf)?.[0];
+      if (path === '/look') {
+        return { ok: true, state: 'found', confirmations: 20, transfers: [{ logIndex: 4, payer: SENDER, wpcn, wpcn_raw: String(raw),
+          code_owner: owner === body.user_ref ? 'you' : owner ? 'someone_else' : 'nobody', claimed: !!had, yours: had?.ref === body.user_ref }] };
+      }
       if (had) return { ok: true, state: 'already_claimed', transfers: [{ state: 'already_claimed', logIndex: 4, yours: had.ref === body.user_ref }] };
-      const wpcn = Number(txs.get(body.txhash)) / 1e8;
+      if (owner !== body.user_ref && (owner || body.require_code)) {
+        const state = body.require_code ? 'wrong_code' : 'already_claimed';
+        return { ok: false, state, transfers: [{ state, logIndex: 4, yours: false, ...(owner ? { reserved: true } : {}) }] };
+      }
       claimed.set(body.txhash, { ref: body.user_ref, txhash: body.txhash, log_index: 4, wpcn, usd_credited: wpcn * RATE, credited_rate_usd: RATE });
       return { ok: true, state: 'credited', usd_total: wpcn * RATE, transfers: [{ state: 'credited', logIndex: 4, wpcn, usd: wpcn * RATE, rate_usd: RATE, bonus_pct: 0 }] };
-    }
-    if (body?.jsonrpc) {
-      const raw = txs.get(body.params[0]);
-      return { jsonrpc: '2.0', id: 1, result: body.method === 'eth_chainId' ? '0x38' : raw === undefined ? null
-        : { transactionHash: body.params[0], status: '0x1', logs: [{ address: TOKEN, topics: [TRANSFER, word(SENDER), word(PAY_TO)], data: word(raw), logIndex: '0x4' }] } };
     }
     if (host === 'price.pc.am') return { creditRateUsd: RATE, sellPriceUsd: RATE, floorUsd: 0, state: 'live', stale: false, ageSeconds: 5 };
     return null;                                          // the AI gateway: not needed here
@@ -122,18 +135,24 @@ test('bot.mjs: the wPCN code from the screen to the credit, and a refund it owes
     return from;
   };
 
-  // At start: the refund it owes, to the customer and to the owner -- and whether it can read the chain.
+  // At start: the refund it owes, to the customer and to the owner -- and whether the verifier answers.
   await hears(8, `video #${clip} was made, but it could not be sent to you. <b>$0.252 is back on your balance.</b>`);
   await hears(OWNER, 'The refund is done; nothing to do.');
   assert.equal(user(db, 8).b, START);
-  assert.match(log, /wpcn: BNB Smart Chain RPCs that answer.*answer[^0-9]*4/);
+  assert.match(log, /wpcn: the verifier answers/);
+
+  // No code to be had: no address either, because a payment without a code waits for a person.
+  noCodes = true;
+  const refused = await hears(7, 'wPCN', write(7, '/wpcn'));
+  assert.ok(!refused.includes(PAY_TO) && !refused.includes('your personal code'), refused);
+  noCodes = false;
 
   // The screen shows each customer a code of their own.
   const codeOf = async (chat) => /ends in …(\d{5})<\/b> — for example <code>50\.000(\d{5})<\/code>/.exec(await hears(chat, 'your personal code', write(chat, '/wpcn')));
   const [, seven, sevenToo] = await codeOf(7);
   const [, eight] = await codeOf(8);
   assert.equal(seven, sevenToo);
-  assert.notEqual(seven, eight);
+  assert.deepEqual([codes.get('7'), codes.get('8')], [seven, eight], 'as the verifier gave them out');
 
   // Chat 7 pays; chat 8 has seen it on BscScan and is faster.
   const hash = pay(1, `50.000${seven}`);

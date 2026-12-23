@@ -1,15 +1,15 @@
-// A wPCN payment is credited to whoever's tag its amount carries, not to whoever pastes its hash
-// first (migration 019, lib/wpcn.mjs #claimTagged).
+// A wPCN payment is credited to whoever's code its amount carries, not to whoever pastes its hash
+// first (migration 019, lib/wpcn.mjs verifyAndCredit).
 //
 // Pinned (found 2026-12-22): every payment is public on BscScan, and the first account to paste a
 // hash got the credit. A stranger watching the payment address could take anybody's money.
 //
-// The verifier here is a fake that behaves like contrib/wpcn-pay/server.mjs where it matters: ASKING
-// IS CLAIMING, for every transfer in the transaction at once. wpcn-e2e.test.mjs drives the real one.
+// The verifier here is a fake that behaves like contrib/wpcn-pay/server.mjs where it matters: it gives
+// out the codes, LOOKING claims nothing, and ASKING FOR A CREDIT IS CLAIMING, for every transfer in the
+// transaction that is open to whoever asks. wpcn-e2e.test.mjs drives the real one.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
 import { mkdtempSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -22,15 +22,11 @@ import { reconcile } from '../lib/deposits.mjs';
 import { parseScaled, rateToE12, satsToNanoUsd } from '../lib/money.mjs';
 import { t, LANG_CODES } from '../lib/i18n.mjs';
 import * as W from '../lib/wpcn.mjs';
+import * as tags from '../lib/wpcn-tags.mjs';
+import * as review from '../lib/wpcn-review.mjs';
 import { freshDb, user } from './fixtures.mjs';
 
 const { WpcnService, STATE } = W;
-// Absent before 2026-12-22. Loaded this way so the money tests below still run on the old code, and
-// show what it did.
-const tags = await import('../lib/wpcn-tags.mjs').catch(() => null);
-const review = await import('../lib/wpcn-review.mjs').catch(() => null);
-const reader = await import('../lib/wpcn-chain.mjs').catch(() => null);
-
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const PAY_TO = `0x${'aa'.repeat(20)}`;
 const SENDER = `0x${'bb'.repeat(20)}`;
@@ -42,45 +38,78 @@ const hashOf = (n) => `0x${String(n).padStart(64, '0')}`;
 const sat = (wpcn) => parseScaled(wpcn, 8);
 const worth = (wpcn) => Number(satsToNanoUsd(sat(wpcn), RATE_E12) / 1000n);
 
-// BNB Smart Chain and the shared verifier.
+// BNB Smart Chain and the shared verifier. `sees` and `says` are what it answers instead of the truth
+// when it is asked to look and to credit.
 function world() {
   const txs = new Map();
   const claimed = new Map();
-  const w = { claimed, asked: [], chain: null, verifier: null, claimsDown: false, health: true };
+  const codes = new Map(Object.entries(TAG).map(([chat, code]) => [code, { project: 'pcnaibot', ref: chat }]));
+  const w = { txs, claimed, codes, asked: [], sees: null, says: null, claimsDown: false, codesDown: false };
   w.pay = (n, ...amounts) => {
-    txs.set(hashOf(n), amounts.map((a, i) => ({ logIndex: i * 3, raw: sat(a), sender: SENDER })));
+    txs.set(hashOf(n), amounts.map((a, i) => ({ logIndex: i * 3, raw: sat(a) })));
     return hashOf(n);
   };
-  w.reader = { transfers: async (hash) => (w.chain ? { state: w.chain } : txs.has(hash) ? { state: 'found', logs: txs.get(hash) } : { state: STATE.PENDING }) };
-  w.client = (project) => ({
-    verify: async (hash, ref) => {
-      w.asked.push(`${project}:${ref}`);
-      if (w.verifier) return { ok: false, state: w.verifier };
-      const transfers = txs.get(hash).map((l) => {
-        const key = `${hash}:${l.logIndex}`;
-        const had = claimed.get(key);
-        if (had) return { state: STATE.ALREADY_CLAIMED, logIndex: l.logIndex, yours: had.project === project && had.ref === ref };
-        const wpcn = Number(l.raw) / 1e8;
-        claimed.set(key, { project, ref, txhash: hash, log_index: l.logIndex, wpcn, credited_rate_usd: RATE, usd_credited: wpcn * RATE, bonus_pct: 0 });
-        return { state: STATE.CREDITED, logIndex: l.logIndex, wpcn, rate_usd: RATE, bonus_pct: 0, usd: wpcn * RATE };
-      });
-      const paid = transfers.filter((x) => x.state === STATE.CREDITED);
-      return JSON.parse(JSON.stringify({ state: paid.length ? STATE.CREDITED : STATE.ALREADY_CLAIMED, transfers, usd_total: paid.reduce((a, x) => a + x.usd, 0) }));
-    },
-    claims: async (ref) => (w.claimsDown ? { state: STATE.UNREADABLE }
-      : JSON.parse(JSON.stringify({ ok: true, claims: [...claimed.values()].filter((c) => c.project === project && c.ref === ref) }))),
-  });
+  const wire = (x) => JSON.parse(JSON.stringify(x));
+  w.client = (project) => {
+    const is = (who, ref) => who?.project === project && who.ref === ref;
+    const owner = (raw, ref) => { const o = codes.get(Number(raw % 100_000n)); return !o ? 'nobody' : is(o, ref) ? 'you' : 'someone_else'; };
+    return {
+      code: async (ref, { prefer } = {}) => {
+        if (w.codesDown) return { state: STATE.UNREADABLE, message: 'down' };
+        let code = [...codes].find(([, o]) => is(o, ref))?.[0];
+        if (code === undefined) {
+          code = prefer && !codes.has(Number(prefer)) ? Number(prefer) : 60001 + codes.size;
+          codes.set(code, { project, ref });
+        }
+        return wire({ ok: true, code: tags.tagText(code), example: tags.tagExample(code), payTo: PAY_TO, minConfirmations: 3 });
+      },
+      look: async (hash, ref) => {
+        if (w.sees) return wire(typeof w.sees === 'string' ? { ok: false, state: w.sees } : w.sees);
+        if (!txs.has(hash)) return { ok: false, state: STATE.PENDING };
+        return wire({ ok: true, state: STATE.FOUND, confirmations: 20, transfers: txs.get(hash).map((l) => {
+          const had = claimed.get(`${hash}:${l.logIndex}`);
+          return { logIndex: l.logIndex, payer: SENDER, wpcn: Number(l.raw) / 1e8, wpcn_raw: String(l.raw), code_owner: owner(l.raw, ref), claimed: !!had, yours: is(had, ref) };
+        }) });
+      },
+      verify: async (hash, ref, { requireCode = false } = {}) => {
+        w.asked.push(`${project}:${ref}`);
+        if (w.says) return wire({ ok: false, state: w.says });
+        const transfers = txs.get(hash).map((l) => {
+          const key = `${hash}:${l.logIndex}`;
+          const had = claimed.get(key);
+          if (had) return { state: STATE.ALREADY_CLAIMED, logIndex: l.logIndex, yours: is(had, ref) };
+          const whose = owner(l.raw, ref);
+          if (whose !== 'you' && requireCode) return { state: STATE.WRONG_CODE, logIndex: l.logIndex, yours: false };
+          if (whose === 'someone_else') return { state: STATE.ALREADY_CLAIMED, logIndex: l.logIndex, yours: false, reserved: true };
+          const wpcn = Number(l.raw) / 1e8;
+          claimed.set(key, { project, ref, txhash: hash, log_index: l.logIndex, wpcn, credited_rate_usd: RATE, usd_credited: wpcn * RATE, bonus_pct: 0 });
+          return { state: STATE.CREDITED, logIndex: l.logIndex, wpcn, rate_usd: RATE, bonus_pct: 0, usd: wpcn * RATE };
+        });
+        const paid = transfers.filter((x) => x.state === STATE.CREDITED);
+        const state = paid.length ? STATE.CREDITED : transfers.some((x) => x.state === STATE.WRONG_CODE) ? STATE.WRONG_CODE : STATE.ALREADY_CLAIMED;
+        return wire({ state, transfers, usd_total: paid.reduce((a, x) => a + x.usd, 0) });
+      },
+      claims: async (ref) => (w.claimsDown ? { state: STATE.UNREADABLE } : wire({ ok: true, claims: [...claimed.values()].filter((c) => is(c, ref)) })),
+    };
+  };
+  // A claim from before 2026-12-23, when whoever asked first got everything.
+  w.claimOldRule = (project, ref, hash) => {
+    for (const l of txs.get(hash)) {
+      const wpcn = Number(l.raw) / 1e8;
+      claimed.set(`${hash}:${l.logIndex}`, { project, ref, txhash: hash, log_index: l.logIndex, wpcn, credited_rate_usd: RATE, usd_credited: wpcn * RATE, bonus_pct: 0 });
+    }
+  };
   return w;
 }
 
-// The bot: chats 7, 8 and 9 with $1 each and their tags above.
+// The bot: chats 7, 8 and 9 with $1 each and their codes above.
 function bot(w) {
   const db = freshDb({ balanceMicro: START, chats: [7, 8, 9] });
-  if (tags) for (const [chat, tag] of Object.entries(TAG)) db.prepare('INSERT INTO wpcn_tags (chat_id, tag, created_at) VALUES (?,?,?)').run(Number(chat), tag, nowSec());
+  for (const [chat, tag] of Object.entries(TAG)) tags.saveTag(db, Number(chat), tag);
   const alerts = [];
-  const svc = new WpcnService(db, { token: 'x', enabled: true, chain: w.reader, alert: async (html) => { alerts.push(html); return true; } });
+  const alert = async (html) => { alerts.push(html); return true; };
+  const svc = new WpcnService(db, { token: 'x', enabled: true });
   svc.client = w.client('pcnaibot');
-  svc.paymentInfo = async () => (w.health ? { payTo: PAY_TO, bonusPct: 0, minConfirmations: 3 } : null);
   return {
     db, svc, alerts,
     // What a pasted hash goes through in bot.mjs: written down, asked about, the answer written down.
@@ -91,7 +120,8 @@ function bot(w) {
       return r;
     },
     got: (chat) => user(db, chat).b - START,
-    tellOwner: (o = {}) => review.alertReviews(db, { alert: svc.alert, rate: async () => RATE_E12, ...o }),
+    tellOwner: (o = {}) => review.alertReviews(db, { alert, rate: async () => RATE_E12, ...o }),
+    settle: () => review.settleReviews(db, svc.client),
   };
 }
 
@@ -102,7 +132,7 @@ test('a stranger who pastes the hash first gets nothing, and the payer still get
   const stranger = await b.paste(8, hash);
   assert.equal(b.got(8), 0, "somebody else's payment");
   assert.equal(stranger.state, 'needs_person');
-  assert.deepEqual(w.asked, [], 'and it was not claimed: asking the verifier is claiming');
+  assert.deepEqual([w.asked, w.claimed.size], [[], 0], 'and nothing was claimed');
 
   const payer = await b.paste(7, hash);
   assert.equal(payer.state, STATE.CREDITED);
@@ -135,7 +165,7 @@ test('an amount without a tag: not credited, not claimed, written down, and the 
   for (const need of [hash, '50.00000000 wPCN', '(about $1.48)', SENDER, 'chat <code>7</code>, whose code is 01234', "nobody's code"]) assert.ok(text.includes(need), `the alert must say ${need}: ${text}`);
 });
 
-test('a payment that ends in the tag of another user: the alert says whose it is, and they still get it', async () => {
+test('a payment that ends in the code of another user: the alert says whose it is, and they still get it', async () => {
   const w = world();
   const b = bot(w);
   const hash = w.pay(3, '12.50056789');
@@ -143,12 +173,19 @@ test('a payment that ends in the tag of another user: the alert says whose it is
   await b.tellOwner();
   assert.match(b.alerts[0], /the code of <b>another user<\/b>, chat <code>8<\/code>/);
   assert.match(b.alerts[0], /Do not credit it to chat 7/);
+  assert.match(b.alerts[0], /there is nothing to do\.$/, 'and it does not go on to say how to credit it');
   assert.equal(review.reviewsWaiting(b.db), 1);
   await b.paste(8, hash);
   assert.equal(b.got(8), worth('12.50056789'));
-  assert.deepEqual(await review.settleReviews(b.db, b.svc.client), []);
+  assert.deepEqual(await b.settle(), []);
   assert.equal(review.reviewsWaiting(b.db), 0, 'nothing is left to decide');
   assert.equal(b.got(7), 0);
+
+  // The code of somebody this bot has never seen: all PCoin services share the address.
+  w.codes.set(77777, { project: 'another-service', ref: 'x' });
+  await b.paste(7, w.pay(50, '3.00077777'));
+  await b.tellOwner();
+  assert.match(b.alerts[1], /the code of <b>a customer of another PCoin service<\/b>.*Do not credit it to chat 7/);
 });
 
 test('several transfers in one transaction: each is judged by its own amount', async () => {
@@ -158,9 +195,9 @@ test('several transfers in one transaction: each is judged by its own amount', a
   const r = await b.paste(7, hash);
   assert.equal(r.state, STATE.CREDITED);
   assert.equal(b.got(7), Number((satsToNanoUsd(sat('10.00001234'), RATE_E12) + satsToNanoUsd(sat('1.00001234'), RATE_E12)) / 1000n), 'both of its own, and no more');
-  assert.deepEqual(r.review.logs.map((l) => l.raw), [sat('5.5')], 'only the one without a tag needs a person');
+  assert.deepEqual(r.review.logs.map((l) => l.raw), [sat('5.5')], 'only the one without a code needs a person');
+  assert.equal(w.claimed.size, 2, 'and the verifier has claimed no more than that');
 
-  // The verifier gave the whole transaction to chat 7. Chat 8 is credited from its records.
   const other = await b.paste(8, hash);
   assert.equal(other.state, STATE.CREDITED);
   assert.equal(b.got(8), worth('20.00056789'));
@@ -169,17 +206,22 @@ test('several transfers in one transaction: each is judged by its own amount', a
   assert.equal(b.got(9), 0);
   assert.deepEqual(b.db.prepare('SELECT log_index, chat_id FROM wpcn_claims ORDER BY log_index').all(),
     [{ log_index: 0, chat_id: 7 }, { log_index: 3, chat_id: 8 }, { log_index: 9, chat_id: 7 }]);
+  // The owner gives the last one to chat 7. What the others had claimed does not worry anybody.
+  adminCredit(b.db, { chatId: 7, microUsd: 163_350n, note: hash, requestId: 'req-00004' });
+  assert.deepEqual(await b.settle(), [{ chatId: 7, micro: 163_350, txhash: hash, taken: null }]);
+  assert.equal(w.claimed.get(`${hash}:6`).ref, 'by-hand');
   assert.equal(reconcile(b.db).ok, true);
 });
 
-test('what was pasted before tags existed is still valid', async () => {
+test('what was paid before codes existed is still theirs', async () => {
   const w = world();
   const b = bot(w);
-  const waiting = w.pay(5, '30');
-  W.recordCheck(b.db, 7, waiting);
-  if (tags) b.db.prepare('UPDATE wpcn_checks SET untagged_ok = 1').run(); // what migration 019 does
-  assert.equal((await b.paste(7, waiting)).state, STATE.CREDITED);
-  assert.equal(b.got(7), worth('30'));
+  // Banked for chat 7 by the verifier, and the answer was lost: the amount carries no code.
+  const parked = w.pay(5, '30');
+  w.claimOldRule('pcnaibot', '7', parked);
+  assert.equal((await b.paste(8, parked)).state, STATE.ALREADY_CLAIMED, 'not for anybody else');
+  const r = await b.paste(7, parked);
+  assert.deepEqual([r.state, r.healed, b.got(7), b.got(8)], [STATE.CREDITED, true, worth('30'), 0]);
   // Credited by the old code: still theirs, and nobody is asked about it.
   const done = w.pay(6, '40');
   b.db.prepare('INSERT INTO wpcn_claims (txhash, log_index, chat_id, wpcn_sat, usd_micro, rate_e12, bonus_pct, created_at) VALUES (?,0,9,?,?,?,0,?)')
@@ -189,37 +231,51 @@ test('what was pasted before tags existed is still valid', async () => {
   assert.deepEqual([again.state, again.yours, w.asked.length], [STATE.ALREADY_CLAIMED, true, asked]);
   const thief = await b.paste(8, done);
   assert.deepEqual([thief.state, thief.yours, b.got(8)], [STATE.ALREADY_CLAIMED, false, 0], 'used, and nothing for a person to do');
+  // Used up at another PCoin service: the same.
+  const elsewhere = w.pay(51, '15');
+  w.claimOldRule('another-service', 'x', elsewhere);
+  assert.deepEqual(await b.paste(7, elsewhere).then((x) => [x.state, x.yours]), [STATE.ALREADY_CLAIMED, false]);
+  assert.equal(review.reviewsWaiting(b.db), 0);
 });
 
 test('what cannot be read resolves nothing, and is not claimed either', async () => {
   const w = world();
   const b = bot(w);
   const hash = w.pay(7, '50.00001234');
-  w.chain = STATE.UNREADABLE;
+  for (const seen of [STATE.UNREADABLE, STATE.PENDING, STATE.REORGED]) {
+    w.sees = seen;
+    const r = await b.paste(7, hash);
+    assert.equal(r.state, seen);
+    assert.ok(!W.FINAL_STATES.has(r.state), 'it is asked again');
+  }
+  w.sees = { ok: false, state: STATE.CONFIRMING, confirmations: 2, required: 15, transfers: [] };
+  assert.deepEqual(await b.paste(7, hash).then((r) => [r.state, r.confirmations, r.required]), [STATE.CONFIRMING, 2, 15]);
+  // Found, and something in the answer is not what it should be.
+  const good = { logIndex: 0, payer: SENDER, wpcn: 50.00001234, wpcn_raw: '5000001234', code_owner: 'you', claimed: false, yours: false };
+  for (const bad of [{ wpcn_raw: undefined }, { wpcn_raw: '0' }, { wpcn_raw: '5e9' }, { logIndex: '0' }, { code_owner: undefined }, { claimed: undefined }, { yours: null }]) {
+    w.sees = { ok: true, state: STATE.FOUND, transfers: [{ ...good, ...bad }] };
+    assert.equal((await b.paste(7, hash)).state, STATE.UNREADABLE, JSON.stringify(bad));
+  }
+  w.sees = { ok: true, state: STATE.FOUND, transfers: [] };
   assert.equal((await b.paste(7, hash)).state, STATE.UNREADABLE);
-  w.chain = STATE.PENDING;
-  assert.equal((await b.paste(7, hash)).state, STATE.PENDING);
-  w.chain = null;
-  w.health = false;
-  assert.equal((await b.paste(7, hash)).state, STATE.UNREADABLE, 'the payment address is not known');
-  assert.deepEqual(w.asked, []);
-  w.health = true;
-  // The last three contradict what was just read on the chain. "pending" counts as unreadable too: a
-  // payment that stays there for six hours has to reach a person, and one nobody ever saw does not.
-  for (const [said, want] of [[STATE.CONFIRMING, STATE.CONFIRMING], [STATE.UNREADABLE, STATE.UNREADABLE],
-    [STATE.PENDING, STATE.UNREADABLE], [STATE.NO_PAYMENT, STATE.UNREADABLE], [STATE.REVERTED, STATE.UNREADABLE]]) {
-    w.verifier = said;
+  assert.deepEqual([w.asked, review.reviewsWaiting(b.db)], [[], 0]);
+  w.sees = null;
+  // The last five contradict what it has just shown. "pending" counts as unreadable too: a payment that
+  // stays there for six hours has to reach a person, and one nobody ever saw does not.
+  for (const [said, want] of [[STATE.CONFIRMING, STATE.CONFIRMING], [STATE.REORGED, STATE.REORGED], [STATE.UNREADABLE, STATE.UNREADABLE],
+    [STATE.PENDING, STATE.UNREADABLE], [STATE.NO_PAYMENT, STATE.UNREADABLE], [STATE.REVERTED, STATE.UNREADABLE], [STATE.WRONG_CODE, STATE.UNREADABLE], ['new', STATE.UNREADABLE]]) {
+    w.says = said;
     const r = await b.paste(7, hash);
     assert.equal(r.state, want, `the verifier says ${said}`);
     assert.ok(!W.FINAL_STATES.has(r.state), 'it is asked again');
   }
   assert.equal(b.got(7), 0);
-  w.verifier = null;
+  w.says = null;
   assert.equal((await b.paste(7, hash)).state, STATE.CREDITED);
   assert.equal(b.got(7), worth('50.00001234'));
 });
 
-test('the verifier claimed it but its answer was lost, or does not match the chain', async () => {
+test('the verifier claimed it but its answer was lost, or does not match what it showed', async () => {
   const w = world();
   const b = bot(w);
   const hash = w.pay(8, '50.00001234');
@@ -232,20 +288,20 @@ test('the verifier claimed it but its answer was lost, or does not match the cha
 
   const odd = w.pay(9, '60.00001234');
   await b.svc.client.verify(odd, '7');
-  w.claimed.get(`${odd}:0`).wpcn = 6000.00001234;       // a record that is not what the chain shows
+  w.claimed.get(`${odd}:0`).wpcn = 6000.00001234;       // a record of another amount
   assert.equal((await b.paste(7, odd)).state, STATE.UNREADABLE);
   assert.equal(b.got(7), worth('50.00001234'), 'nothing is credited from it');
 });
 
-test('a tagged payment that another PCoin service already claimed goes to a person', async () => {
+test('a payment with the right code that somebody else had claimed goes to a person', async () => {
   const w = world();
   const b = bot(w);
   const hash = w.pay(10, '50.00001234');
-  await w.client('another-service').verify(hash, 'somebody');
+  w.claimOldRule('another-service', 'somebody', hash);
   const r = await b.paste(7, hash);
   assert.deepEqual([r.state, r.review.why, b.got(7)], ['needs_person', 'elsewhere', 0]);
   await b.tellOwner();
-  assert.match(b.alerts[0], /already claimed outside this bot/);
+  assert.match(b.alerts[0], /this person's own code.*already claimed by somebody else/s);
 });
 
 test("the owner's credit by hand ends it: told once, used up everywhere, never credited twice", async () => {
@@ -255,14 +311,15 @@ test("the owner's credit by hand ends it: told once, used up everywhere, never c
   await b.paste(7, hash);
   await b.paste(9, hash);                               // two people say it is theirs
   adminCredit(b.db, { chatId: 7, microUsd: 1_000_000n, note: 'something else', requestId: 'req-00000' });
-  assert.deepEqual(await review.settleReviews(b.db, b.svc.client), [], 'a credit that does not name the hash decides nothing');
+  assert.deepEqual(await b.settle(), [], 'a credit that does not name the hash decides nothing');
 
   adminCredit(b.db, { chatId: 7, microUsd: 1_480_000n, note: `wPCN ${hash.toUpperCase().replace('X', 'x')}`, requestId: 'req-00001' });
-  w.verifier = STATE.UNREADABLE;
-  assert.deepEqual(await review.settleReviews(b.db, b.svc.client), [], 'not claimed yet: asked again');
-  w.verifier = null;
-  assert.deepEqual(await review.settleReviews(b.db, b.svc.client), [{ chatId: 7, micro: 1_480_000, txhash: hash, elsewhere: false }]);
-  assert.deepEqual(await review.settleReviews(b.db, b.svc.client), [], 'once');
+  assert.equal((await b.paste(8, hash)).state, STATE.ALREADY_CLAIMED, 'dealt with: a third person is not one more decision');
+  w.says = STATE.UNREADABLE;
+  assert.deepEqual(await b.settle(), [], 'not claimed yet: asked again');
+  w.says = null;
+  assert.deepEqual(await b.settle(), [{ chatId: 7, micro: 1_480_000, txhash: hash, taken: null }]);
+  assert.deepEqual(await b.settle(), [], 'once');
   assert.equal(review.reviewsWaiting(b.db), 0, 'both pastes are answered');
   assert.equal((await w.client('another-service').verify(hash, 'x')).state, STATE.ALREADY_CLAIMED, 'no other service will take it');
 
@@ -276,11 +333,13 @@ test("the owner's credit by hand ends it: told once, used up everywhere, never c
   await b.paste(7, gone);
   await w.client('another-service').verify(gone, 'x');
   adminCredit(b.db, { chatId: 7, microUsd: 590_000n, note: gone, requestId: 'req-00002' });
-  assert.equal((await review.settleReviews(b.db, b.svc.client))[0].elsewhere, true);
-  // Credited by hand to one user, and tagged for another: no second credit without a person.
+  assert.equal((await b.settle())[0].taken, 'claimed');
+  // Credited by hand to one user, and it carries another one's code: the owner hears that too, and
+  // there is no second credit without a person.
   const both = w.pay(13, '50.00040021');
   await b.paste(7, both);
   adminCredit(b.db, { chatId: 7, microUsd: 1_480_000n, note: both, requestId: 'req-00003' });
+  assert.equal((await b.settle())[0].taken, 'code');
   const r = await b.paste(9, both);
   assert.deepEqual([r.state, r.review.why, b.got(9)], ['needs_person', 'by_hand', 0]);
   assert.equal(reconcile(b.db).ok, true);
@@ -315,52 +374,65 @@ test('a payment that nobody could check for six hours goes to a person, not into
   assert.deepEqual(W.giveUpChecks(db), []);
   // The chain answers again and the customer pastes it once more: credited, and off the owner's list.
   assert.equal((await b.paste(7, w.pay(20, '50.00001234'))).state, STATE.CREDITED);
-  await review.settleReviews(db, b.svc.client);
+  await b.settle();
   assert.deepEqual([review.reviewsWaiting(db), await b.tellOwner()], [0, 0]);
+
+  // Or the owner credits it by hand. It carries that customer's own code, so it is used up in their name.
+  const late = w.pay(22, '50.00056789');
+  W.recordCheck(db, 8, late, t0);
+  W.noteCheck(db, 8, late, STATE.UNREADABLE, t0 + 60);
+  W.giveUpChecks(db);
+  adminCredit(db, { chatId: 8, microUsd: 1_480_000n, note: late, requestId: 'req-00005' });
+  assert.deepEqual(await b.settle(), [{ chatId: 8, micro: 1_480_000, txhash: late, taken: null }]);
+  assert.equal(w.claimed.get(`${late}:0`).ref, '8');
+  assert.deepEqual(await b.paste(8, late).then((r) => [r.state, r.yours, b.got(8)]), [STATE.ALREADY_CLAIMED, true, 1_480_000], 'once');
 });
 
-// ---- the tags ------------------------------------------------------------------------------------
+// ---- the codes -----------------------------------------------------------------------------------
 
-test('a tag is five digits, one per user, the same for ever, and never an ordinary amount', () => {
-  const db = freshDb({ chats: [7] });
-  const other = openDb(db.name);                        // a second process
-  const seen = new Set();
-  for (let chat = 1000; chat < 1400; chat++) {
-    const tag = tags.tagFor(chat % 2 ? db : other, chat);
-    assert.ok(Number.isInteger(tag) && tag >= 1 && tag <= 99999 && tag % 100 !== 0, String(tag));
-    assert.equal(tags.tagFor(chat % 2 ? other : db, chat), tag);
-    seen.add(tag);
-  }
-  assert.equal(seen.size, 400, 'no two users share one');
-  assert.throws(() => db.prepare('INSERT INTO wpcn_tags (chat_id, tag, created_at) VALUES (1, ?, 0)').run([...seen][0]), /UNIQUE/);
-  assert.equal(tags.tagExample(77), '50.00000077');
-  assert.equal(tags.tagOfAmount(sat(tags.tagExample(77))), 77);
-});
-
-test('the tags run out: the owner hears early, once a day, and nothing crashes', async () => {
+test('the verifier gives out the codes: the same one every time, and a copy is kept here', async () => {
   const w = world();
   const b = bot(w);
-  const fill = b.db.prepare('INSERT OR IGNORE INTO wpcn_tags (chat_id, tag, created_at) VALUES (?,?,0)');
-  const give = (from, to) => b.db.transaction(() => { for (let n = from; n < to; n++) if (n % 100) fill.run(1e6 + n, n); })();
-  give(1, 80000);
-  assert.equal(b.svc.tagOf(7), 1234);
-  assert.equal(b.alerts.length, 0);
-  give(80000, 99999);                                   // everything but 99999
-  assert.equal(b.svc.tagOf(501), 99999, 'the last one is still given out');
-  assert.equal(b.svc.tagOf(502), null);
-  assert.equal(b.svc.tagOf(7), 1234, 'everybody keeps theirs');
-  assert.equal(b.alerts.length, 1);
-  assert.match(b.alerts[0], /99000 of 99000 payment codes/);
+  assert.equal(await b.svc.tagOf(7), 1234);
+  const fresh = await b.svc.tagOf(500);                 // somebody new
+  assert.deepEqual(w.codes.get(fresh), { project: 'pcnaibot', ref: '500' });
+  assert.equal(await b.svc.tagOf(500), fresh);
+  assert.deepEqual([tags.tagOfChat(b.db, 500), tags.chatOfTag(b.db, fresh)], [fresh, 500]);
+  assert.equal(tags.tagExample(77), '50.00000077');
 
-  b.db.prepare("INSERT INTO users (chat_id, model, created_at) VALUES (502, 'studio', 0)").run();
-  const r = await b.paste(502, w.pay(30, '50.00001234'));
-  assert.deepEqual([r.state, r.review.why], ['needs_person', 'no_tag']);
+  // It cannot be asked: no code, no payment screen (bot.mjs wpcnScreen).
+  w.codesDown = true;
+  assert.equal(await b.svc.tagOf(7), null);
+  assert.equal(await b.svc.tagOf(501), null);
+  assert.equal(tags.tagOfChat(b.db, 7), 1234, 'our copy stays');
+  // A paste is still looked at; the texts just cannot name a code they do not know.
+  b.db.prepare("INSERT INTO users (chat_id, model, created_at) VALUES (501, 'studio', 0)").run();
+  assert.equal((await b.paste(501, w.pay(30, '50'))).review.why, 'untagged');
   await b.tellOwner();
-  assert.match(b.alerts[1], /Every payment code has been given out/);
+  assert.match(b.alerts[0], /Pasted by chat <code>501<\/code>\./);
+  w.codesDown = false;
+
+  // Its records were lost: it is told which code we have shown, and gives the same one again ...
+  w.codes.delete(1234);
+  assert.equal(await b.svc.tagOf(7), 1234);
+  // ... unless somebody else has it by now. Then its answer counts, here too.
+  w.codes.set(56789, { project: 'pcnaibot', ref: '9' });
+  w.codes.delete(40021);
+  assert.equal(await b.svc.tagOf(9), 56789);
+  assert.deepEqual([tags.chatOfTag(b.db, 56789), tags.tagOfChat(b.db, 8)], [9, null]);
+  const other = await b.svc.tagOf(8);
+  assert.ok(other !== 56789 && w.codes.get(other).ref === '8');
+});
+
+test('a hash pasted before the payment screen was ever opened: the answer can name the code', async () => {
+  const w = world();
+  const b = bot(w);
+  b.db.prepare("INSERT INTO users (chat_id, model, created_at) VALUES (600, 'studio', 0)").run();
+  await b.paste(600, w.pay(32, '50'));
+  assert.ok(tags.tagOfChat(b.db, 600) !== null);
 });
 
 test('amounts stay integers: the last five digits survive at any size, and dust is readable', async () => {
-  assert.equal(tags.tagOfAmount(2n ** 53n + 4321n), Number((2n ** 53n + 4321n) % 100000n));
   // What the verifier prints is a double. Whatever it banks must read back as the chain's integer.
   let x = 12345n;
   for (let i = 0; i < 20000; i++) {
@@ -369,10 +441,10 @@ test('amounts stay integers: the last five digits survive at any size, and dust 
     const wire = JSON.parse(JSON.stringify({ logIndex: 1, wpcn: Number(raw) / 1e8, usd: (Number(raw) / 1e8) * RATE, rate_usd: RATE }));
     assert.equal(W.creditableRows([wire], null)[0]?.wpcnSat, raw, `${raw} came back as ${wire.wpcn}`);
   }
-  // A careful customer tries the tag alone first: worth less than a millionth of a dollar.
+  // A careful customer tries the code alone first: worth less than a millionth of a dollar.
   const w = world();
   const b = bot(w);
-  b.db.prepare('UPDATE wpcn_tags SET tag = 99 WHERE chat_id = 7').run();
+  w.codes.set(99, { project: 'pcnaibot', ref: '7' });
   const r = await b.paste(7, w.pay(31, '0.00000099'));
   assert.deepEqual([r.state, r.duplicate, b.got(7)], [STATE.CREDITED, false, 0]);
   assert.equal(reconcile(b.db).ok, true);
@@ -387,67 +459,9 @@ test('every language shows the tag and the example amount', () => {
   }
 });
 
-// ---- reading the chain ----------------------------------------------------------------------------
-
-const topic = (address) => `0x${address.slice(2).padStart(64, '0')}`;
-const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
-const word = (raw) => `0x${raw.toString(16).padStart(64, '0')}`;
-
-test('the chain is read from whichever RPC gives a usable answer; none is "unreadable", never "no payment"', async (t) => {
-  const { WpcnChain, WPCN_CONTRACT } = reader;
-  const hash = hashOf(40);
-  const transfer = (over = {}) => ({ address: WPCN_CONTRACT, topics: [TRANSFER, topic(SENDER), topic(PAY_TO)], data: word(sat('50.00001234')), logIndex: '0x1f', ...over });
-  const receipt = (over = {}) => ({ transactionHash: hash, status: '0x1', logs: [transfer()], ...over });
-  const urls = [];
-  const rpc = (answer) => new Promise((done) => {
-    const s = createServer((req, res) => {
-      let body = '';
-      req.on('data', (c) => { body += c; });
-      req.on('end', () => {
-        const a = answer(JSON.parse(body));
-        res.writeHead(a.http ?? 200, { 'content-type': 'application/json' });
-        res.end(a.text ?? JSON.stringify({ jsonrpc: '2.0', id: 1, ...a }));
-      });
-    });
-    t.after(() => { s.closeAllConnections(); s.close(); });
-    s.listen(0, '127.0.0.1', () => done(`http://127.0.0.1:${s.address().port}/`));
-  });
-  const read = async (...answers) => {
-    urls.length = 0;
-    for (const a of answers) urls.push(await rpc(typeof a === 'function' ? a : () => a));
-    return new WpcnChain({ urls, timeoutMs: 1000 }).transfers(hash, PAY_TO.toUpperCase().replace('X', 'x'));
-  };
-  const found = { state: 'found', logs: [{ logIndex: 31, raw: sat('50.00001234'), sender: SENDER }] };
-
-  assert.deepEqual(await read({ result: receipt() }), found);
-  // Everything an unwell RPC does, then a well one.
-  assert.deepEqual(await read(
-    { http: 502, text: '<html>Bad Gateway</html>' }, { text: '<html>' }, { error: { message: 'limit exceeded' } }, {},
-    { result: receipt({ transactionHash: hashOf(41) }) }, { result: receipt({ status: undefined }) }, { result: receipt({ logs: null }) },
-    { result: receipt({ logs: [transfer({ data: '0x' })] }) }, { result: receipt() },
-  ), found);
-  assert.deepEqual(await read({ text: '<html>' }, { http: 500 }), { state: STATE.UNREADABLE });
-  // "Unknown transaction" from one node may only mean that node is behind. Two of them settle it.
-  assert.deepEqual(await read({ result: null }, { result: receipt() }), found);
-  assert.deepEqual(await read({ result: null }, { http: 500 }, { result: null }, { http: 500 }), { state: STATE.PENDING });
-  assert.deepEqual(await read({ result: null }), { state: STATE.PENDING });
-  assert.deepEqual(await read({ result: receipt({ status: '0x0' }) }), { state: STATE.REVERTED });
-  // Another token, another recipient, another event, and a transfer of nothing are not payments.
-  assert.deepEqual(await read({ result: receipt({ logs: [
-    transfer({ address: `0x${'cc'.repeat(20)}` }), transfer({ topics: [TRANSFER, topic(PAY_TO), topic(SENDER)] }),
-    transfer({ topics: [`0x${'11'.repeat(32)}`, topic(SENDER), topic(PAY_TO)] }), transfer({ data: word(0n) }),
-  ] }) }), { state: STATE.NO_PAYMENT });
-
-  const eth = await rpc(() => ({ result: '0x1' }));
-  const bsc = await rpc(() => ({ result: '0x38' }));
-  assert.deepEqual(await new WpcnChain({ urls: [eth, bsc, 'http://127.0.0.1:1/'], timeoutMs: 1000 }).probe(), { answer: 1, of: 3 }, 'another chain does not count');
-  assert.throws(() => new WpcnChain({ urls: ['bsc.example/secret-key'] }), (e) => /WPCN_RPC_URLS/.test(e.message) && !/secret-key/.test(e.message));
-  assert.equal(new WpcnChain({ urls: [] }).urls.length, 4, 'nothing configured: the public list');
-});
-
 // ---- the migration --------------------------------------------------------------------------------
 
-test('migration 019 on a database from before: old pastes keep the old rule, new ones need a tag', () => {
+test('migration 019 on a database from before, with payments in it', () => {
   const path = join(mkdtempSync(join(tmpdir(), 'pcnaibot-019-')), 'old.db');
   const old = openDb(path);
   for (const m of pendingMigrations(old).filter((x) => x.version < 18)) applyMigration(old, m);

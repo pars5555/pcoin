@@ -83,8 +83,7 @@ lib/
   billing.mjs            reserve → settle | release | hold | age-out
   telegram.mjs           Bot API, HTML escaping, splitting, retry_after
   wpcn.mjs               wPCN top-ups, ported from checker_pc_am's WpcnService
-  wpcn-tags.mjs          each user's own five-digit code, the end of every wPCN amount they send
-  wpcn-chain.mjs         reads one BNB Smart Chain transaction, before anything is claimed
+  wpcn-tags.mjs          our copy of each user's five-digit code, the end of every wPCN amount they send
   wpcn-review.mjs        wPCN payments a person decides: the admins' alert, the credit by hand
   vendor/wpcn-pay.mjs    the shared verifier client, VENDORED VERBATIM
   studio.mjs             the free chat agent: prompt, `propose` tool, checks, history, limits
@@ -210,22 +209,20 @@ crosses a line gets a kind refusal and no card. The provider's own filter is the
 Everybody pays one address and pastes the transaction hash, and every payment is public on BscScan
 the moment it is made. Knowing a hash proves nothing, and neither does naming its sender.
 
-* **Every user has a permanent five-digit code** (`wpcn_tags`, UNIQUE), drawn at random the first time
-  they open the wPCN screen or paste a hash. They send any amount that ends in it: with the code
-  01234, for example 50.00001234 wPCN. In 1e-8 units the amount modulo 100,000 is the code. Multiples
-  of 100 are never given out, because amounts people type (12.5) end in them; that leaves 99,000. From
-  90 % used the admins are warned once a day.
-* **The bot reads the transaction itself, first** (`lib/wpcn-chain.mjs`): asking the verifier IS
-  claiming, for every transfer in the transaction at once. It uses the verifier's public nodes, or
-  `WPCN_RPC_URLS`, and needs outbound HTTPS to them; the log says at every start how many answer (3 of
-  4 is normal: `rpc.ankr.com` wants an API key since at least 2026-12-22).
+* **Every user has a permanent five-digit code.** They send any amount that ends in it: with the code
+  01234, for example 50.00001234 wPCN. In 1e-8 units the amount modulo 100,000 is the code.
+* **The shared verifier gives the codes out** (`POST /code`, since 2026-12-23; `contrib/wpcn-pay`) and
+  enforces them for every PCoin service at once, because they all share the address. `wpcn_tags` is our
+  copy, for the texts and the admins' alert. No code from the verifier, no payment screen.
+* **The bot looks first** (`POST /look`): that claims nothing, while asking for a credit banks it in the
+  same breath. The verifier reads the chain and needs two BNB nodes that agree.
 * **Only a transfer that ends in the user's own code is claimed and credited**, each transfer judged
-  by its own amount, and only when what the verifier banked matches the chain: same log, same amount.
+  by its own amount, and only when what the verifier banked is what it had shown: same log, same amount.
 * **Everything else waits for a person**, neither credited nor claimed. The customer is told that
   nothing is lost. The admins get the hash, the amount, the sender, who pasted it and whose code it
   ends in -- once per payment, at most 3 a day per person and 20 in all; the rest wait their turn.
-* Payments credited before the migration are not touched, and a hash pasted before it keeps the old
-  rule.
+* Payments credited before codes existed are not touched. `wpcn_checks.untagged_ok` belonged to that
+  change and is not read any more.
 * The verifier credits from `creditRateUsd` (`serviceRate` only on an origin still serving the old
   body), never `price` or `sellPriceUsd`, and its bonus has been 0 since 2026-09-11: wPCN is worth
   exactly what the same amount of PCN is. This rail's own PCN deposits read the rate the same way
@@ -235,8 +232,8 @@ the moment it is made. Knowing a hash proves nothing, and neither does naming it
 **Crediting one by hand:** admin.pc.am → PcoinAiBot → credit, **with the whole transaction hash in the
 note**. Within a minute the bot tells the customer and claims the hash at the verifier (as `by-hand`),
 so that no other PCoin service can be paid with it too. Without the hash in the note neither happens.
-Never credit an amount that ends in ANOTHER user's code: that user gets it by pasting the hash. A claim
-you do not believe needs no action. `/stats` counts the ones that are waiting (30 days); to list them:
+Never credit an amount that ends in ANOTHER customer's code: they get it by pasting the hash, and the
+bot says so if you do. A claim you do not believe needs no action. `/stats` counts the ones that are waiting (30 days); to list them:
 
 ```sql
 SELECT chat_id, txhash, datetime(review_at, 'unixepoch') AS since, review
@@ -398,7 +395,7 @@ the owner from a monitoring-setup step.
 ## Testing
 
 ```sh
-node --test test/          # 306 tests, no network
+node --test test/          # 305 tests, no network
 sh test/heartbeat-check.test.sh   # the host alert script: Stars books and PCN books (needs python3)
 ```
 
@@ -418,8 +415,7 @@ config and every request sent to localhost. `wpcn-e2e.test.mjs` starts the real
   refuses anything but empty until the builder learns the edit call. The edit models take the
   source video as a URL, which OonaCode keeps for 24 hours.
 * **Leftovers of the retired chat product**: the `agent_sessions`, `agent_files` and
-  `model_prices` tables and `@resvg/resvg-js` in package.json are unused since 2026-09-26; drop them
-  in a later migration / lockfile change.
+  `model_prices` tables are unused since 2026-09-26; drop them in a later migration.
 
 ---
 
@@ -447,6 +443,10 @@ Neither container publishes a port. If one ever must: `-p 127.0.0.1:port:port`,
 **never a bare `-p`** — Docker writes DNAT rules straight into iptables and they
 are evaluated *before* ufw's chains, so a bare publish exposes the port to the
 internet while ufw still reports it closed.
+
+**Package versions are pinned** in `package-lock.json`, and `npm ci` refuses anything else, so a rebuild
+installs what was tested. To take updates on purpose: `npm update --package-lock-only`, build, run the
+suite in the new image, commit the file.
 
 ## What the provider will not tell you
 

@@ -2,8 +2,14 @@
 //
 //   import { WpcnPay, isCredit, humanMessage } from './wpcn-pay.mjs';
 //   const wpcn = new WpcnPay(process.env.WPCN_PAY_TOKEN);
-//   const r = await wpcn.verify(txhash, String(user.id));
+//   const { code, example, payTo } = await wpcn.code(String(user.id));   // on the payment page
+//   const r = await wpcn.verify(txhash, String(user.id), { requireCode: true });
 //   if (isCredit(r)) { /* credit r.usd_total, once */ }
+//
+// ALWAYS WITH A CODE. A payment is public the moment it is made, so without one the first person to
+// paste its hash gets the credit, whoever paid. The customer sends an amount that ends in their own
+// five digits, and requireCode refuses everything else. A service whose customers were never shown a
+// code (it said verify(txhash, id) until 2026-12-23) keeps working as before, unprotected.
 //
 // The verifier owns the anti-double-credit ledger, so a project never has to
 // decide whether a hash has been claimed before -- it asks, and the answer is
@@ -31,6 +37,9 @@ export const STATE = {
   NO_PAYMENT:      'no_payment',        // real tx, paid us nothing
   REVERTED:        'reverted',          // failed on chain
   REORGED:         'reorged',           // block no longer canonical
+  WRONG_CODE:      'wrong_code',        // paid us, but not with this user's code; NOTHING was claimed
+  WRONG_PAYER:     'wrong_payer',       // not from expected_payer; nothing was claimed
+  FOUND:           'found',             // look() only: it is there and deep enough
   BAD_REQUEST:     'bad_request',       // malformed hash
   UNREADABLE:      'unreadable',        // WE COULD NOT LOOK. Retry.
 };
@@ -50,8 +59,29 @@ export class WpcnPay {
    * has to try/catch will eventually forget to, and the catch block is exactly
    * where "unknown" turns into "no".
    */
-  verify(txhash, userRef) {
-    return this.#request('/verify', { txhash, user_ref: String(userRef) });
+  verify(txhash, userRef, { requireCode = false } = {}) {
+    return this.#request('/verify', { txhash, user_ref: String(userRef), ...(requireCode ? { require_code: true } : {}) });
+  }
+
+  /**
+   * This user's payment code: { ok: true, code: '04217', example: '50.00004217', payTo, minConfirmations },
+   * the same one every time -- or an object with state 'unreadable'. Without a code do not show the
+   * payment page at all: a payment without one cannot be told from anybody else's.
+   *
+   * `prefer` is for a service that gave out codes of its own before: it gets that one if it is free.
+   * Show the one that comes BACK.
+   */
+  code(userRef, { prefer } = {}) {
+    return this.#request('/code', { user_ref: String(userRef), ...(prefer ? { prefer: String(prefer) } : {}) }, 'code');
+  }
+
+  /**
+   * What is in this transaction, without claiming anything. 'found', 'confirming' and 'reorged' carry
+   * transfers: [{ logIndex, payer, wpcn, wpcn_raw, code, code_owner, claimed, yours }], where
+   * code_owner is 'you', 'someone_else' or 'nobody'. For a support page; verify() does not need it.
+   */
+  look(txhash, userRef) {
+    return this.#request('/look', { txhash, user_ref: String(userRef) });
   }
 
   /**
@@ -74,8 +104,8 @@ export class WpcnPay {
   // 'unreadable' -- which silently disabled the heal path in INTEGRATION.md 9,
   // the one that returns a customer's money after our own write was lost. It
   // failed safe (refused rather than double-credited), so nothing broke loudly;
-  // it just could never work. Found by the webai and 3dmodel teams on
-  // 2026-09-08, both reading the code rather than trusting it.
+  // it just could never work. Found by two integrators on 2026-09-08, both
+  // reading the code rather than trusting it.
   async #request(path, body, shape = 'verify') {
     let res;
     try {
@@ -107,9 +137,9 @@ export class WpcnPay {
 
     // A body we cannot parse is not an answer either. In particular it is not an
     // empty result, which is how a proxy error page becomes "no payment".
-    const wellFormed = shape === 'claims'
-      ? (j && j.ok === true && Array.isArray(j.claims))
-      : (j && typeof j.state === 'string');
+    const wellFormed = shape === 'claims' ? (j && j.ok === true && Array.isArray(j.claims))
+      : shape === 'code' ? (j && j.ok === true && /^\d{5}$/.test(j.code) && /^0x[0-9a-fA-F]{40}$/.test(j.payTo))
+        : (j && typeof j.state === 'string');
     if (!wellFormed) {
       return { state: STATE.UNREADABLE, message: `unparseable reply (HTTP ${res.status})` };
     }
@@ -134,6 +164,9 @@ export function humanMessage(r) {
     case STATE.NO_PAYMENT:      return 'That transaction did not send wPCN to our payment address.';
     case STATE.REVERTED:        return 'That transaction failed on the blockchain, so nothing was sent.';
     case STATE.REORGED:         return 'That block is being reorganised. Try again shortly.';
+    case STATE.WRONG_CODE:      return 'We found that payment, but its amount does not end in your payment code, so we cannot tell '
+                                     + 'whose it is. It is not lost: please contact support with the transaction hash.';
+    case STATE.WRONG_PAYER:     return 'That payment did not come from the wallet in your account.';
     case STATE.BAD_REQUEST:     return 'That does not look like a BSC transaction hash.';
     // The important one. This is NOT "you did not pay" -- it is "we could not
     // check". Saying the wrong thing here makes a paying customer think they

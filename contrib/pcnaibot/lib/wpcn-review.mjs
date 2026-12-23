@@ -1,6 +1,6 @@
 // wPCN payments a person has to decide (2026-12-22, migration 019).
 //
-// A pasted hash whose amount does not carry its sender's tag (lib/wpcn-tags.mjs) is not credited and
+// A pasted hash whose amount does not carry its sender's code (lib/wpcn-tags.mjs) is not credited and
 // not claimed. It is written down on its wpcn_checks row, the customer is told that nothing is lost,
 // and the owner gets everything needed to decide. The decision itself is the admin credit that
 // already exists on admin.pc.am, with the hash in its note -- that is how the bot learns that the
@@ -11,7 +11,7 @@ import { log, chatTag } from './log.mjs';
 import { STATE } from './vendor/wpcn-pay.mjs';
 import { escapeHtml } from './telegram.mjs';
 import { satsToPcnString, satsToNanoUsd, splitNano, microUsdToString } from './money.mjs';
-import { tagOfAmount, tagOwner, tagText, tagFor } from './wpcn-tags.mjs';
+import { chatOfTag, tagOfChat, tagText } from './wpcn-tags.mjs';
 
 // Payments to our address are public, so one person can paste dozens of other people's. Their owner
 // alerts are rationed per 24 h -- the rest wait, and somebody who has had none yet always goes first.
@@ -26,8 +26,7 @@ export const BY_HAND = 'by-hand';
 
 const WHY = {
   untagged: 'The amount does not end in the code of the person who pasted it.',
-  no_tag: 'Every payment code has been given out, so the person who pasted it has none.',
-  elsewhere: 'It ends in the right code, but the verifier says it was already claimed outside this bot (another PCoin service).',
+  elsewhere: 'It ends in the right code, but the verifier says it was already claimed by somebody else (another PCoin service, or credited by hand).',
   by_hand: 'It ends in the right code, but it was already credited by hand to somebody else.',
   unanswered: 'For six hours it could not be checked: BNB Smart Chain or the verifier gave no usable answer. Once they do, it is enough to ask for the hash to be pasted again.',
 };
@@ -36,7 +35,7 @@ const WHY = {
 // alert the owner again; a different one does. `claimed`: the verifier has already given this
 // transaction to somebody, so there is nothing left to claim when it is settled.
 export function openReview(db, { chatId, txhash, why, logs = [], claimed = false }, now = nowSec()) {
-  const review = JSON.stringify({ why, claimed, logs: logs.map((l) => ({ log: l.logIndex, raw: String(l.raw), sender: l.sender })) });
+  const review = JSON.stringify({ why, claimed, logs: logs.map((l) => ({ log: l.logIndex, raw: String(l.raw), sender: l.sender, owner: l.owner })) });
   db.prepare(
     `INSERT INTO wpcn_checks (chat_id, txhash, created_at, review, review_at) VALUES (@chatId, @txhash, @now, @review, @now)
      ON CONFLICT (chat_id, txhash) DO UPDATE SET review = @review, review_at = @now, alerted_at = NULL, settled_at = NULL
@@ -59,13 +58,14 @@ export const reviewsWaiting = (db, now = nowSec()) => new Set(openReviews(db, no
 
 function alertText(db, c, rate) {
   const { why, logs } = JSON.parse(c.review);
-  const tag = tagFor(db, c.chat_id);
+  const tag = tagOfChat(db, c.chat_id);
   const line = (l) => {
     const usd = rate ? ` (about $${microUsdToString(splitNano(satsToNanoUsd(l.raw, rate)).micro, 2)})` : '';
-    const owner = tagOwner(db, tagOfAmount(l.raw));
+    // Whose code it is, the verifier has said. If this bot does not know the owner, another service does.
+    const theirs = l.owner === 'someone_else' ? chatOfTag(db, Number(BigInt(l.raw) % 100_000n)) : null;
     return `• <b>${satsToPcnString(l.raw)} wPCN</b>${usd} from <code>${escapeHtml(l.sender)}</code>, log ${l.log}: ends in `
-      + (owner === null ? "nobody's code." : owner === c.chat_id ? "this person's own code."
-        : `the code of <b>another user</b>, chat <code>${owner}</code>, who gets it automatically by pasting this hash. Do not credit it to chat ${c.chat_id}.`);
+      + (l.owner === 'you' ? "this person's own code." : l.owner !== 'someone_else' ? "nobody's code."
+        : `the code of <b>${theirs === null ? 'a customer of another PCoin service</b>' : `another user</b>, chat <code>${theirs}</code>`}, who gets it automatically by pasting this hash${theirs === null ? ' there' : ''}. Do not credit it to chat ${c.chat_id}.`);
   };
   return [
     '⚠️ <b>A wPCN payment needs a person</b>',
@@ -73,8 +73,9 @@ function alertText(db, c, rate) {
     `Pasted by chat <code>${c.chat_id}</code>${tag === null ? '' : `, whose code is ${tagText(tag)}`}.`,
     ...logs.map(line),
     WHY[why] ?? escapeHtml(String(why)),
-    'Nothing was credited. If it is theirs, credit it on admin.pc.am → PcoinAiBot <b>with this hash in the note</b>: that also tells them, and marks it as used on every PCoin service.'
-      + (why === 'untagged' && tag !== null ? ` Not sure who paid? Ask for any small amount ending in ${tagText(tag)} from the same wallet.` : ''),
+    logs.length && logs.every((l) => l.owner === 'someone_else') ? 'Nothing was credited, and there is nothing to do.'
+      : 'Nothing was credited. If it is theirs, credit it on admin.pc.am → PcoinAiBot <b>with this hash in the note</b>: that also tells them, and marks it as used on every PCoin service.'
+        + (why === 'untagged' && tag !== null ? ` Not sure who paid? Ask for any small amount ending in ${tagText(tag)} from the same wallet.` : ''),
   ].join('\n');
 }
 
@@ -111,41 +112,46 @@ export async function alertReviews(db, { alert, rate = async () => null }, now =
 // A review is over when every transfer in it has been credited after all (the tag's owner pasted the
 // hash; or, when nothing could be read at the time, this person did), or when the owner has credited
 // it by hand since. That credit never went through the verifier, so the same hash would still buy
-// something on another PCoin service: it is claimed here, under BY_HAND, before the review is closed.
-// An answer that is not final closes nothing; it is asked again. Returns the payments credited by
-// hand: { chatId, micro, txhash, elsewhere }, `elsewhere` when somebody outside this bot had already
-// claimed it.
+// something on another PCoin service: it is claimed here before the review is closed, what carries the
+// customer's own code in their name and what carries nobody's under BY_HAND. An answer that is not
+// final closes nothing; it is asked again. Returns the payments credited by hand: { chatId, micro,
+// txhash, taken }, `taken` being 'claimed' when somebody else had claimed it before, 'code' when it
+// carries the code of another customer, who can still claim it, and null when all is well.
 export async function settleReviews(db, client, now = nowSec()) {
   const open = openReviews(db, now);
   if (!open.length) return [];
   const credits = db.prepare(`${HAND_CREDITS} ORDER BY id`).all();
   const credited = db.prepare('SELECT 1 FROM wpcn_claims WHERE txhash = ? AND log_index = ?');
-  const theirs = db.prepare('SELECT 1 FROM wpcn_claims WHERE txhash = ? AND chat_id = ?');
+  const gotAny = db.prepare('SELECT 1 FROM wpcn_claims WHERE txhash = ? AND chat_id = ?');
+  const answered = (r, ...states) => [STATE.CREDITED, STATE.ALREADY_CLAIMED, ...states].includes(r?.state) && Array.isArray(r.transfers);
   const done = [];
   for (const c of open) {
     const { logs, claimed } = JSON.parse(c.review);
     const hand = credits.find((h) => h.at >= c.review_at && h.note.includes(c.txhash));
     if (!hand) {
-      if (logs.length ? logs.every((l) => credited.get(c.txhash, l.log)) : theirs.get(c.txhash, c.chat_id)) {
+      if (logs.length ? logs.every((l) => credited.get(c.txhash, l.log)) : gotAny.get(c.txhash, c.chat_id)) {
         db.prepare('UPDATE wpcn_checks SET settled_at = ? WHERE chat_id = ? AND txhash = ?').run(now, c.chat_id, c.txhash);
       }
       continue;
     }
-    let elsewhere = false;
+    let taken = null;
     if (!claimed) {
-      const r = await client.verify(c.txhash, BY_HAND);
-      if (r?.state !== STATE.CREDITED && r?.state !== STATE.ALREADY_CLAIMED) {
-        log.warn('wpcn: a payment credited by hand is not claimed yet', { tx: c.txhash.slice(0, 12), state: String(r?.state) });
+      const own = await client.verify(c.txhash, String(hand.chatId), { requireCode: true });
+      const rest = await client.verify(c.txhash, BY_HAND);
+      if (!answered(own, STATE.WRONG_CODE) || !answered(rest)) {
+        log.warn('wpcn: a payment credited by hand is not claimed yet', { tx: c.txhash.slice(0, 12), state: `${own?.state}, ${rest?.state}` });
         continue;
       }
-      elsewhere = (Array.isArray(r.transfers) ? r.transfers : []).some((t) => t?.yours === false);
+      const inTheirName = new Set(own.transfers.filter((t) => t.state === STATE.CREDITED || t.yours === true).map((t) => t.logIndex));
+      const refused = rest.transfers.filter((t) => t.yours === false && !inTheirName.has(t.logIndex) && (!logs.length || logs.some((l) => l.log === t.logIndex)));
+      if (refused.length) taken = refused.some((t) => t.reserved === true) ? 'code' : 'claimed';
     }
     // One credit decides for everybody who had pasted this hash by then -- and is told once.
     const closed = db.prepare('UPDATE wpcn_checks SET settled_at = ? WHERE txhash = ? AND review IS NOT NULL AND settled_at IS NULL AND review_at <= ?')
       .run(now, c.txhash, hand.at).changes;
     if (closed) {
-      log.info('wpcn: a payment was credited by hand', { chat: chatTag(hand.chatId), tx: c.txhash.slice(0, 12), micro: hand.micro, elsewhere });
-      done.push({ chatId: hand.chatId, micro: hand.micro, txhash: c.txhash, elsewhere });
+      log.info('wpcn: a payment was credited by hand', { chat: chatTag(hand.chatId), tx: c.txhash.slice(0, 12), micro: hand.micro, taken });
+      done.push({ chatId: hand.chatId, micro: hand.micro, txhash: c.txhash, taken });
     }
   }
   return done;

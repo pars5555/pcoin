@@ -27,23 +27,23 @@
 // eth_getTransactionReceipt for one hash is still free everywhere, so the
 // customer pastes the hash.
 //
-// WHY THE AMOUNT MUST CARRY THE USER'S TAG (2026-12-22). A hash is public the
+// WHY THE AMOUNT MUST CARRY THE USER'S CODE (2026-12-22). A hash is public the
 // moment the payment is made, and the first account to paste it got the credit.
-// Now the bot reads the transaction itself (lib/wpcn-chain.mjs) and asks the
-// verifier only for a payment whose amount ends in this user's own tag
-// (lib/wpcn-tags.mjs). Everything else is left unclaimed for a person
-// (lib/wpcn-review.mjs).
+// Now a payment is credited to the user whose five digits its amount ends in
+// (lib/wpcn-tags.mjs). The verifier gives out the codes and enforces them, for
+// every PCoin service at once. What carries nobody's code is left unclaimed for a
+// person (lib/wpcn-review.mjs).
 
 import { WpcnPay, STATE, isCredit, humanMessage } from './vendor/wpcn-pay.mjs';
-import { immediate, kvGet, kvSet } from './db.mjs';
+import { immediate } from './db.mjs';
 import { splitNano, satsToNanoUsd, parseScaled } from './money.mjs';
 import { nowSec } from './time.mjs';
-import { log } from './log.mjs';
-import { WpcnChain } from './wpcn-chain.mjs';
-import { tagFor, tagOfAmount, tagOwner, tagsUsed, TAGS_TOTAL } from './wpcn-tags.mjs';
+import { log, chatTag } from './log.mjs';
+import { tagOfChat, saveTag, tagText } from './wpcn-tags.mjs';
 import { openReview, byHandCredit } from './wpcn-review.mjs';
 
 export { STATE, isCredit, humanMessage };
+export const WPCN_CONTRACT = '0x290A5779a419Cb9cB22fa087CDD1CD16dA2D95F1';
 // Our own final answer, beside the verifier's: not credited, not claimed, handed to a person.
 export const NEEDS_PERSON = 'needs_person';
 
@@ -166,26 +166,27 @@ export function creditableRows(rows, requireState) {
 }
 
 export class WpcnService {
-  // `chain` reads BNB Smart Chain (lib/wpcn-chain.mjs); `alert(html)` reaches the owner.
-  constructor(db, { token, endpoint = 'https://wpcnpay.pc.am', enabled = false, chain = new WpcnChain(), alert = async () => false } = {}) {
+  constructor(db, { token, endpoint = 'https://wpcnpay.pc.am', enabled = false } = {}) {
     this.db = db;
     this.enabled = enabled;
     this.client = enabled && token ? new WpcnPay(token, { endpoint }) : null;
-    this.chain = chain;
-    this.alert = alert;
   }
 
-  // This user's own payment tag, or null when none is left: their payments then go to a person. The
-  // owner hears about it once a day, from the moment nine in ten are gone.
-  tagOf(chatId) {
-    const tag = tagFor(this.db, chatId);
-    const used = tagsUsed(this.db);
-    const today = `wpcn:tags_low:${new Date().toISOString().slice(0, 10)}`;
-    if ((tag === null || used * 10 >= TAGS_TOTAL * 9) && !kvGet(this.db, today)) {
-      kvSet(this.db, today, used);
-      log.error('wpcn: the payment tags are running out', { used, total: TAGS_TOTAL });
-      this.alert(`⚠️ wPCN: ${used} of ${TAGS_TOTAL} payment codes are given out. When none is left, a new user cannot top up with wPCN by themselves and every payment of theirs needs a person. Longer codes need a code change (lib/wpcn-tags.mjs).`)
-        .catch((e) => log.warn('wpcn: could not alert about the payment tags', { err: e.message }));
+  // This user's own payment code, or null when the verifier cannot be asked: then no payment screen is
+  // shown, because a payment sent without a code has to wait for a person. It is asked every time and
+  // told what we have, so that its answer and our copy cannot drift apart unnoticed.
+  async tagOf(chatId) {
+    if (!this.client) return null;
+    const had = tagOfChat(this.db, chatId);
+    const r = await this.client.code(String(chatId), had === null ? {} : { prefer: tagText(had) });
+    if (r?.ok !== true) {
+      log.warn('wpcn: no payment code from the verifier', { chat: chatTag(chatId), err: String(r?.message ?? '-').slice(0, 120) });
+      return null;
+    }
+    const tag = Number(r.code);
+    if (tag !== had) {
+      if (had !== null) log.error('wpcn: the verifier gives this user another payment code than before', { chat: chatTag(chatId) });
+      saveTag(this.db, chatId, tag);
     }
     return tag;
   }
@@ -216,75 +217,33 @@ export class WpcnService {
     }
   }
 
-  #haveRow(txhash) {
-    return this.db.prepare('SELECT COUNT(*) n FROM wpcn_claims WHERE txhash = ?').get(txhash).n > 0;
+  // What is in the transaction, transfer by transfer: { state: 'found', logs: [{ logIndex, raw, sender,
+  // owner, claimed, yours }] }, raw a BigInt in 1e-8 wPCN and owner 'you', 'someone_else' or 'nobody',
+  // by the code in the amount. Any other state comes back as it is.
+  async #look(txhash, chatId) {
+    const r = await this.client.look(txhash, String(chatId));
+    const out = { state: String(r?.state ?? STATE.UNREADABLE), confirmations: r?.confirmations ?? null, required: r?.required ?? null };
+    if (out.state !== STATE.FOUND) return out;
+    const rows = Array.isArray(r.transfers) ? r.transfers : [];
+    // A field that is not what it should be is a reason to ask again, not a transfer of nothing.
+    const sound = rows.length > 0 && rows.every((t) => Number.isInteger(t?.logIndex) && /^[1-9]\d*$/.test(String(t.wpcn_raw))
+      && ['you', 'someone_else', 'nobody'].includes(t.code_owner) && typeof t.claimed === 'boolean' && typeof t.yours === 'boolean');
+    if (!sound) {
+      log.error('wpcn: the verifier found a payment but its answer cannot be read', { tx: txhash.slice(0, 12) });
+      return { state: STATE.UNREADABLE };
+    }
+    return { ...out, logs: rows.map((t) => ({ logIndex: t.logIndex, raw: BigInt(t.wpcn_raw), sender: String(t.payer), owner: t.code_owner, claimed: t.claimed, yours: t.yours })) };
   }
 
+  // SWITCH ON `state`, NEVER ON `ok`: ok:false accompanies pending, confirming and no_payment at HTTP
+  // 200, and `state !== 'unreadable'` would make every unknown a credit.
   async verifyAndCredit(chatId, txhashRaw) {
     const txhash = String(txhashRaw).trim().toLowerCase();
+    const tx = txhash.slice(0, 12);
     const base = { state: STATE.UNREADABLE, creditedMicro: 0n, duplicate: false, yours: false, healed: false };
-
     if (!isTxHash(txhash)) return { ...base, state: STATE.BAD_REQUEST };
     if (!this.client) return { ...base, state: 'disabled' };
 
-    // Only a hash pasted before tags existed is still claimed whole, without looking at the amount:
-    // its payer was never asked for a tag (migration 019). The rest of this function is that rule.
-    const before = this.db.prepare('SELECT untagged_ok FROM wpcn_checks WHERE chat_id = ? AND txhash = ?').get(chatId, txhash);
-    if (!before?.untagged_ok) return this.#claimTagged(chatId, txhash, base);
-
-    const r = await this.client.verify(txhash, String(chatId));
-    const state = String(r?.state ?? STATE.UNREADABLE);
-    log.info('wpcn verify', { chat: String(chatId).slice(-4), tx: txhash.slice(0, 12), state });
-
-    // SWITCH ON `state`, NEVER ON `ok`. ok:false accompanies pending,
-    // confirming and no_payment at HTTP 200, and `state !== 'unreadable'` would
-    // make every unknown a credit.
-    if (state === STATE.CREDITED) {
-      // A `credited` reply we cannot read is NOT a credit. Write nothing and
-      // return unreadable: the verifier has banked it, so the retry lands in
-      // the heal path below.
-      const rows = isCredit(r) ? creditableRows(r.transfers, STATE.CREDITED) : [];
-      if (rows.length === 0) {
-        log.error('wpcn: credited reply without usable transfers', { tx: txhash.slice(0, 12) });
-        return { ...base, state: STATE.UNREADABLE };
-      }
-      return this.#credit(chatId, txhash, rows, base);
-    }
-
-    if (state === STATE.ALREADY_CLAIMED) {
-      // ALREADY_CLAIMED IS TWO STATES, AND REFUSING BOTH LOSES A PAYING
-      // CUSTOMER'S MONEY.
-      const rows = Array.isArray(r.transfers) ? r.transfers : [];
-      const yours = rows.length > 0 && rows.every((t) => t && t.yours);
-      const out = { ...base, state, duplicate: true, yours };
-
-      if (yours && !this.#haveRow(txhash)) {
-        // THE HEAL PATH. insertClaim() commits to the verifier's ledger BEFORE
-        // the credited result reaches us, so any lost response or process kill
-        // between those two moments parks the payment there permanently.
-        const recs = await this.#claimRows(String(chatId), txhash) ?? [];
-        if (recs.length > 0) {
-          log.warn('wpcn: HEALING a lost credit', { chat: String(chatId).slice(-4), tx: txhash.slice(0, 12) });
-          const res = this.#credit(chatId, txhash, recs, out);
-          return { ...res, healed: true };
-        }
-        // We hold nothing and cannot read the record: say "try again", NEVER
-        // "already credited", and leave a loud trail.
-        log.error('wpcn: verifier says claimed by this user but /claims has no record', { tx: txhash.slice(0, 12) });
-        return { ...out, state: STATE.UNREADABLE };
-      }
-      return out;
-    }
-
-    // "confirming" carries how far along it is; the user is shown n/required.
-    return { ...base, state, confirmations: r?.confirmations ?? null, required: r?.required ?? null };
-  }
-
-  // THE RULE SINCE 2026-12-22. Look first: asking the verifier IS claiming, for every transfer in the
-  // transaction at once. So it is asked only when a transfer carries this user's tag, and each
-  // transfer is judged by its own amount.
-  async #claimTagged(chatId, txhash, base) {
-    const tx = txhash.slice(0, 12);
     const used = { ...base, state: STATE.ALREADY_CLAIMED, duplicate: true };
     const toPerson = (why, logs, claimed = false) => {
       openReview(this.db, { chatId, txhash, why, logs, claimed });
@@ -295,57 +254,59 @@ export class WpcnService {
     const hand = byHandCredit(this.db, txhash);
     if (hand?.chatId === chatId || this.db.prepare('SELECT 1 FROM wpcn_claims WHERE txhash = ? AND chat_id = ?').get(txhash, chatId)) return { ...used, yours: true };
 
-    const info = await this.paymentInfo();
-    if (!info) return base;
-    const seen = await this.chain.transfers(txhash, info.payTo);
-    if (seen.state !== 'found') return { ...base, state: seen.state };
+    // LOOK FIRST. Asking for a credit banks it in the same breath; looking claims nothing.
+    const seen = await this.#look(txhash, chatId);
+    if (seen.state !== STATE.FOUND) return { ...base, ...seen };
     const credited = this.db.prepare('SELECT 1 FROM wpcn_claims WHERE txhash = ? AND log_index = ?');
     const free = seen.logs.filter((l) => !credited.get(txhash, l.logIndex));
-    const tag = this.tagOf(chatId);
-    const own = free.filter((l) => tagOfAmount(l.raw) === tag);
-    if (!own.length) return !free.length || hand ? used : toPerson(tag === null ? 'no_tag' : 'untagged', free);
+    // `yours`: the verifier has banked it for this user before, and we never saw the answer.
+    const own = free.filter((l) => l.owner === 'you' || l.yours);
+    if (!own.length) {
+      const open = free.filter((l) => !l.claimed);   // what is claimed has bought something, here or at another service
+      if (!open.length || hand) return used;
+      await this.tagOf(chatId);                      // so that what the customer and the owner read can name the code
+      return toPerson('untagged', open);
+    }
     if (hand) return toPerson('by_hand', own);
 
-    const r = await this.client.verify(txhash, String(chatId));
+    const r = await this.client.verify(txhash, String(chatId), { requireCode: true });
     const state = String(r?.state ?? STATE.UNREADABLE);
     log.info('wpcn verify', { chat: String(chatId).slice(-4), tx, state });
-    if (state === STATE.PENDING || state === STATE.NO_PAYMENT || state === STATE.REVERTED || state === STATE.BAD_REQUEST) {
-      // It says there is no such payment, and we have just read it. One of the two is wrong (pending:
-      // its node is behind), so nothing is known: it is asked again.
-      log.error('wpcn: the verifier and the chain disagree about a transaction', { tx, verifier: state });
+    if (state === STATE.CONFIRMING || state === STATE.REORGED || state === STATE.UNREADABLE) {
+      return { ...base, state, confirmations: r?.confirmations ?? null, required: r?.required ?? null };
+    }
+    if (state !== STATE.CREDITED && state !== STATE.ALREADY_CLAIMED) {
+      // It has just shown us this very payment, with this user's code. Nothing is known: ask again.
+      log.error('wpcn: the verifier contradicts what it has just shown', { tx, state });
       return base;
     }
-    if (state !== STATE.CREDITED && state !== STATE.ALREADY_CLAIMED) return { ...base, state, confirmations: r?.confirmations ?? null, required: r?.required ?? null };
 
-    // What the verifier has banked for this bot must match the chain, transfer by transfer: the same
-    // log and the same amount. An answer that was lost, or that somebody else's paste of the same
-    // transaction got, is read back from its records.
+    // What it has banked for this user must be what it showed: the same log and the same amount. A
+    // `credited` reply we cannot read is NOT a credit, and an answer that was lost is read back from
+    // its records: it commits its claim BEFORE it answers, so any lost response or process kill in
+    // between parks the payment there (THE HEAL PATH).
     const rows = creditableRows(r.transfers, STATE.CREDITED);
     const rowOf = (l) => rows.find((x) => x.logIndex === l.logIndex && x.wpcnSat === l.raw);
     const said = (l, yours) => (Array.isArray(r.transfers) ? r.transfers : []).some((t) => t?.yours === yours && Number(t.logIndex) === l.logIndex);
     const healed = own.some((l) => said(l, true));
-    if (!own.every(rowOf)) {
-      const others = this.db.prepare('SELECT chat_id FROM wpcn_checks WHERE txhash = ? AND chat_id <> ? ORDER BY created_at LIMIT 20').pluck().all(txhash, chatId);
-      for (const ref of [chatId, ...others]) {
-        if (own.every(rowOf)) break;
-        const recs = await this.#claimRows(String(ref), txhash);
-        if (recs === null) return base;
-        rows.push(...recs);
-      }
+    if (healed) {
+      const recs = await this.#claimRows(String(chatId), txhash);
+      if (recs === null) return base;
+      rows.push(...recs);
     }
     const lost = own.filter((l) => !rowOf(l));
     if (!lost.every((l) => said(l, false))) {
-      log.error('wpcn: the verifier claimed a payment for this user but its record does not match the chain', { tx });
+      log.error('wpcn: the verifier claimed a payment for this user but its record does not match what it showed', { tx });
       return base;
     }
 
-    // `lost` now means one thing: claimed by somebody outside this bot. A transfer that ends in
-    // nobody's tag was claimed along with ours, so it cannot be left for later either.
+    // `lost` now means one thing: this user's code, and claimed by somebody else. The verifier does not
+    // allow that any more; it can only be a claim from before the codes, or a credit made by hand.
     const found = own.map(rowOf).filter(Boolean);
-    const rest = lost.length ? lost : free.filter((l) => tagOwner(this.db, tagOfAmount(l.raw)) === null);
+    const rest = lost.length ? lost : free.filter((l) => l.owner === 'nobody' && !l.claimed);
     if (healed) log.warn('wpcn: HEALING a lost credit', { chat: String(chatId).slice(-4), tx });
     const out = found.length ? { ...this.#credit(chatId, txhash, found, base), healed } : null;
-    const review = rest.length ? toPerson(lost.length ? 'elsewhere' : 'untagged', rest, true) : null;
+    const review = rest.length ? toPerson(lost.length ? 'elsewhere' : 'untagged', rest, lost.length > 0) : null;
     return out ? { ...out, review: review?.review ?? null } : review;
   }
 

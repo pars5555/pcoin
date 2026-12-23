@@ -1,7 +1,7 @@
-// The wPCN top-up against the REAL verifier (contrib/wpcn-pay/server.mjs), with a fake BNB Smart
-// Chain and a fake price feed on localhost. wpcn-tags.test.mjs covers the rules one by one; this pins
-// what the bot assumes about the verifier: that asking claims, for the whole transaction, and what
-// its answers and records look like.
+// The wPCN top-up against the REAL verifier (contrib/wpcn-pay/server.mjs), with two fake BNB Smart
+// Chain nodes and a fake price feed on localhost. wpcn-tags.test.mjs covers the rules one by one; this
+// pins what the bot assumes about the verifier: that it gives out the codes, that looking claims
+// nothing, that asking for a credit claims, and what its answers and records look like.
 //
 // Skipped where the verifier's source is not beside this folder (WPCN_PAY_SERVER names it elsewhere).
 
@@ -14,16 +14,13 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { nowSec } from '../lib/db.mjs';
 import { adminCredit } from '../lib/admin-api.mjs';
 import { reconcile } from '../lib/deposits.mjs';
 import { parseScaled, rateToE12, satsToNanoUsd } from '../lib/money.mjs';
 import { WpcnService, STATE } from '../lib/wpcn.mjs';
+import { saveTag, tagOfChat, tagText } from '../lib/wpcn-tags.mjs';
+import { settleReviews } from '../lib/wpcn-review.mjs';
 import { freshDb, user } from './fixtures.mjs';
-
-const tags = await import('../lib/wpcn-tags.mjs').catch(() => null);
-const review = await import('../lib/wpcn-review.mjs').catch(() => null);
-const reader = await import('../lib/wpcn-chain.mjs').catch(() => null);
 
 const SERVER = process.env.WPCN_PAY_SERVER ?? join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'wpcn-pay', 'server.mjs');
 const TOKEN = '0x290a5779a419cb9cb22fa087cdd1cd16da2d95f1';
@@ -55,7 +52,7 @@ const WINDOWS_FSYNC = `data:text/javascript,${encodeURIComponent(`
   fs.fsyncSync = (fd) => { try { real(fd); } catch (e) { if (e.code !== 'EPERM') throw e; } };
   syncBuiltinESMExports();`)}`;
 
-test('the real verifier: a payment goes to the tag in its amount, whoever pastes it first', { skip: existsSync(SERVER) ? false : 'contrib/wpcn-pay is not here' }, async (t) => {
+test('the real verifier: a payment goes to the code in its amount, whoever pastes it first', { skip: existsSync(SERVER) ? false : 'contrib/wpcn-pay is not here' }, async (t) => {
   const txs = new Map();
   const pay = (n, blocksAgo, ...amounts) => {
     const hash = word(n);
@@ -65,19 +62,23 @@ test('the real verifier: a payment goes to the tag in its amount, whoever pastes
     });
     return hash;
   };
-  const rpc = await listen(t, ({ method, params }) => ({
+  // Two nodes: the verifier believes nothing that only one of them says.
+  const alone = new Set();                              // what only the first of them has
+  const node = (first) => ({ method, params }) => ({
     jsonrpc: '2.0', id: 1,
-    result: method === 'eth_getTransactionReceipt' ? txs.get(params[0]) ?? null
+    result: method === 'eth_getTransactionReceipt' ? (first || !alone.has(params[0]) ? txs.get(params[0]) ?? null : null)
       : method === 'eth_blockNumber' ? hex(HEAD)
         : method === 'eth_getBlockByNumber' ? { hash: word(500 - (HEAD - Number(params[0]))) } : '0x38',
-  }));
+  });
+  const rpcUrls = [await listen(t, node(true)), await listen(t, node(false))];
   const price = await listen(t, () => ({ creditRateUsd: Number(RATE), stale: false, ageSeconds: 1 }));
   const dir = mkdtempSync(join(tmpdir(), 'pcnaibot-e2e-'));
   const claims = join(dir, 'claims');
   mkdirSync(claims);
+  const claimed = () => readdirSync(claims).filter((f) => f.startsWith('0x')).length;
   const port = await new Promise((done) => { const s = createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => done(p)); }); });
   writeFileSync(join(dir, 'verifier.json'), JSON.stringify({
-    token: TOKEN, payTo: PAY_TO, decimals: 8, minConfirmations: 3, bonusPercent: 0, rpcUrls: [rpc], priceUrl: price,
+    token: TOKEN, payTo: PAY_TO, decimals: 8, minConfirmations: 3, bonusPercent: 0, rpcUrls, priceUrl: price,
     dbDir: claims, port, clients: { 'token-of-this-bot': 'pcnaibot', 'token-of-another': 'another-service' },
   }));
   const verifier = spawn(process.execPath, [...(process.platform === 'win32' ? ['--import', WINDOWS_FSYNC] : []), SERVER],
@@ -91,20 +92,25 @@ test('the real verifier: a payment goes to the tag in its amount, whoever pastes
   }
 
   const db = freshDb({ balanceMicro: START, chats: [7, 8] });
-  if (tags) for (const [chat, tag] of [[7, 1234], [8, 56789]]) db.prepare('INSERT INTO wpcn_tags (chat_id, tag, created_at) VALUES (?,?,?)').run(chat, tag, nowSec());
-  const chain = reader ? new reader.WpcnChain({ urls: [rpc] }) : undefined;
-  const bot = new WpcnService(db, { token: 'token-of-this-bot', endpoint, enabled: true, ...(chain ? { chain } : {}) });
+  const bot = new WpcnService(db, { token: 'token-of-this-bot', endpoint, enabled: true });
   const other = new WpcnService(freshDb({ chats: [1] }), { token: 'token-of-another', endpoint, enabled: true }).client;
   const got = (chat) => user(db, chat).b - START;
+  const settle = () => settleReviews(db, bot.client);
+
+  // The codes. Chat 7 was shown one before the verifier gave them out: it gets the same one.
+  saveTag(db, 7, 1234);
+  assert.deepEqual([await bot.tagOf(7), await bot.tagOf(7)], [1234, 1234]);
+  const eight = tagText(await bot.tagOf(8));
+  assert.ok(/^\d{5}$/.test(eight) && eight !== '01234' && tagOfChat(db, 8) === Number(eight));
 
   // A stranger is first with the hash of chat 7's payment.
   const first = pay(1, 10, '50.00001234');
   assert.equal((await bot.verifyAndCredit(8, first)).state, 'needs_person');
   assert.equal(got(8), 0);
-  assert.equal(readdirSync(claims).length, 0, 'the verifier has claimed nothing');
+  assert.equal(claimed(), 0, 'the verifier has claimed nothing');
   assert.equal((await bot.verifyAndCredit(7, first)).state, STATE.CREDITED);
   assert.equal(got(7), worth('50.00001234'));
-  assert.equal(readdirSync(claims).length, 1);
+  assert.equal(claimed(), 1);
 
   // Too fresh: the verifier's own confirmation count still decides.
   const fresh = pay(2, 0, '1.00001234');
@@ -113,31 +119,49 @@ test('the real verifier: a payment goes to the tag in its amount, whoever pastes
   assert.equal((await bot.verifyAndCredit(7, word(3))).state, STATE.PENDING, 'a hash the chain does not know');
 
   // One transaction for two customers, and a transfer for nobody.
-  const shared = pay(4, 10, '10.00001234', '20.00056789', '5');
+  const shared = pay(4, 10, '10.00001234', `20.000${eight}`, '5');
   const mine = await bot.verifyAndCredit(7, shared);
   assert.deepEqual([mine.state, mine.review.logs.map((l) => l.raw)], [STATE.CREDITED, [sat('5')]]);
   assert.equal((await bot.verifyAndCredit(8, shared)).state, STATE.CREDITED);
   assert.equal(got(7), worth('50.00001234', '10.00001234'));      // fractions of a millionth carry over
-  assert.equal(got(8), worth('20.00056789'));
+  assert.equal(got(8), worth(`20.000${eight}`));
 
   // An answer that never arrived: the claim is in the verifier, the credit is not here.
   const lost = pay(5, 10, '0.00001234');                // under a millionth in dollars: "e-7" on the wire
   await bot.client.verify(lost, '7');
   assert.deepEqual(await bot.verifyAndCredit(7, lost).then((r) => [r.state, r.healed]), [STATE.CREDITED, true]);
 
-  // No tag: left alone, until the owner credits it by hand. Then no other service takes it either.
+  // No code: left alone, until the owner credits it by hand. Then no other service takes it either.
   const plain = pay(6, 10, '50');
   assert.equal((await bot.verifyAndCredit(7, plain)).state, 'needs_person');
-  const before = readdirSync(claims).length;
+  const before = claimed();
   adminCredit(db, { chatId: 7, microUsd: 1_480_000n, note: `wPCN ${plain}`, requestId: 'req-00001' });
-  assert.deepEqual(await review.settleReviews(db, bot.client), [{ chatId: 7, micro: 1_480_000, txhash: plain, elsewhere: false }]);
-  assert.equal(readdirSync(claims).length, before + 1);
+  assert.deepEqual(await settle(), [{ chatId: 7, micro: 1_480_000, txhash: plain, taken: null }]);
+  assert.equal(claimed(), before + 1);
   assert.equal((await other.verify(plain, 'x')).state, STATE.ALREADY_CLAIMED);
   assert.equal((await bot.verifyAndCredit(7, plain)).yours, true);
 
-  // The other way round: another PCoin service takes a payment that carries this bot's tag.
-  const taken = pay(7, 10, '30.00001234');
-  assert.equal((await other.verify(taken, 'x')).state, STATE.CREDITED);
-  assert.equal((await bot.verifyAndCredit(7, taken)).review.why, 'elsewhere');
+  // Credited by hand although it carries the code of another customer: the owner is told, and when that
+  // customer pastes it, a person decides. It is not credited a second time on its own.
+  const odd = pay(8, 10, `30.000${eight}`);
+  assert.equal((await bot.verifyAndCredit(7, odd)).state, 'needs_person');
+  adminCredit(db, { chatId: 7, microUsd: 890_000n, note: odd, requestId: 'req-00002' });
+  assert.deepEqual((await settle()).map((p) => p.taken), ['code']);
+  assert.equal((await bot.verifyAndCredit(8, odd)).review.why, 'by_hand');
+
+  // Another PCoin service asks for a payment that carries this bot's code: refused, with and without
+  // asking for a code of its own, and it is still there for the customer.
+  const aimed = pay(7, 10, '30.00001234');
+  assert.equal((await other.verify(aimed, 'x')).state, STATE.ALREADY_CLAIMED);
+  assert.equal((await other.verify(aimed, 'x', { requireCode: true })).state, STATE.WRONG_CODE);
+  assert.equal((await bot.verifyAndCredit(7, aimed)).state, STATE.CREDITED);
+
+  // One node alone is not believed: nothing is credited, nothing is claimed, and it is asked again.
+  alone.add(pay(9, 10, '40.00001234'));
+  const count = claimed();
+  assert.ok([STATE.UNREADABLE, STATE.PENDING].includes((await bot.verifyAndCredit(7, word(9))).state));
+  assert.equal(claimed(), count);
+  alone.clear();
+  assert.equal((await bot.verifyAndCredit(7, word(9))).state, STATE.CREDITED);
   assert.equal(reconcile(db).ok, true);
 });
