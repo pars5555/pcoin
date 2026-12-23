@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pack the Windows WALLET release zip.
+r"""Pack the Windows WALLET release zip.
 
     python pack-win64-wallet.py --version 1.4.0 --node-zip <a pcoin-win64-miner.zip>
 
@@ -21,7 +21,7 @@ NEVER Compress-Archive. It writes entry names containing backslashes, so the
 whole tree unpacks on Linux and macOS as a few files with \ in their names.
 zipfile writes forward slashes; the assert below refuses to ship otherwise.
 """
-import argparse, hashlib, os, re, shutil, sys, tempfile, zipfile
+import argparse, hashlib, os, re, shutil, subprocess, sys, tempfile, zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -29,7 +29,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # for its text to go along with every copy of the program.
 RANDOMX_LICENSE = os.path.normpath(os.path.join(HERE, "..", "..", "src", "randomx", "LICENSE"))
 
-START_HERE = """PCoin Wallet -- what to run
+START_HERE = r"""PCoin Wallet -- what to run
 ===========================
 
   Double-click  PCoinWallet.exe
@@ -58,9 +58,16 @@ Prefer one command instead? In PowerShell:
 def check_node_release(exe, want):
     """The node must say that it is this release (PCOIN_RELEASE in src/clientversion.h): before a soft
     fork that number is how anybody counts who has upgraded, and a forgotten one makes a new node look
-    old. A zip that carries an older node on purpose says which one with --node-release."""
-    with open(exe, "rb") as fh:
-        says = sorted(set(m.decode() for m in re.findall(rb"\(PCoin release v(\d+\.\d+\.\d+)\)", fh.read())))
+    old. A zip that carries an older node on purpose says which one with --node-release.
+
+    The node is asked, not searched: the Windows compiler stores that text in pieces, so looking for it
+    in the file refused a correct node."""
+    try:
+        out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=60).stdout
+    except (OSError, subprocess.SubprocessError) as e:
+        sys.exit("REFUSING: cannot ask %s which release it is (%s). Pack on Windows, where it runs."
+                 % (os.path.basename(exe), type(e).__name__))
+    says = re.findall(r"\(PCoin release v(\d+\.\d+\.\d+)\)", out)
     if says != [want]:
         sys.exit("REFUSING: %s says it is PCoin release %s, expected %s. Raise PCOIN_RELEASE and build the "
                  "node again, or pass --node-release if the older node is meant."
