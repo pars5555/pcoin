@@ -1,0 +1,12 @@
+[Unit]
+Description=Look for published holes in what our servers run, once a day
+
+[Timer]
+# After the morning's automatic security updates. A calendar time with Persistent=true:
+# a missed run is made up once, and a reboot cannot stall it (see pcoin-timer-rearm).
+OnCalendar=*-*-* 08:20 UTC
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

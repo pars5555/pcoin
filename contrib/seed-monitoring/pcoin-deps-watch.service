@@ -1,0 +1,24 @@
+[Unit]
+Description=PCoin: published holes in what our servers run, and updates that wait
+After=network-online.target
+Wants=network-online.target
+OnFailure=pcoin-alert@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/pcoin-deps-watch
+Nice=10
+TimeoutStartSec=20min
+MemoryMax=512M
+# It asks every server over ssh with the fleet key, so it runs on ONE server, as root.
+# It writes only its own state.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/pcoin-monitor
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+# On its own server it looks into other users' processes (which Node.js really runs,
+# even after the file was replaced) and into their package folders.
+CapabilityBoundingSet=CAP_SYS_PTRACE CAP_DAC_READ_SEARCH

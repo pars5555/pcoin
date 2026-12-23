@@ -1,0 +1,485 @@
+#!/usr/bin/env python3
+# Programs on our servers that have a published hole, or that nobody repairs any more.
+#
+# In December 2026 this was found by hand: every service on the main server had run for eight months on a
+# Node.js without fixes, packages under the wallet servers had known holes, and Bitcoin Core had published
+# four holes that our node, a fork of it, still had. Nothing of ours had ever asked.
+#
+# Once a day, on ONE server. It runs this same file on every server (over ssh) with --collect, which prints
+# names and versions and nothing else, never a command line. Then it asks
+#
+#   nodejs.org         the newest security release of the line we run, and the day that line ends
+#   api.osv.dev        published holes of the npm and Python packages our services load, and of Caddy
+#   bitcoincore.org    a new advisory about Bitcoin Core: our node is a fork, nothing arrives by itself
+#   the server itself  security updates that wait too long, package lists that are not refreshed any more,
+#                      a reboot that is overdue
+#
+# A source or a server that does not answer is never read as "fine": after SILENT it is a finding of its own.
+# Everything is said once, in one message, and again every REMIND while something is open. What was looked at
+# and accepted goes into IGNORE, one id a line, with the reason behind it; so does an advisory of Bitcoin Core
+# once our node has the fix.
+#
+#   pcoin-deps-watch             check, and tell what is new
+#   pcoin-deps-watch --dry-run   print all of it; send nothing, change nothing
+#   pcoin-deps-watch --collect   what this one server runs (JSON)
+#
+# HOSTS: one server a line: a name for people, then `local` or the address for ssh.
+# EXIT CODES: 0 = checked, and what had to be said was delivered. 2 = Telegram did not take it, the next run
+# says it again. 1 = no list of servers, or this script itself broke.
+import concurrent.futures
+import glob
+import html
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.request
+
+HOSTS = os.environ.get("DEPS_HOSTS", "/etc/pcoin/deps-watch.hosts")
+IGNORE = os.environ.get("DEPS_IGNORE", "/etc/pcoin/deps-watch.ignore")
+STATE = os.environ.get("DEPS_STATE", "/var/lib/pcoin-monitor/deps-watch.json")
+SSH_KEY = os.environ.get("DEPS_SSH_KEY", "/root/.ssh/pcam-panel")
+NOTIFY = os.environ.get("PCOIN_NOTIFY", "/usr/local/bin/pcoin-notify")
+
+DAY = 86400
+SILENT = 2 * DAY            # a source or a server that has not answered for this long
+REMIND = 30 * DAY
+UPDATE_WAITS = 14 * DAY     # the systems install security updates by themselves, normally within a day
+LISTS_OLD = 7 * DAY
+REBOOT_WAITS = 90 * DAY
+LINE_ENDS = 60 * DAY        # tell this early that a line of Node.js ends
+LINES = 14                  # as many findings as one message shows
+# The day Bitcoin Core stopped repairing 29.x, the line our node is built on. Every advisory from then on
+# is open until somebody has looked at it and written it into IGNORE: fixed in our code and running on
+# our nodes, or never ours.
+OURS_SINCE = "2026/10/27"
+
+CADDY = "github.com/caddyserver/caddy/v2"
+UNIT = re.compile(r"^(pcoin-|pcnaibot|wrapdesk|electrumx|caddy|wpcn)[\w.-]*\.service$")
+CONTAINER = re.compile(r"^(pcoin-|pcnaibot)[\w.-]*$")
+
+
+# ------------------------------------------------------------------ what one server runs: --collect
+def out(*cmd, timeout=40):
+    try:
+        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return r.stdout.decode("utf-8", "replace") if r.returncode == 0 else ""
+
+
+def shebang(path):
+    try:
+        with open(path, "rb") as fh:
+            line = fh.readline(300)
+    except OSError:
+        return []
+    return line[2:].decode("utf-8", "replace").split() if line.startswith(b"#!") else []
+
+
+def what_runs(argv, cwd):
+    """(interpreter, script) of a command line; an empty interpreter for everything that is neither Node nor Python."""
+    if not argv or os.path.basename(argv[0]) in ("docker", "podman"):
+        return "", ""                                    # that runs in a container, and containers are looked at below
+    for i, a in enumerate(argv):
+        if re.fullmatch(r"(node|python[\d.]*)", os.path.basename(a)) and (i == 0 or a[0] == "/" or os.path.basename(argv[i - 1]) == "env"):
+            script = next((x for x in argv[i + 1:] if not x.startswith("-")), "")
+            return a, os.path.join(cwd, script) if script else ""
+    first = shebang(argv[0])
+    if first and os.path.basename(first[0]) == "env":
+        first = first[1:]
+    if first and re.fullmatch(r"(node|python[\d.]*)", os.path.basename(first[0])):
+        return first[0], argv[0]
+    return "", ""
+
+
+def npm_of(lock_text):
+    """{package: version} from the list npm keeps of what it installed."""
+    try:
+        packages = json.loads(lock_text)["packages"]
+        return {k.rpartition("node_modules/")[2]: v["version"] for k, v in packages.items() if k and v.get("version") and not v.get("link")}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def npm_near(script):
+    folder = os.path.dirname(os.path.realpath(script))
+    for _ in range(5):
+        try:
+            with open(os.path.join(folder, "node_modules", ".package-lock.json"), encoding="utf-8") as fh:
+                return npm_of(fh.read())
+        except OSError:
+            folder = os.path.dirname(folder)
+    return {}
+
+
+def pypi_of(interpreter):
+    """{package: version} of the environment this Python belongs to. What the system's own packages bring is not
+    in there: the system's security updates take care of that."""
+    root = os.path.dirname(os.path.dirname(interpreter))
+    found = {}
+    for meta in glob.glob(root + "/lib/python3*/site-packages/*.dist-info/METADATA") + (
+            glob.glob("/usr/local/lib/python3*/dist-packages/*.dist-info/METADATA") if root == "/usr" else []):
+        name = version = ""
+        try:
+            with open(meta, encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    if not line.strip():
+                        break
+                    if line.startswith("Name: "):
+                        name = line[6:].strip().lower()
+                    elif line.startswith("Version: "):
+                        version = line[9:].strip()
+        except OSError:
+            continue
+        if name and version and name not in ("pip", "setuptools", "wheel"):    # they install, they do not run
+            found[name] = version
+    return found
+
+
+def collect():
+    """{"services": {name: {...}}, "system": {...}} of this server."""
+    services, node_versions = {}, {}
+
+    def node_version(program):
+        if program not in node_versions:
+            v = out(program, "--version", timeout=20).strip()
+            node_versions[program] = v[1:] if re.fullmatch(r"v\d+\.\d+\.\d+", v) else ""
+        return node_versions[program]
+
+    for line in out("systemctl", "list-unit-files", "--type=service", "--no-legend", "--no-pager").splitlines():
+        unit, state = (line.split() + ["", ""])[:2]
+        if not UNIT.match(unit) or state.startswith(("disabled", "masked")):
+            continue
+        show = dict(x.partition("=")[::2] for x in out("systemctl", "show", unit, "-p", "WorkingDirectory", "-p", "MainPID").splitlines())
+        # Every ExecStart= of the unit; the text itself never leaves this function.
+        starts = re.findall(r"argv\[\]=(.*?) ; ignore_errors=", out("systemctl", "show", unit, "-p", "ExecStart", "--value"))
+        runs = {}
+        for start in starts:
+            argv = start.split()
+            if argv and os.path.basename(argv[0]) == "caddy":
+                # A version with a Debian revision is the system's own package, and the system updates it.
+                if "-" not in out("dpkg-query", "-W", "-f", "${Version}", "caddy"):
+                    runs["caddy"] = out(argv[0], "version", timeout=20).split(" ")[0].strip().lstrip("v")
+                continue
+            interpreter, script = what_runs(argv, show.get("WorkingDirectory") or "/")
+            if os.path.basename(interpreter) == "node":
+                pid = show.get("MainPID", "0")
+                live = "/proc/%s/exe" % pid              # what really runs, even when the file was replaced since
+                runs["node"] = (os.path.basename(os.path.realpath(live)).startswith("node") and node_version(live)
+                                if pid != "0" else "") or node_version(interpreter)
+                runs.setdefault("npm", {}).update(npm_near(script))
+            elif interpreter:
+                runs.setdefault("pypi", {}).update(pypi_of(interpreter))
+        services[unit[:-len(".service")]] = runs
+
+    for name in out("docker", "ps", "--format", "{{.Names}}").split():
+        if CONTAINER.match(name):
+            runs = {}
+            v = out("docker", "exec", name, "node", "--version").strip()
+            if re.fullmatch(r"v\d+\.\d+\.\d+", v):
+                folder = out("docker", "inspect", "-f", "{{.Config.WorkingDir}}", name).strip()
+                runs = {"node": v[1:], "npm": npm_of(out("docker", "exec", name, "cat", folder + "/node_modules/.package-lock.json"))}
+            services["container " + name] = runs
+
+    stamps = [os.path.getmtime(p) for p in glob.glob("/var/lib/apt/periodic/update-*stamp") + glob.glob("/var/lib/apt/lists/*InRelease")]
+    waiting = re.findall(r"^([\w.+-]+)/\S*-security\S* ", out("apt", "list", "--upgradable", timeout=90), re.M)
+    with open("/proc/uptime", encoding="ascii") as fh:
+        up = float(fh.read().split()[0])
+    return {"services": services, "system": {"lists": int(max(stamps, default=0)), "waiting": sorted(set(waiting)),
+                                             "reboot": os.path.exists("/run/reboot-required"), "up": int(up)}}
+
+
+# ------------------------------------------------------------------ the check
+def words(s, n=110):
+    """A stranger's text, fit to be shown: one short line, nothing that Telegram's Markdown would act on."""
+    return re.sub(r"\s+", " ", "".join(c if c.isprintable() and c not in "[]()*_`" else " " for c in str(s))).strip()[:n]
+
+
+def lines_of(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return [x.strip() for x in fh if x.strip() and not x.lstrip().startswith("#")]
+    except OSError:
+        return []
+
+
+def fetch(url, data=None):
+    body = json.dumps(data).encode() if data is not None else None
+    ask = urllib.request.Request(url, data=body, headers={"User-Agent": "deps-check/1", "Content-Type": "application/json"})
+    with urllib.request.urlopen(ask, timeout=40) as r:
+        return r.read(20_000_000).decode("utf-8", "replace")
+
+
+def ask_host(target):
+    """What --collect says there. Raises when there is no usable answer."""
+    if target == "local":
+        cmd = [sys.executable, os.path.realpath(__file__), "--collect"]
+    else:
+        cmd = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", "-i", SSH_KEY, target, "python3 - --collect"]
+    with open(os.path.realpath(__file__), "rb") as me:
+        r = subprocess.run(cmd, stdin=me, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=200)
+    if r.returncode != 0:
+        raise OSError("exit %d" % r.returncode)
+    answer = json.loads(r.stdout)
+    if not answer["services"]:
+        raise ValueError("it names no service of ours")
+    answer["system"]["up"] + answer["system"]["lists"]
+    return answer
+
+
+def number(version):
+    return tuple(int(x) for x in re.findall(r"\d+", version)[:3])
+
+
+def date(text):
+    return int(time.mktime(time.strptime(text, "%Y-%m-%d")))
+
+
+def where(places):
+    """{host: [service, ...]} as one short phrase."""
+    return "; ".join("%s: %s" % (h, ", ".join(sorted(s)[:4]) + (" and %d more" % (len(s) - 4) if len(s) > 4 else ""))
+                     for h, s in sorted(places.items()))
+
+
+def node_findings(versions, now):
+    """{key: sentence} for the Node.js versions in use: {version: {host: [service]}}."""
+    if not versions:
+        return {}
+    releases = json.loads(fetch("https://nodejs.org/dist/index.json"))
+    lines = json.loads(fetch("https://raw.githubusercontent.com/nodejs/Release/main/schedule.json"))
+    found = {}
+    for v, places in versions.items():
+        major = v.split(".")[0]
+        end = lines["v" + major]["end"]
+        fixes = [r for r in releases if r["security"] and r["version"].startswith("v%s." % major) and number(r["version"]) > number(v)]
+        if now > date(end):
+            found["node-end:" + v] = "Node.js %s gets no fixes any more since %s (%s)" % (v, end, where(places))
+        elif fixes:
+            newest = max(fixes, key=lambda r: number(r["version"]))
+            found["node:%s:%s" % (v, newest["version"])] = "Node.js %s lacks the security release %s of %s (%s)" % (
+                v, newest["version"].lstrip("v"), newest["date"], where(places))
+        elif now > date(end) - LINE_ENDS:
+            found["node-ends:" + v] = "Node.js %s gets fixes only until %s (%s)" % (v, end, where(places))
+    return found
+
+
+def severity(entry, seen):
+    """HIGH, CRITICAL, ... of an OSV entry; an entry that does not say takes the word of its GitHub twin."""
+    s = (entry.get("database_specific") or {}).get("severity")
+    if s:
+        return str(s).upper()
+    for other in entry.get("aliases", []):
+        if other.startswith("GHSA-"):
+            if other not in seen:
+                try:
+                    seen[other] = json.loads(fetch("https://api.osv.dev/v1/vulns/" + other))
+                except (OSError, ValueError):
+                    raise OSError("api.osv.dev does not show %s" % other)
+            return str((seen[other].get("database_specific") or {}).get("severity") or "UNKNOWN").upper()
+    return "UNKNOWN"
+
+
+def package_findings(uses, accepted):
+    """{key: sentence} for {(ecosystem, package, version): {host: [service]}}: holes that count, one line a package."""
+    asked = sorted(uses)
+    found, seen = {}, {}
+    for start in range(0, len(asked), 500):
+        part = asked[start:start + 500]
+        answer = json.loads(fetch("https://api.osv.dev/v1/querybatch",
+                                  {"queries": [{"package": {"ecosystem": e, "name": n}, "version": v} for e, n, v in part]}))["results"]
+        if len(answer) != len(part):
+            raise ValueError("api.osv.dev answered %d of %d questions" % (len(answer), len(part)))
+        for (eco, name, version), result in zip(part, answer):
+            bad, fixed = {}, []
+            for vuln in result.get("vulns") or []:
+                i = vuln["id"]
+                if i in accepted:
+                    continue
+                entry = seen.get(i) or seen.setdefault(i, json.loads(fetch("https://api.osv.dev/v1/vulns/" + i)))
+                if entry.get("withdrawn") or accepted & set(entry.get("aliases", [])):
+                    continue
+                level = severity(entry, seen)
+                if level in ("LOW", "MODERATE", "MEDIUM"):
+                    continue
+                names = [i] + [a for a in entry.get("aliases", []) if a.startswith("GHSA-")]
+                bad[max(names, key=lambda x: x.startswith("GHSA-"))] = level     # GHSA and GO- twins count once
+                fixed += [e["fixed"] for a in entry.get("affected", []) if a.get("package", {}).get("name", "").lower() == name.lower()
+                          for r in a.get("ranges", []) for e in r.get("events", []) if re.match(r"\d", e.get("fixed", "")) and number(e["fixed"]) > number(version)]
+            if bad:
+                ids = sorted(bad)
+                # The lowest version that is above ours repairs one hole; for all of them take the highest of its line.
+                line = [f for f in fixed if number(f)[0] == number(version)[0]] or fixed
+                found["osv:%s:%s:%s" % (name, version, ",".join(ids))] = "%s %s has %s: %s%s (%s)" % (
+                    "Caddy" if name == CADDY else name, version, "a published hole" if len(ids) == 1 else "%d published holes" % len(ids),
+                    ", ".join("%s %s" % (x, bad[x].lower()) for x in ids[:3]) + (" ..." if len(ids) > 3 else ""),
+                    ", repaired in %s" % max(line, key=number) if line else ", no repair published yet", where(uses[(eco, name, version)]))
+    return found
+
+
+def advisories():
+    """{address: name} of every advisory on Bitcoin Core's list."""
+    page = fetch("https://bitcoincore.org/en/security-advisories/")
+    found = {u: words(re.sub(r"<[^>]+>", " ", html.unescape(t)), 60)
+             for u, t in re.findall(r'<a[^>]+href="(/en/\d{4}/\d\d/\d\d/[\w./-]+)"[^>]*>(.*?)</a>', page, re.S)}
+    if len(found) < 30:                                   # 32 in December 2026, and the list only grows
+        raise ValueError("bitcoincore.org shows %d advisories: did the page change?" % len(found))
+    return found
+
+
+def look(state, now):
+    """(findings, notes): everything that is open now. Changes what `state` remembers about silence and waiting."""
+    hosts = [x.split()[:2] for x in lines_of(HOSTS) if len(x.split()) >= 2]
+    accepted = {x.split()[0] for x in lines_of(IGNORE)}
+    found, notes = {}, []
+    silent, waits = state.setdefault("silent", {}), state.setdefault("waits", {})
+
+    def answered(who, error=None):
+        if error is None:
+            silent.pop(who, None)
+            return
+        notes.append("%s: no usable answer (%s)" % (who, words(error, 80)))
+        since = silent.setdefault(who, now)
+        if now - since >= SILENT:
+            found["silent:" + who] = "%s has not answered for %d days, so nobody checks it" % (who, (now - since) / DAY)
+
+    answers = {}
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        jobs = {name: pool.submit(ask_host, target) for name, target in hosts}
+        for name, job in jobs.items():
+            try:
+                answers[name] = job.result()
+                answered(name)
+            except Exception as e:                       # whatever went wrong there, it is not "fine"
+                answered(name, "%s %s" % (type(e).__name__, e))
+
+    nodes, uses = {}, {}
+    for host, a in answers.items():
+        for service, runs in a["services"].items():
+            if "node" in runs:
+                if runs["node"]:
+                    nodes.setdefault(runs["node"], {}).setdefault(host, []).append(service)
+                else:
+                    found["node-what:%s:%s" % (host, service)] = "%s on %s: its Node.js does not say its version" % (service, host)
+            for eco, key in (("npm", "npm"), ("PyPI", "pypi")):
+                for name, version in (runs.get(key) or {}).items():
+                    uses.setdefault((eco, name, version), {}).setdefault(host, []).append(service)
+            if runs.get("caddy"):
+                uses.setdefault(("Go", CADDY, runs["caddy"]), {}).setdefault(host, []).append(service)
+        s = a["system"]
+        old = waits.get(host, {})
+        waits[host] = {p: old.get(p, now) for p in s["waiting"]}
+        late = sorted(p for p, since in waits[host].items() if now - since >= UPDATE_WAITS)
+        if late:
+            found["waiting:%s:%s" % (host, ",".join(late))] = "%s does not install its security updates: %s wait%s for more than %d days" % (
+                host, ", ".join(late[:5]) + (" and %d more" % (len(late) - 5) if len(late) > 5 else ""), "s" if len(late) == 1 else "", UPDATE_WAITS / DAY)
+        if now - s["lists"] >= LISTS_OLD:
+            found["lists:" + host] = "%s has not asked for updates for %d days" % (host, (now - s["lists"]) / DAY) if s["lists"] \
+                else "%s has never asked for updates" % host
+        if s["reboot"] and s["up"] >= REBOOT_WAITS:
+            found["reboot:" + host] = "%s needs a restart for updates that are already installed; it has run for %d days" % (host, s["up"] / DAY)
+    notes.append("%d of %d servers answered; %d services, Node.js %s, %d packages" % (
+        len(answers), len(hosts), sum(len(a["services"]) for a in answers.values()), ", ".join(sorted(nodes)) or "none", len(uses)))
+
+    for who, ask in (("nodejs.org", lambda: node_findings(nodes, now)), ("api.osv.dev", lambda: package_findings(uses, accepted))):
+        try:
+            found.update(ask())
+            answered(who)
+        except Exception as e:
+            answered(who, "%s %s" % (type(e).__name__, e))
+    try:
+        listed = advisories()
+        answered("bitcoincore.org")
+        # The first time, what was published while 29.x was still repaired counts as old. From then on an
+        # address that is new stays a finding until it stands in IGNORE: that is where whoever dealt with
+        # it writes what became of it.
+        known = state.setdefault("advisories", sorted(u for u in listed if u[4:14] < OURS_SINCE))
+        for u in sorted(set(listed) - set(known)):
+            if not accepted & {u, listed[u], u.strip("/").split("/")[-1]}:
+                found["core:" + u] = "Bitcoin Core has published a hole, %s: https://bitcoincore.org%s . Our node is a fork of it" % (listed[u] or "no name", u)
+    except Exception as e:
+        answered("bitcoincore.org", "%s %s" % (type(e).__name__, e))
+    return found, notes
+
+
+def message(found, fresh):
+    core = [k for k in found if k.startswith("core:")]
+    order = sorted(found, key=lambda k: (k not in fresh, not k.startswith("core:"), k))
+    shown = "\n".join("• %s." % found[k] for k in order[:LINES])
+    if len(order) > LINES:
+        shown += "\n• and %d more: pcoin-deps-watch --dry-run shows them all." % (len(order) - LINES)
+    title = "🔴 Bitcoin Core has published a hole that our node may have" if core and set(core) & set(fresh) else \
+        "🟡 Software on our servers needs attention (%d open)" % len(found)
+    return (title, "%s\nCustomers affected: no, as far as anybody knows. A published hole is a description that attackers read too.\n"
+                   "What to do: open Claude Code in the PCoin project and say: \"pcoin-deps-watch reports outdated programs, please update them\"."
+                   "%s" % (shown, " For the node: compare the fix with our code, and make a release when it is needed." if core else ""))
+
+
+def send(dry, subject, body):
+    """True only when the message is in the channel (or this is a dry run)."""
+    if dry:
+        print("WOULD SEND: %s\n%s" % (subject, body))
+        return True
+    try:
+        rc = subprocess.run([NOTIFY, subject, body], timeout=60).returncode
+    except (OSError, subprocess.SubprocessError) as e:
+        rc = type(e).__name__
+    if rc != 0:
+        print("NOT DELIVERED (%s), the next run says it again: %s" % (rc, subject), file=sys.stderr)
+    return rc == 0
+
+
+def load():
+    try:
+        with open(STATE, encoding="utf-8") as fh:
+            s = json.load(fh)
+        return s if isinstance(s, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save(s):
+    os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    with open(STATE + ".tmp", "w", encoding="utf-8") as fh:
+        json.dump(s, fh, indent=1, ensure_ascii=False)
+    os.replace(STATE + ".tmp", STATE)
+
+
+def main(dry=False):
+    if not lines_of(HOSTS):
+        print("%s names no server" % HOSTS, file=sys.stderr)
+        return 1
+    now, state, failed = int(time.time()), load(), False
+    found, notes = look(state, now)
+    for n in notes:
+        print(n)
+    for k in sorted(found):
+        print("OPEN: %s" % found[k])
+    # A silent server or source hides what was open there: nothing counts as repaired while one is silent.
+    told = state.get("told", {})
+    gone = [k for k in told if k not in found]
+    if not state.get("silent"):
+        told = {k: t for k, t in told.items() if k in found}
+    fresh = [k for k in found if k not in told]
+    if fresh or (found and now - max(told.get(k, 0) for k in found) >= REMIND):
+        if send(dry, *message(found, fresh)):
+            told.update({k: now for k in found})
+        else:
+            failed = True
+    elif gone and not found and not state.get("silent"):
+        if not send(dry, "🟢 The programs on our servers are up to date again", "Everything reported before is repaired or accepted. Nothing to do."):
+            told, failed = state.get("told", {}), True      # so the next run says it
+    state["told"] = told
+    if not dry:
+        save(state)
+    print("%d open, %d of them new" % (len(found), len(fresh)))
+    return 2 if failed else 0
+
+
+if __name__ == "__main__":
+    if "--collect" in sys.argv:
+        json.dump(collect(), sys.stdout)
+        sys.exit(0)
+    sys.exit(main("--dry-run" in sys.argv))

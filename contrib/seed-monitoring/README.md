@@ -78,6 +78,8 @@ the failure is silent in exactly the way this table exists to prevent.
 | `pcoin-pool-bounty` | **178.105.3.51** (daily timer) | P2: walks 30 days of coinbases, finds independent pools with 5+ miners, writes `/var/lib/pcoin-programs/claims.json` for the Programs page | `systemctl list-timers pcoin-pool-bounty`, and its journal line naming the window it walked |
 | `pcoin-vault-audit` | **116.203.221.42** (daily 05:05, after the 04:17 mirror sync) | Compares `/etc/pcoin/vault-rails.conf` against the sealed seeds actually in the vault, BOTH ways: expected-but-absent, and present-but-unlisted. Also flags a zero-length blob, which looks like a backup and is not | `systemctl list-timers pcoin-vault-audit`; `pcoin-vault-audit --dry-run` prints its findings and sends nothing |
 
+| `pcoin-deps-watch` | **152.53.171.190** only (daily 08:20 UTC) | Asks every server what it runs (Node.js, npm and Python packages, Caddy, waiting security updates) and asks nodejs.org, api.osv.dev and bitcoincore.org about published holes in it. `/etc/pcoin/deps-watch.hosts` names the servers, `deps-watch.ignore` what was looked at and accepted | `pcoin-deps-watch --dry-run` prints everything open and sends nothing |
+
 It is here because a component in no host's list is watched by nobody and
 nothing will ever say so. It moves no money -- it writes a claims file and the
 owner pays by hand -- but a verifier that has quietly stopped means a pool

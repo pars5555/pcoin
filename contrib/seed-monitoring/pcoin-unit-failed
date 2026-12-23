@@ -330,6 +330,10 @@ case "${UNIT%.service}" in
         NAME="Network entry check"
         WHAT="checks from outside that new nodes can find the network (seed.pc.am and the seed servers)"
         IMPACT_BROKE="no -- the network is fine; this check just did not run." ;;
+    pcoin-deps-watch)
+        NAME="Outdated software check"; KIND=check; FOUND_CODES=""
+        WHAT="looks once a day for published holes in what our servers run (Node.js, packages, Caddy, Bitcoin Core) and for waiting updates"
+        IMPACT_BROKE="no -- nothing is broken by it; only new holes would go unnoticed until it runs again." ;;
     pcoin-vault-audit)
         NAME="Key vault audit"
         WHAT="checks that every payment rail's keys are backed up in the vault, and that the sealed pack of secrets and runbooks there is not old"

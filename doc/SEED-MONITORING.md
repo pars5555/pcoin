@@ -142,6 +142,30 @@ list, so keep its form: `<li><code>host:port</code> — Name, ...` under
 pcoin-thirdparty-pool-watch --dry-run     # one line per pool, sends nothing
 ```
 
+## Is anything we run known to have a hole?
+
+`pcoin-deps-watch` (once a day, on 152.53.171.190 only) asks every server over
+ssh what it runs, then asks:
+
+- nodejs.org: a security release of the line we run, and when that line ends;
+- api.osv.dev: published holes of the npm and Python packages our services load,
+  and of Caddy (low and moderate ones are not said);
+- bitcoincore.org: a new security advisory for Bitcoin Core. Our node is a fork
+  of it, and nothing arrives by itself;
+- the server itself: security updates waiting over 14 days, package lists not
+  refreshed for 7, a restart needed for more than 90 days.
+
+A server or a source silent for two days is a finding of its own. It speaks when
+something new appears, again every 30 days while anything is open, and once when
+all is repaired. What was looked at and accepted goes into
+`/etc/pcoin/deps-watch.ignore` (one id a line, with the reason behind it); a
+Bitcoin Core advisory stays open until its name is there. The list of servers,
+`/etc/pcoin/deps-watch.hosts`, is not in the repo.
+
+```bash
+pcoin-deps-watch --dry-run     # everything open; sends nothing, changes nothing
+```
+
 ## Can a new node still join?
 
 `pcoin-bootstrap-watch` (every 15 minutes, on 116.203.221.42, which is not a
