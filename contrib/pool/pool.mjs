@@ -1114,7 +1114,9 @@ const server = net.createServer((sock) => {
         send(sock, { id: msg.id ?? null, error: { code: -1, message: 'already logged in' } });
         return;
       }
-      const login = String(msg.params?.login || '').trim();
+      // Most mining programs can add a name for the rig, "<address>.<worker>". No
+      // address has a dot in it, so the address is what stands before the first.
+      const login = String(msg.params?.login || '').trim().split('.', 1)[0];
       // FLEET-ONLY IS ENFORCED, NOT INTENDED. A stranger who finds the port
       // gets told plainly rather than silently accruing a balance nobody
       // planned to pay. The same switch closes the pool to NEW miners when

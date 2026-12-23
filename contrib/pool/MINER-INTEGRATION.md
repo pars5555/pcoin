@@ -154,6 +154,7 @@ rejected as *"share above target"* — a miner that hashes perfectly and earns
 nothing, with no error that points at the cause.
 
 **The login is a payout address, not an account.** There is no registration.
+A worker name after a dot (`pc1q….rig1`) is accepted and ignored.
 It must be a v0 bech32 `pc1q…` address — a taproot `pc1p…` will pass a PCoin
 node's own address check and then be refused by the pool, because payouts are
 built as P2WPKH outputs.

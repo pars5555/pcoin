@@ -106,7 +106,7 @@ SRBMiner takes its own 0.85% fee on this algorithm, on top of the pool's fee.
 | "unknown algorithm" / "randompcn" not found | SRBMiner older than 3.5.6. Use the Installation URL above. |
 | Connection refused / timeout | Check the host and the port, plain TCP (no TLS), no firewall on the rig. |
 | "closed to NEW miners" | That is pool.pc.am or pool2.pc.am. Choose another pool: https://pc.am/mining/#pools |
-| Login refused / bad address | Address must be `pc1q...`, not `pc1p...`, with no `.workername` suffix. |
+| Login refused / bad address | Address must be `pc1q...`, not `pc1p...`. Leave out a `.workername` at the end: some pools do not take one. |
 | Shares rejected "above target" | Wrong miner or algorithm (a Monero build, or `rx/0`). Use `randompcn`. Both nonce spellings are accepted by the pool. |
 | Stale or rejected shares in bursts | Normal around new blocks; many in a row suggests a clock off by minutes or a slow link. Enable time sync (`timedatectl set-ntp true`). |
 | Very low hashrate, GPU idle | Expected: RandomX runs on the CPU. Raise `--cpu-threads` to the physical cores; PCoin uses RandomX light mode (about 256 MiB of cache per miner process), so memory is rarely the limit; if the miner is killed, check free RAM. |

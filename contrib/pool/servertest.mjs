@@ -269,6 +269,24 @@ const cases = {
     await p.stop();
   },
 
+  // "<address>.<worker>", as most mining programs send it.
+  async 'a name for the rig does not change who is paid'() {
+    const node = await fakeNode();
+    const p = await startPool(node, 'worker');
+    await p.until(/listening on/);
+    const two = [await connect(p), await connect(p)];
+    ok(Boolean((await two[0].login(minerAddress(1) + '.rig-1')).result?.job), 'an address with a rig name is let in');
+    await two[1].login(minerAddress(1));
+    await two[0].submit('00000001');
+    await two[1].submit('00000002');
+    const seen = await p.store.sql('SELECT miner, COUNT(*) FROM shares GROUP BY miner;');
+    ok(seen.length === 1 && seen[0] === `${minerAddress(1)}|2`, 'both rigs count for the address alone', JSON.stringify(seen));
+    const typo = minerAddress(1).slice(0, -1) + (minerAddress(1).endsWith('q') ? 'p' : 'q');
+    const m = await connect(p);
+    ok(/bad payout address/.test((await m.login(typo + '.rig-1')).error?.message || ''), 'a mistyped address is still refused');
+    await p.stop();
+  },
+
   // Work that costs the pool something and the sender nothing.
   async 'an address that sends mostly bad shares is dropped'() {
     const node = await fakeNode();
