@@ -2,8 +2,9 @@
 
 One small service that lets every PCoin project take **wPCN** on BNB Smart Chain
 alongside PCN. A project hands it a customer's transaction hash; it proves the
-payment on chain, records the claim so no two projects can bank the same one,
-and answers with an amount in USD. The project credits its own user.
+payment on chain, checks that it belongs to this customer, records the claim so no
+two projects can bank the same one, and answers with an amount in USD. The project
+credits its own user.
 
 It never holds a key, never moves money, and never touches a user balance.
 
@@ -41,6 +42,32 @@ problem together.
 
 ---
 
+## Whose payment is it
+
+A hash is public the moment the payment is made, and every service is paid at the
+same address, so a pasted hash does not say who paid.
+
+Since 2026-12-23 every customer has **five digits of their own** (`POST /code`) and sends an
+amount that ends in them: wPCN has 8 decimals, so code `04217` is paid as
+`50.00004217`. The amount is the one thing only the payer chooses. A payment that
+carries a code is credited to that code's owner and to nobody else, **also at a
+service that has never heard of codes**; `require_code: true` refuses everything
+that does not carry the asking customer's code. The codes are given out here, not
+by each service, because the address is shared. `codes.mjs` has the details, and
+`INTEGRATION.md` §3 what a service has to do.
+
+A service from before that day keeps working unchanged until it is updated.
+
+## No single node is believed
+
+A payment is accepted when **two** BNB Smart Chain nodes name the same block, the
+same outcome and the same transfers (`chain.mjs`). They are free public nodes run
+by strangers, and one of them alone could invent a payment or hide one. `pending`
+needs two as well. `/health` says how many of the listed nodes can be used, and
+`pcoin-wpcnpay-watch` reports when they are fewer than needed.
+
+---
+
 ## The rules this service exists to enforce
 
 `docs.pc.am` states four for PCN. Every one has cost real money at least once,
@@ -51,8 +78,8 @@ and every one carries over with a twist:
    the second rather than erroring. This is the BEP-20 shape of the
    `(txid, address)` rule that all four original PCN rails shipped wrong.
 2. **Read the rate at credit time and stamp it on the row.** `credited_rate_usd`
-   is written once and never recomputed. A hardcoded rate is how 3dmodels
-   credited a batch at one fifteenth of value.
+   is written once and never recomputed. A hardcoded rate is how one
+   service credited a batch at one fifteenth of value.
 3. **A failed, timed-out or stale read resolves nothing.** There is no `?? 0`
    anywhere in this file on a value that decides money. An unreadable chain is
    `503 unreadable`, never `no_payment`.
@@ -68,48 +95,46 @@ And a fifth, learned the expensive way:
 
 ---
 
-## What was actually tested
+## What is tested
 
-Not a description of intent — this is what ran, against a real BSC transfer
-(`0x9a5069de…`, 368.58 tokens, logIndex 139):
+```bash
+node server-test.mjs       # the whole service, against invented nodes and an invented price
+node rate-test.mjs         # the credit-rate rule alone
+python3 watch-test.py      # the monitor
+```
 
-| test | result |
-|---|---|
-| no bearer token | `401` |
-| malformed hash | `bad_request` |
-| real transfer | **`credited`**, rate stamped `$0.035902`, no bonus → `$13.2318` |
-| the same hash again | `already_claimed`, `yours=true`, no second row |
-| a **different project** claiming the same hash | `already_claimed`, `yours=false`, `banked_by=checker.pc.am` |
-| a hash that does not exist | `pending` — **not** `no_payment` |
-| every RPC dead | `503 unreadable`, **nothing written** |
-| chain fine, **price feed dead** | `503 unreadable`, **nothing written** |
+`server-test.mjs` starts the real server and asks it, over HTTP and through both
+clients (the PHP one when there is a `php`): a stranger pastes the hash first, at
+the same service and at another one; no code; a code of nobody; one node that lies,
+is silent, is behind or knows nothing; two transfers in one transaction; the price
+feed failing; two services asking at the same moment; a damaged claim file; a
+restart in between. `WPCN_PAY_SRC=<folder>` runs it against another copy of the
+service, which is how a change here is compared with what came before it, and
+`VERBOSE=1` lists every check.
 
-The last two are the ones that matter. A verifier that credits when it cannot
-read is worse than no verifier, and a verifier whose failure path has never been
-exercised has not been tested — *a check that cannot fire is indistinguishable
-from a check that passes*.
-
-> A note on the fifth test. It first appeared to pass wrongly, returning
-> `200 pending` instead of `503`. The cause was the harness, not the service:
-> each shell invocation is a new process, so `kill %1` did not reach the running
-> server, the new one failed with `EADDRINUSE`, and the request was answered by
-> the old server with working RPCs. Killing by listening port produced the real
-> result. Worth recording, because a test that silently tests the wrong process
-> is exactly the failure this file is about.
+A verifier that credits when it cannot read is worse than no verifier, and a
+failure path that has never been exercised has not been tested — *a check that
+cannot fire is indistinguishable from a check that passes*. So before a change
+here goes live, break the new rule on purpose and see the test go red.
 
 ---
 
 ## How the ledger is stored
 
-One JSON file per claim, named `<txhash>-<logIndex>.json`, in `dbDir`.
+One JSON file per claim, named `<txhash>-<logIndex>.json`, in `dbDir`. The payment
+codes are kept the same way beside it, in `../codes`: `codes/<code>.json` says whose
+a code is, `users/<hash>.json` finds a customer's code again.
 
-The uniqueness guarantee is the **filesystem's**: `writeFileSync` with flag
-`'wx'` is an `O_CREAT|O_EXCL` create, which either makes the file or throws
-`EEXIST`, atomically, with no read-then-write window. Two projects racing on the
-same hash, or one project retrying after a lost response, both aim at the same
-filename and exactly one wins. The record is `fsync`ed before the caller is told
-it happened, because a credit that is not on disk when the process dies is a
-credit the customer can claim twice.
+The uniqueness guarantee is the **filesystem's**. A record is written in full to a
+file of its own, `fsync`ed, and only then given its name with `link()`, which either
+does it or fails with `EEXIST`, atomically, with no read-then-write window
+(`records.mjs`). Two projects racing on the same hash, or one project retrying after
+a lost response, both aim at the same name and exactly one wins. So a record that is
+there is there completely, also after a power cut; one that cannot be read is an
+error to look at and never "not claimed".
+
+**Both folders belong in the backup.** Without the claims a payment can be credited a
+second time; without the codes a payment that carries one belongs to nobody.
 
 This deliberately does **not** use `node:sqlite`. That API is still flagged
 experimental and prints a warning on every start; a financial ledger should not
@@ -123,7 +148,7 @@ with `rsync`, and needs no dependency at all.
 ```bash
 sudo useradd --system --home /var/lib/pcoin-wpcn-pay --shell /usr/sbin/nologin pcoinpay
 sudo install -d -o pcoinpay -g pcoinpay -m 750 /var/lib/pcoin-wpcn-pay /opt/pcoin-wpcn-pay
-sudo install -m 644 server.mjs /opt/pcoin-wpcn-pay/server.mjs
+sudo install -m 644 server.mjs chain.mjs codes.mjs records.mjs rate.mjs /opt/pcoin-wpcn-pay/
 
 sudo install -d -m 755 /etc/pcoin
 sudo install -m 600 wpcn-pay.example.json /etc/pcoin/wpcn-pay.json
@@ -156,9 +181,15 @@ A fresh address, in the custody scheme, recorded in the runbook.
 
 ## Using it from a project
 
+Read **`INTEGRATION.md`**: it is the complete brief for a service. In short, all with
+`Authorization: Bearer <this project's token>`:
+
 ```
-POST /verify        { "txhash": "0x…", "user_ref": "<your user id>" }
-Authorization: Bearer <this project's token>
+POST /code          { "user_ref": "<your user id>" }                  the customer's code, for the payment page
+POST /verify        { "txhash": "0x…", "user_ref": "<your user id>", "require_code": true }
+POST /look          { "txhash": "0x…", "user_ref": "<your user id>" }  what is in it; claims nothing
+GET  /claims?user_ref=<your user id>                                   what was banked for one customer
+GET  /health                                                           no token: is it up, how many nodes can be used
 ```
 
 | HTTP | `state` | what the project should do |
@@ -168,6 +199,8 @@ Authorization: Bearer <this project's token>
 | 200 | `pending` | not visible yet — tell the customer to wait, retry later |
 | 200 | `confirming` | seen, too shallow — show `confirmations/required` |
 | 200 | `no_payment` | the hash is real but paid us nothing |
+| 200 | `wrong_code` | it paid us, but not with this customer's code; nothing was claimed — a person has to look |
+| 200 | `wrong_payer` | it did not come from the `expected_payer` you named; nothing was claimed |
 | 200 | `reverted` | the transaction failed on chain |
 | 200 | `reorged` | the block is no longer canonical — do not credit |
 | 400 | `bad_request` | malformed hash |
@@ -178,54 +211,10 @@ Authorization: Bearer <this project's token>
 "payment not found" — it means the question is unanswered, and the only correct
 response is to ask again.
 
-```php
-<?php
-// The whole integration. Note what is NOT here: no `?? 0`, no `@`, no cast of
-// a failed call into a number. Each of those turns "unknown" into an answer.
-function wpcn_verify(string $txhash, string $userRef): array {
-    $ch = curl_init('http://127.0.0.1:8792/verify');
-    curl_setopt_array($ch, [
-        CURLOPT_POST           => true,
-        CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_TIMEOUT        => 60,
-        CURLOPT_HTTPHEADER     => [
-            'Content-Type: application/json',
-            'Authorization: Bearer ' . WPCN_PAY_TOKEN,
-        ],
-        CURLOPT_POSTFIELDS => json_encode(['txhash' => $txhash, 'user_ref' => $userRef]),
-    ]);
-    $body = curl_exec($ch);
-    $code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-    curl_close($ch);
-
-    if ($body === false || $code === 0) {
-        return ['state' => 'unreadable'];        // transport died: resolve nothing
-    }
-    $j = json_decode($body, true);
-    if (!is_array($j)) {
-        return ['state' => 'unreadable'];        // unparseable is not "no payment"
-    }
-    return $j;
-}
-
-$r = wpcn_verify($_POST['txhash'], $user->id);
-
-if ($r['state'] === 'credited') {
-    // usd_total already includes the wPCN bonus.
-    credit_user_balance($user->id, $r['usd_total'], [
-        'source'    => 'wpcn',
-        'txhash'    => $txhash,
-        'rate_used' => $r['transfers'][0]['rate_usd'],
-    ]);
-    flash("Credited \${$r['usd_total']}.");
-} elseif ($r['state'] === 'unreadable') {
-    flash('We could not reach the chain just now. Your payment is safe — try again in a minute.');
-} elseif ($r['state'] === 'confirming') {
-    flash("Payment seen — waiting for confirmations ({$r['confirmations']}/{$r['required']}).");
-} else {
-    flash('That transaction did not pay us. Check the hash.');
-}
-```
+Use one of the two clients in `clients/` and do not write the call yourself. They
+exist so that every service has the same idea of what a failure means: there is no
+`?? 0`, no `@` and no cast of a failed call into a number in them, because each of
+those turns "unknown" into an answer.
 
 ---
 
@@ -267,27 +256,12 @@ needs something that cannot be arbitraged from inside the estate.
 
 ---
 
-## Rollout status — 2026-09-08
+## What the rollout taught — September 2026
 
-All six PCoin services that accept PCN now hold a verifier token, and every one
-of them authenticates: `GET /claims?user_ref=…` returns `{"ok":true,"project":
-"<name>","claims":[]}`, while an invalid token returns 401. That 401 is what
-makes *accepted* distinguishable from merely *reachable*, and it is the check to
-run before believing any report — including one from the project itself.
-
-| service | rail armed? |
-|---|---|
-| `checker.pc.am` | yes |
-| `webbuilderbot` | yes |
-| `3dmodels.pc.am` | yes |
-| `aicontrol.pc.am` | token installed, `enabled` still false |
-| `webai.pc.am` | token installed, `enabled` still false |
-
-**`wpcn_payments` is 0 rows everywhere.** Nothing has been paid in wPCN yet, so
-the two checks that need a real payment are still owed on every rail: that the
-rate lands *stamped on the row* (`credited_rate_usd`), and that submitting the
-same hash twice credits exactly once — verified by reading the **balance**, not
-the reply message.
+A service proves its token works with `GET /claims?user_ref=…`: a good one is
+answered `{"ok":true,"project":"<name>","claims":[]}`, a wrong one with 401. That
+401 is what makes *accepted* distinguishable from merely *reachable*, and it is the
+check to run before believing any report — including one from the project itself.
 
 ### Two things worth carrying forward
 

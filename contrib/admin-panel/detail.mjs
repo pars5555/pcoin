@@ -210,6 +210,7 @@ async function renderWpcnpay(c) {
   ]);
   const up = !!(health.ok && health.data.ok);
   const d = stats.ok ? stats.data : null;
+  const nodes = health.ok ? health.data.nodes : null;
 
   const body = tiles([
     ['Verifier', up ? '<span class="ok">UP</span>' : '<span class="bad">DOWN</span>'],
@@ -225,9 +226,14 @@ async function renderWpcnpay(c) {
     ['Confirmations required', d ? N(d.min_confirmations, 0) : DASH,
       'BSC blocks before a claim is credited'],
     ['Paid to', d ? addr(d.pay_to) : DASH, 'the BEP-20 address customers send wPCN to'],
+    ['BNB nodes in use', nodes
+      ? `<span class="${nodes.answer >= nodes.needed ? 'ok' : 'bad'}">${N(nodes.answer, 0)} of ${N(nodes.of, 0)}</span>` : DASH,
+      nodes ? `${N(nodes.needed, 0)} have to agree about a payment before it is credited` : 'counted every ten minutes'],
+    ['Payment codes given out', d ? N(d.codes_given_out, 0) : DASH,
+      'a payment whose amount ends in a customer\'s five digits is credited to that customer only'],
   ]) + note(up
     ? 'Every rail that accepts wPCN calls this one service. While it is up they all work; ' +
-      'while it is down <b>none</b> of them can take wPCN, and it has no dedicated monitor yet.'
+      'while it is down <b>none</b> of them can take wPCN. pcoin-wpcnpay-watch on 178.105.178.27 looks every two minutes.'
     : '<b class="bad">No rail can take wPCN right now.</b> This is a single point of failure ' +
       'for every wPCN payment across the estate.')) +
 

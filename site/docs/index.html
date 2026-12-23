@@ -703,9 +703,10 @@ credit(deposit, pcn * b.creditRateUsd, { credited_rate_usd: b.creditRateUsd });<
     trades on BNB Smart Chain in a small pool that a bot of ours trades too, within a daily
     budget; the pool is not an input to the index. Its liquidity is thin, so a single small trade moves it by percent; reading it
     as a price lets anyone who spends $20 set your credit rate. Read price.pc.am, and only
-    price.pc.am. A customer holding wPCN pays you by redeeming it for PCN at
-    <a href="https://wrapdesk.pc.am/redeem">wrapdesk.pc.am/redeem</a> and sending the PCN &mdash;
-    never accept wPCN directly unless you run your own BSC watcher.</p>
+    price.pc.am. A customer holding wPCN pays you directly through the verifier of
+    <a href="#wpcn">section 15</a>, or redeems it for PCN at
+    <a href="https://wrapdesk.pc.am/redeem">wrapdesk.pc.am/redeem</a> and sends the PCN &mdash;
+    never read BNB Smart Chain for it yourself.</p>
   </div>
 
   <h3>Never hardcode the rate</h3>
@@ -948,15 +949,42 @@ span 5000 blocks -&gt; ERROR: limit exceeded</pre>
     free everywhere. The customer pastes the hash instead: one extra form field removes
     the gas problem, the sweeping problem and the indexing problem together.</p>
 
+    <h3>Whose payment is it? The payment code</h3>
+    <p>Everybody pays the same address, and a payment is public on BscScan the moment it is
+    made. So knowing a hash proves nothing, and neither does naming its sender. The one thing
+    only the payer chooses is the <strong>amount</strong>, and wPCN has 8 decimals: every
+    customer gets <strong>five digits of their own</strong> and sends an amount that ends in
+    them. For code <code>04217</code> that is <code>50.00004217</code> or
+    <code>120.50004217</code>. It costs them less than 0.001 wPCN.</p>
+    <p>The verifier gives out the codes, because all integrations share the address. A payment
+    that carries a code is credited to that customer and to nobody else, whichever service
+    asks. A code is not a secret: whoever reads it off an old payment gains nothing.</p>
+    <p class="note">New on 23 December 2026. An integration from before that day keeps working
+    unchanged. Update it: show each customer their code and send <code>require_code</code>.
+    It is two lines with the supplied clients.</p>
+
     <h3>The verifier</h3>
     <p>You do not talk to BNB Smart Chain yourself. One shared service does, and it owns
     the claim ledger &mdash; so a transaction hash can be banked exactly once across every
     integration, and you never have to ask whether somebody else already took it.</p>
-<pre>POST https://wpcnpay.pc.am/verify
+<pre>POST https://wpcnpay.pc.am/code          &lt;- for the payment page
 Authorization: Bearer &lt;your token&gt;
 Content-Type: application/json
 
-{ "txhash": "0x&64 hex&", "user_ref": "&lt;your user id&gt;" }</pre>
+{ "user_ref": "&lt;your user id&gt;" }
+
+  -&gt; { "ok": true, "code": "04217", "example": "50.00004217",
+       "payTo": "0x…", "minConfirmations": 15 }
+
+
+POST https://wpcnpay.pc.am/verify        &lt;- for the pasted hash
+
+{ "txhash": "0x…64 hex…", "user_ref": "&lt;your user id&gt;", "require_code": true }</pre>
+    <p><code>/code</code> returns the same code for the same <code>user_ref</code> every time.
+    If it cannot be read, show no payment page at all: a payment sent without a code cannot be
+    told from anybody else&rsquo;s. <code>POST /look</code> takes the same fields as
+    <code>/verify</code> and says what is in a transaction without claiming anything, for a
+    support page.</p>
     <table>
       <tr><th>HTTP</th><th><code>state</code></th><th>What you do</th></tr>
       <tr><td>200</td><td><code>credited</code></td><td>credit <code>usd_total</code>, once</td></tr>
@@ -964,6 +992,7 @@ Content-Type: application/json
       <tr><td>200</td><td><code>pending</code></td><td>not on chain yet &mdash; let them retry</td></tr>
       <tr><td>200</td><td><code>confirming</code></td><td>seen, too shallow; show the count</td></tr>
       <tr><td>200</td><td><code>no_payment</code></td><td>real transaction, paid us nothing</td></tr>
+      <tr><td>200</td><td><code>wrong_code</code></td><td>it paid us, but not with this customer&rsquo;s code. <strong>Nothing was claimed</strong> &mdash; send them to support with the hash</td></tr>
       <tr><td>200</td><td><code>reverted</code></td><td>failed on chain</td></tr>
       <tr><td>200</td><td><code>reorged</code></td><td>block no longer canonical &mdash; do not credit</td></tr>
       <tr><td>400</td><td><code>bad_request</code></td><td>malformed hash</td></tr>
@@ -973,7 +1002,9 @@ Content-Type: application/json
     <p>Section 6 applies here unchanged, and this is where it bites hardest:
     <code>unreadable</code> does not mean &ldquo;you did not pay&rdquo;. It means the
     question is unanswered. Telling a paying customer &ldquo;no payment found&rdquo;
-    because a network call failed is how you convince someone they were robbed.</p>
+    because a network call failed is how you convince someone they were robbed. It is also the
+    answer when only one BNB Smart Chain node could be read or two of them disagreed: nothing
+    is credited on the word of a single public node.</p>
 
     <h3>What changes in your ledger</h3>
     <p>The <code>(txid, address)</code> rule from section 7 becomes
@@ -983,26 +1014,32 @@ Content-Type: application/json
     <code>(txid, vout)</code> bug every early PCN integration shipped.</p>
 <pre>UNIQUE KEY `uniq_claim` (`txhash`, `log_index`)</pre>
     <p>Insert that row and credit the balance <strong>in one transaction</strong>, with
-    <code>SELECT & FOR UPDATE</code> on the balance row. If the insert hits the unique key
+    <code>SELECT … FOR UPDATE</code> on the balance row. If the insert hits the unique key
     you have already credited it: credit nothing and report success. Stamp
     <code>credited_rate_usd</code> exactly as in section 7 &mdash; the verifier returns the
     rate it used, and that is the one to store.</p>
 
-    <h3>Two things a wallet will get wrong unprompted</h3>
+    <h3>Three things to say on the payment page</h3>
     <ul>
+      <li><strong>The code and the example amount</strong>, next to the address: &ldquo;Send an
+      amount that ends in 04217, for example 50.00004217.&rdquo; And to pay from their own
+      wallet: an exchange rounds the amount or takes its fee out of it, and what arrives no
+      longer ends in the code.</li>
       <li><strong>Network: BNB Smart Chain (BEP-20).</strong> Say it loudly on the payment
       page. wPCN sent on Ethereum or Tron is gone.</li>
       <li><strong>wPCN has 8 decimals</strong>, not the 18 that almost every BEP-20 uses.
       Anything that guesses will be wrong by a factor of 10<sup>10</sup>.</li>
     </ul>
-    <p>Read the payment address from <code>GET https://wpcnpay.pc.am/health</code> rather
-    than hardcoding it, so it can be rotated without redeploying every integration.</p>
+    <p>Take the payment address from <code>payTo</code> in the answer of <code>/code</code>
+    rather than hardcoding it, so it can be rotated without redeploying every integration.</p>
 
     <h3>Before you go live</h3>
     <p>The section 13 discipline applies, plus one test nobody runs unless told to:
     <strong>make the verifier unreachable</strong> &mdash; block it, or point the client at
     a dead port &mdash; and prove your page says &ldquo;could not check, try again&rdquo;
-    and writes nothing. A working reference integration clears this bar:</p>
+    and writes nothing. And have a <strong>second account paste the hash first</strong>: it
+    must get nothing, and the one who paid must still be credited afterwards. A working
+    reference integration clears this bar:</p>
 <pre>wrong token                   -&gt; unreadable
 dead port                     -&gt; unreadable
 wrong endpoint (an HTML page) -&gt; unreadable    &lt;- not "no payment"

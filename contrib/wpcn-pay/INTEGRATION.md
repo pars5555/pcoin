@@ -4,11 +4,15 @@
 self-contained: a developer who has never seen PCoin should be able to work from
 it without asking anyone a question.
 
-Applies to **checker.pc.am, webbuilderbot, aicontrol.pc.am, webai.pc.am,
-3dmodels.pc.am** and any service added later. Every one
-implements the **same pattern** — same states, same ledger key, same refusal
-rules — so that a bug found in one is a bug findable in all of them, and a
-customer gets the same behaviour wherever they pay.
+Applies to every PCoin service that takes wPCN. Every one implements the **same
+pattern** — same states, same ledger key, same refusal rules — so that a bug
+found in one is a bug findable in all of them, and a customer gets the same
+behaviour wherever they pay.
+
+> **Changed on 2026-12-23: every payment carries its customer's code.** An
+> integration from before that day keeps working unchanged, but it has to be
+> updated: show the customer their code, and pass `requireCode` (§3, §4). With the
+> supplied clients that is two lines.
 
 ---
 
@@ -17,10 +21,11 @@ customer gets the same behaviour wherever they pay.
 Your service already accepts **PCN** (native chain, one deposit address per
 user, watched by a poller). You are adding **wPCN** — the same coin wrapped as a
 BEP-20 token on BNB Smart Chain — as a second way to pay. The customer sends
-wPCN from their own wallet to **one shared address**, then pastes the
-**transaction hash** into your site. You send that hash to a central verifier,
-which proves the payment on chain and tells you what it is worth in USD. You
-credit your own user.
+wPCN from their own wallet to **one shared address**, in an amount that ends in
+**their own five-digit payment code**, then pastes the **transaction hash** into
+your site. You send that hash to a central verifier, which proves the payment on
+chain, checks the code and tells you what it is worth in USD. You credit your own
+user.
 
 **wPCN and PCN credit at exactly the same rate.** One wPCN is worth one PCN,
 because that is what wPCN is — a 1:1 claim on PCN in a public reserve. Both use
@@ -60,11 +65,19 @@ sweeping problem and the indexing problem together.
 ## 3. The verifier
 
 ```
-POST https://wpcnpay.pc.am/verify
+POST https://wpcnpay.pc.am/code
 Authorization: Bearer <your project's token>
 Content-Type: application/json
 
-{ "txhash": "0x…64 hex…", "user_ref": "<your internal user id>" }
+{ "user_ref": "<your internal user id>" }
+
+  -> { "ok": true, "code": "04217", "example": "50.00004217",
+       "payTo": "0x…", "minConfirmations": 15 }
+
+
+POST https://wpcnpay.pc.am/verify
+
+{ "txhash": "0x…64 hex…", "user_ref": "<your internal user id>", "require_code": true }
 ```
 
 Your token is issued per project. **Ask the owner for it — it is not in this
@@ -72,10 +85,36 @@ document and must never be committed.** Store it the way you store your other
 service credentials.
 
 It holds no key, moves no money, and never touches your user balances. What it
-owns is the **claim ledger**: it guarantees that one transaction hash can be
-banked exactly once, across all services. You do not have to check whether
-another service already took a payment — you ask, and the answer is
-authoritative.
+owns is the **claim ledger**: it guarantees that one payment can be banked exactly
+once, across all services. You do not have to check whether another service
+already took a payment — you ask, and the answer is authoritative.
+
+### Whose payment is it? The payment code
+
+A payment is public on BscScan the moment it is made. So knowing its hash proves
+nothing, and neither does naming its sender, who stands right next to it. The one
+thing only the payer chooses is the **amount**, and wPCN has 8 decimals: every
+customer gets five digits of their own and sends an amount that ends in them. For
+code `04217` that is `50.00004217`, `120.50004217`, `0.00104217` — any amount they
+like. It costs them less than 0.001 wPCN.
+
+* `/code` gives each `user_ref` its code the first time you ask, and the same one
+  every time after. Always send the **same** `user_ref` for the same customer,
+  here and in `/verify`: a different one is a different customer.
+* The codes come from the verifier and not from your service, because all services
+  are paid at one address. A payment that carries somebody's code is credited to
+  that customer and to nobody else, **whichever service asks**.
+* `require_code: true` refuses every payment that does not carry this customer's
+  code, with the state `wrong_code`. Nothing is claimed then, so nothing is lost:
+  a person can look at it.
+* A code is not a secret. Whoever reads it off an old payment gains nothing.
+* **No code, no payment page.** If `/code` cannot be read, say that wPCN payments
+  are unavailable for the moment. A payment sent without a code cannot be told
+  from anybody else's.
+
+`POST /look` with the same fields answers what is in a transaction — amounts,
+payer, whose code — **without claiming anything**. It is for a support page, or
+for finding out what a `wrong_code` payment was; `/verify` does not need it.
 
 ### Every reply, and what to do about it
 
@@ -86,6 +125,7 @@ authoritative.
 | 200 | `pending` | not visible on chain yet. Tell them to wait; let them retry. |
 | 200 | `confirming` | seen, too shallow. Show `confirmations`/`required`. |
 | 200 | `no_payment` | real transaction, but it did not pay our address. |
+| 200 | `wrong_code` | it paid us, but not with this customer's code. **Nothing was claimed.** Send them to support with the hash. |
 | 200 | `reverted` | it failed on chain. Nothing was sent. |
 | 200 | `reorged` | that block is no longer canonical. Do not credit. |
 | 400 | `bad_request` | malformed hash. |
@@ -94,7 +134,9 @@ authoritative.
 
 **`unreadable` is the one that matters.** It does not mean "you did not pay". It
 means the question is unanswered. Showing a paying customer "no payment found"
-because a network call failed is how you convince someone they were robbed.
+because a network call failed is how you convince someone they were robbed. You
+also get it when only one BNB Smart Chain node could be read, or two of them
+disagreed: nothing is credited on the word of a single public node.
 
 A successful reply looks like:
 
@@ -103,11 +145,12 @@ A successful reply looks like:
   "ok": true,
   "state": "credited",
   "confirmations": 21,
-  "usd_total": 14.2834,
-  "wpcn_total": 368.58,
+  "usd_total": 1.0000008434,
+  "wpcn_total": 50.00004217,
   "transfers": [{
     "state": "credited", "txhash": "0x…", "logIndex": 139,
-    "wpcn": 368.58, "rate_usd": 0.035902421, "bonus_pct": 0, "usd": 13.2331
+    "wpcn": 50.00004217, "wpcn_raw": "5000004217",
+    "rate_usd": 0.02, "bonus_pct": 0, "usd": 1.0000008434
   }]
 }
 ```
@@ -121,7 +164,14 @@ subtly different idea of what a failure means.
 
 ```php
 $wpcn = new WpcnPay(WPCN_PAY_TOKEN);
-$r = $wpcn->verify($txhash, (string) $user->id);
+
+// The payment page.
+$c = $wpcn->code((string) $user->id);
+if (!isset($c['code'])) { /* say that wPCN payments are unavailable just now */ }
+// show $c['payTo'], $c['code'] and $c['example']
+
+// The pasted hash.
+$r = $wpcn->verify($txhash, (string) $user->id, requireCode: true);
 
 if (WpcnPay::isCredit($r)) {
     // usd_total is the FINAL figure, bonus already applied (it is 0 today).
@@ -139,7 +189,8 @@ flash(WpcnPay::humanMessage($r));   // safe to show a customer in every case
 ```js
 import { WpcnPay, isCredit, humanMessage } from './wpcn-pay.mjs';
 const wpcn = new WpcnPay(process.env.WPCN_PAY_TOKEN);
-const r = await wpcn.verify(txhash, String(user.id));
+const { code, example, payTo } = await wpcn.code(String(user.id));   // the payment page; no code, no page
+const r = await wpcn.verify(txhash, String(user.id), { requireCode: true });
 if (isCredit(r)) { /* credit r.usd_total, once */ }
 ```
 
@@ -207,9 +258,15 @@ And a fifth, learned expensively:
 
 Wherever you show the PCN deposit address, add a wPCN option:
 
-- The payment address, which the verifier reports at
-  `GET https://wpcnpay.pc.am/health` as `payTo`. **Read it from there rather
-  than hardcoding it**, so it can be rotated without six deployments.
+- The payment address, which `/code` returns as `payTo`. **Read it from there
+  rather than hardcoding it**, so it can be rotated without a deployment of every
+  service.
+- **Their payment code and the example amount**, next to the address: *"Send an
+  amount that ends in **04217**, for example `50.00004217`. That is how we know the
+  payment is yours."* Show it as text they can copy.
+- *"Pay from your own wallet, not straight from an exchange."* An exchange rounds
+  the amount or takes its fee out of it, and what arrives no longer ends in the
+  code.
 - **Network: BNB Smart Chain (BEP-20).** Say it loudly. wPCN sent on Ethereum or
   Tron is gone.
 - **Token: wPCN, 8 decimals.** Not 18. Most BEP-20 tokens are 18 and wallets
@@ -225,7 +282,13 @@ leave the field populated so they can retry without re-pasting.
 
 Do not skip these. Each one has failed in production somewhere in this estate.
 
-- [ ] A **real payment** credits exactly once, and the row lands with the rate stamped.
+- [ ] The payment page shows a code, two customers see two different ones, and with
+      the verifier unreachable there is **no payment page** instead of one without a code.
+- [ ] A **real payment** with the code credits exactly once, and the row lands with the rate stamped.
+- [ ] **A second account that pastes the same hash first gets nothing**, and the
+      customer who paid is still credited afterwards.
+- [ ] A payment of a round amount, without the code, credits nobody and shows the
+      "contact support" text.
 - [ ] **Submitting the same hash twice** credits once. Check the balance, not the message.
 - [ ] A hash **that does not exist** shows "we cannot see it yet", **not** "no payment".
 - [ ] With the **verifier unreachable** (block it in your firewall, or point the
@@ -243,8 +306,8 @@ will eventually tell a paying customer they did not pay. Test it deliberately �
 
 ## 9. What the first integration got right — copy these
 
-checker.pc.am shipped first, on 2026-09-08. Reviewing it turned up four things
-this brief did not ask for and should have. Do them.
+The first service shipped on 2026-09-08. Reviewing it turned up four things this
+brief did not ask for and should have. Do them.
 
 **Handle `already_claimed` with `yours=true` and no local row.** That state means
 the verifier banked the payment to *your* user and *your* write was then lost —

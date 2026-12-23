@@ -11,31 +11,32 @@
   "_decimals":        "wPCN is 8 decimals, NOT the 18 that almost every BEP-20 uses. Getting this wrong misprices by 10^10.",
 
   "minConfirmations": 15,
-  "_minConfirmations":"BSC finalises in roughly 15 blocks (~45s). This is not the PCN rails' 3 -- different chain, different risk.",
+  "_minConfirmations":"BSC made a block every 0.45 s when measured on 2026-12-23, so 15 blocks are about seven seconds. This is not the PCN rails' 3 -- different chain, different risk.",
 
   "bonusPercent":     0,
   "_bonusPercent":    "Extra credit for paying in wPCN rather than PCN. ZERO since 2026-09-11: wPCN is a 1:1 claim on PCN and should credit like one. It was 10, as a demand lever meant to force a PancakeSwap buy, but the wrap desk sells wPCN for a 5% fee so the bonus could be collected by wrapping coins you already held -- a +9.5% round trip that created no demand at all. Before setting this above the wrap fee again, work out who can mint the input cheaper than the bonus is worth.",
 
   "rpcUrls": [
     "https://bsc-dataseed.binance.org/",
+    "https://bsc-rpc.publicnode.com",
     "https://bsc-dataseed1.defibit.io/",
-    "https://bsc-dataseed1.ninicoin.io/",
-    "https://rpc.ankr.com/bsc"
+    "https://bsc-dataseed1.ninicoin.io/"
   ],
-  "_rpcUrls":         "Tried in order. Public endpoints rate-limit; more than one is not optional. An exhausted list is an error, never an empty answer.",
+  "_rpcUrls":         "TWO of these have to give the same answer before anything is credited, so list at least three, run by different people. The first two are asked at once and the others only when those do not settle it, so the first two should be run by different people (the three dataseed names belong together). /health says how many can be used: rpc.ankr.com/bsc stood in this list for months while it refused everybody without a key. publicnode serves recent receipts and refuses old ones, which is all a new payment needs.",
 
   "priceUrl":         "https://price.pc.am",
   "dbDir":             "/var/lib/pcoin-wpcn-pay/claims",
+  "_dbDir":            "One file per claim. The payment codes are kept beside it, in ../codes, unless \"codesDir\" says otherwise. BACK UP BOTH: a lost code gives its customer's payments to whoever pastes them first.",
   "port":             8792,
   "_port":            "NOT 8791 -- that is wrapdesk.pc.am on 178.105.3.51, and binding over it would take the wrap desk down. Check with `ss -lnt` before choosing.",
   "bind":             "127.0.0.1",
   "_bind":            "Loopback. Put it behind the web server you already run; do not publish this port. Three services on 116.203.221.42 were reachable from the internet for exactly this reason.",
 
   "clients": {
-    "REPLACE-WITH-A-LONG-RANDOM-STRING-1": "checker.pc.am",
-    "REPLACE-WITH-A-LONG-RANDOM-STRING-2": "webbuilderbot",
-    "REPLACE-WITH-A-LONG-RANDOM-STRING-3": "aicontrol.pc.am",
-    "REPLACE-WITH-A-LONG-RANDOM-STRING-4": "webai.pc.am"
+    "REPLACE-WITH-A-LONG-RANDOM-STRING-1": "first-service",
+    "REPLACE-WITH-A-LONG-RANDOM-STRING-2": "second-service",
+    "REPLACE-WITH-A-LONG-RANDOM-STRING-3": "third-service",
+    "REPLACE-WITH-A-LONG-RANDOM-STRING-4": "fourth-service"
   },
-  "_clients":         "Bearer token -> project name. The name is written onto every claim, so the ledger says which project banked which payment. Generate with: openssl rand -hex 32"
+  "_clients":         "Bearer token -> project name. The name is written onto every claim and every payment code, so never change it for a token that is in use: its customers would get new codes, and their old payments would belong to nobody. Generate with: openssl rand -hex 32"
 }

@@ -5,8 +5,14 @@ declare(strict_types=1);
  * Drop-in client for the shared wPCN payment verifier.
  *
  *   $wpcn = new WpcnPay(WPCN_PAY_TOKEN);
- *   $r = $wpcn->verify($txhash, (string) $user->id);
- *   if ($r['state'] === 'credited') { ...credit $r['usd_total']... }
+ *   $c = $wpcn->code((string) $user->id);              // on the payment page: $c['code'], $c['example'], $c['payTo']
+ *   $r = $wpcn->verify($txhash, (string) $user->id, requireCode: true);
+ *   if (WpcnPay::isCredit($r)) { ...credit $r['usd_total'], once... }
+ *
+ * ALWAYS WITH A CODE. A payment is public the moment it is made, so without one the first person to
+ * paste its hash gets the credit, whoever paid. The customer sends an amount that ends in their own
+ * five digits, and requireCode refuses everything else. A service whose customers were never shown a
+ * code (it said verify($txhash, $id) until 2026-12-23) keeps working as before, unprotected.
  *
  * The verifier owns the anti-double-credit ledger, so a project never has to
  * decide whether a hash has been claimed before -- it asks, and the answer is
@@ -36,6 +42,9 @@ final class WpcnPay
     public const NO_PAYMENT      = 'no_payment';       // real tx, paid us nothing
     public const REVERTED        = 'reverted';         // failed on chain
     public const REORGED         = 'reorged';          // block no longer canonical
+    public const WRONG_CODE      = 'wrong_code';       // paid us, but not with this user's code; NOTHING was claimed
+    public const WRONG_PAYER     = 'wrong_payer';      // not from expected_payer; nothing was claimed
+    public const FOUND           = 'found';            // look() only: it is there and deep enough
     public const BAD_REQUEST     = 'bad_request';      // malformed hash
     public const UNREADABLE      = 'unreadable';       // WE COULD NOT LOOK. Retry.
 
@@ -52,9 +61,33 @@ final class WpcnPay
      * has to wrap this in try/catch will eventually forget to, and the catch
      * block is where "unknown" turns into "no".
      */
-    public function verify(string $txhash, string $userRef): array
+    public function verify(string $txhash, string $userRef, bool $requireCode = false): array
     {
-        return $this->post('/verify', ['txhash' => $txhash, 'user_ref' => $userRef]);
+        return $this->post('/verify', ['txhash' => $txhash, 'user_ref' => $userRef] + ($requireCode ? ['require_code' => true] : []));
+    }
+
+    /**
+     * This user's payment code: ['ok' => true, 'code' => '04217', 'example' => '50.00004217', 'payTo' => …,
+     * 'minConfirmations' => …], the same one every time -- or ['state' => 'unreadable', …]. Without a
+     * code do not show the payment page at all: a payment without one cannot be told from anybody
+     * else's.
+     *
+     * $prefer is for a service that gave out codes of its own before: it gets that one if it is free.
+     * Show the one that comes BACK.
+     */
+    public function code(string $userRef, ?string $prefer = null): array
+    {
+        return $this->post('/code', ['user_ref' => $userRef] + ($prefer === null ? [] : ['prefer' => $prefer]), 'code');
+    }
+
+    /**
+     * What is in this transaction, without claiming anything. 'found', 'confirming' and 'reorged' carry
+     * 'transfers' => [['logIndex', 'payer', 'wpcn', 'wpcn_raw', 'code', 'code_owner', 'claimed', 'yours'], …],
+     * where code_owner is 'you', 'someone_else' or 'nobody'. For a support page; verify() does not need it.
+     */
+    public function look(string $txhash, string $userRef): array
+    {
+        return $this->post('/look', ['txhash' => $txhash, 'user_ref' => $userRef]);
     }
 
     /**
@@ -92,6 +125,10 @@ final class WpcnPay
             self::NO_PAYMENT      => 'That transaction did not send wPCN to our payment address.',
             self::REVERTED        => 'That transaction failed on the blockchain, so nothing was sent.',
             self::REORGED         => 'That block is being reorganised. Try again shortly.',
+            self::WRONG_CODE      => 'We found that payment, but its amount does not end in your payment code, so we '
+                                   . 'cannot tell whose it is. It is not lost: please contact support with the '
+                                   . 'transaction hash.',
+            self::WRONG_PAYER     => 'That payment did not come from the wallet in your account.',
             self::BAD_REQUEST     => 'That does not look like a BSC transaction hash.',
             // The important one. This is NOT "you did not pay" -- it is "we could
             // not check". Saying the wrong thing here makes a paying customer
@@ -103,9 +140,9 @@ final class WpcnPay
 
     // ------------------------------------------------------------------ HTTP
 
-    private function post(string $path, array $body): array
+    private function post(string $path, array $body, string $shape = 'verify'): array
     {
-        return $this->request($path, json_encode($body, JSON_THROW_ON_ERROR), 'verify');
+        return $this->request($path, json_encode($body, JSON_THROW_ON_ERROR), $shape);
     }
 
     private function get(string $path, string $shape = 'verify'): array
@@ -122,9 +159,9 @@ final class WpcnPay
      * into 'unreadable' — which silently disabled the heal path in
      * INTEGRATION.md §9, the one that returns a customer's money after our own
      * write was lost. It failed safe (refused rather than double-credited), so
-     * nothing broke loudly; it simply could never work. Found by the webai and
-     * 3dmodel teams on 2026-09-08, both by reading the code rather than
-     * trusting it.
+     * nothing broke loudly; it simply could never work. Found by two
+     * integrators on 2026-09-08, both by reading the code rather than trusting
+     * it.
      */
     private function request(string $path, ?string $body, string $shape = 'verify'): array
     {
@@ -179,9 +216,12 @@ final class WpcnPay
 
         // A body we cannot parse is not an answer either. In particular it is not
         // an empty result set, which is how a proxy error page becomes "no payment".
-        $wellFormed = $shape === 'claims'
-            ? (is_array($j) && ($j['ok'] ?? null) === true && isset($j['claims']) && is_array($j['claims']))
-            : (is_array($j) && isset($j['state']) && is_string($j['state']));
+        $wellFormed = is_array($j) && match ($shape) {
+            'claims' => ($j['ok'] ?? null) === true && is_array($j['claims'] ?? null),
+            'code'   => ($j['ok'] ?? null) === true && is_string($j['code'] ?? null) && preg_match('/^\d{5}$/D', $j['code'])
+                        && is_string($j['payTo'] ?? null) && preg_match('/^0x[0-9a-fA-F]{40}$/D', $j['payTo']),
+            default  => is_string($j['state'] ?? null),
+        };
         if (!$wellFormed) {
             return ['state' => self::UNREADABLE, 'message' => 'unparseable reply (HTTP ' . $code . ')'];
         }

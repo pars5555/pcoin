@@ -88,7 +88,7 @@ SETS = [
          rows=("users", "ledger", "pcn_addresses"), grows=("users", "ledger")),
     dict(name="wrapdesk", says="the wrap desk, the keeper and wPCN payments: who is owed what, what was paid",
          kind="tar", host=H_PANEL,
-         paths="var/lib/wrapdesk var/lib/pcoin-wrapdesk var/lib/pcoin-wpcn-pay/claims etc/pcoin/control",
+         paths="var/lib/wrapdesk var/lib/pcoin-wrapdesk var/lib/pcoin-wpcn-pay etc/pcoin/control",
          need=("var/lib/wrapdesk/requests.json", "var/lib/wrapdesk/returns.json",
                "var/lib/pcoin-wrapdesk/state.json", "var/lib/pcoin-wrapdesk/redeem.json",
                "var/lib/pcoin-wrapdesk/keeper.json", "var/lib/pcoin-wrapdesk/keeper-usdt-payouts.json",

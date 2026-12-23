@@ -94,7 +94,8 @@ DEPLOYMENTS = {
     # to 09-24) before this entry existed.
     # rate.mjs since 2026-09-25: the credit-rate rule moved out of server.mjs, and
     # an entry naming only server.mjs would have reported a stale rate.mjs clean.
-    "wpcn-pay": ("contrib/wpcn-pay", "/opt/pcoin-wpcn-pay", "~/.ssh/id_ed25519", ["server.mjs", "rate.mjs"]),
+    # "*.mjs" since 2026-12-23, when three more files came: a list of names misses the next one.
+    "wpcn-pay": ("contrib/wpcn-pay", "/opt/pcoin-wpcn-pay", "~/.ssh/id_ed25519", ["*.mjs"]),
     # The card generator kit. A 2026-09-13 copy sat here refusing to read the
     # nine-key price body for a day, and no entry existed to notice (09-26).
     "announce": ("contrib/announce", "/opt/pcoin-announce", "~/.ssh/id_ed25519", ["make_card.py"]),
@@ -125,7 +126,7 @@ NOT_DEPLOYED_OK = {
     "admin": {"send-test.mjs", "transfer-test.mjs", "transfer-crypto.entry.mjs", "admin-gate-test.mjs",
               "exchange-preview.mjs", "exchange-preview-drive.mjs", "exchange-preview-cf-drive.mjs",
               "pay-hot-test.mjs", "pay-keeper-test.mjs", "price-feed-test.mjs", "wrap-code-test.mjs"},
-    "wpcn-pay": {"rate-test.mjs"},
+    "wpcn-pay": {"rate-test.mjs", "server-test.mjs"},
     "wrapdesk": {"server-test.mjs"},
     "pcnaibot": {"livetest.mjs"},
 }

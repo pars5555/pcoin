@@ -50,6 +50,7 @@ def fake_run(cmd, **kw):
     return type("R", (), {"returncode": 0})
 
 
+real_probe = m.probe
 m.time, m.probe = Clock(), lambda url, timeout=0: health["v"]
 
 
@@ -87,6 +88,48 @@ try:
           "the all-clear counts from when it went down, not from when the alert got through (%r)"
           % (got[0][1][:80] if got else None))
     check(step() == (0, []) and "seen" not in state(), "then quiet again")
+
+    # It runs, but too few BNB nodes can be used.
+    health["v"] = ("blind", 200, "1 of 4 BNB Smart Chain nodes can be used, 2 have to agree")
+    check([step()[1] for _ in range(2)] == [[], []], "too few nodes for two runs: not yet")
+    rc, got = step()
+    check(len(got) == 1 and "cannot be checked" in got[0][0] and "1 of 4" in got[0][1] and "What to do" in got[0][1],
+          "the third run in a row says so (%r)" % (got,))
+    check(step() == (0, []), "once")
+    health["v"] = ("up", 200, "ok")
+    rc, got = step()
+    check(len(got) == 1 and "back" in got[0][0], "and that it is over")
+    health["v"] = ("blind", 200, "1 of 4")
+    step(), step()
+    health["v"] = ("up", 200, "ok")
+    step()
+    health["v"] = ("blind", 200, "1 of 4")
+    check(step()[1] == [] and step()[1] == [], "a good run in between starts the count again")
+
+    # What /health has to say for that.
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    import threading
+    body = {"v": {}}
+
+    class Page(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(body["v"]).encode())
+
+        def log_message(self, *a):
+            pass
+
+    page = HTTPServer(("127.0.0.1", 0), Page)
+    threading.Thread(target=page.serve_forever, daemon=True).start()
+    for v, want in (({"ok": True, "nodes": {"answer": 1, "of": 4, "needed": 2}}, "blind"),
+                    ({"ok": True, "nodes": {"answer": 2, "of": 4, "needed": 2}}, "up"),
+                    ({"ok": True, "nodes": None}, "up"), ({"ok": True}, "up"),
+                    ({"ok": False, "nodes": {"answer": 0, "of": 4, "needed": 2}}, "down")):
+        body["v"] = v
+        got = real_probe("http://127.0.0.1:%d/health" % page.server_port, timeout=5)
+        check(got[0] == want, "%s -> %s" % (json.dumps(v), want))
+    page.shutdown()
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 print("%d failed" % len(FAILS) if FAILS else "all passed")

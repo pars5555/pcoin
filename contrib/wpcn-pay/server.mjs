@@ -22,6 +22,14 @@
 // removes the gas problem, the sweeping problem and the indexing problem at
 // once.
 //
+// WHOSE PAYMENT IS IT (2026-12-23)
+// A hash is public the moment the payment is made, and all services share one
+// address: whoever pasted a hash first, at any of them, got the credit. So every
+// customer can have a five-digit code (POST /code) and pays an amount that ends
+// in it. A payment with a code in it is credited to that code's owner and to
+// nobody else, whichever service asks; a service that says `require_code`
+// credits nothing else. See codes.mjs.
+//
 // THE FOUR RULES, WHICH THIS FILE EXISTS TO ENFORCE
 // docs.pc.am states them for PCN; every one has cost money at least once. They
 // carry over to wPCN with one change each:
@@ -33,6 +41,7 @@
 //   3. A failed, timed-out or stale read resolves NOTHING. Hold, never credit.
 //      There is no `?? 0` in this file on any value that decides money.
 //   4. Gate on confirmations, and detect reorgs without ever auto-reversing.
+//      And believe no single public node: two have to agree (chain.mjs).
 //
 // AND THE FIFTH, LEARNED THE EXPENSIVE WAY
 //   5. Never gate on a cumulative counter. One ordinary reorg set
@@ -43,10 +52,13 @@
 
 import { createServer } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
-import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, renameSync, openSync, closeSync, fsyncSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 // The credit-rate rule, pure so it can be tested (rate.mjs, rate-test.mjs).
 import { creditRateFromBody } from './rate.mjs';
+import { Chain } from './chain.mjs';
+import { Codes, codeOfAmount, exampleAmount, isCode } from './codes.mjs';
+import { createOnce, readRecord } from './records.mjs';
 
 const CONFIG = process.env.WPCN_PAY_CONFIG || '/etc/pcoin/wpcn-pay.json';
 
@@ -78,6 +90,7 @@ const BONUS_PCT  = cfg.bonusPercent;                      // the wPCN discount
 const RPCS       = cfg.rpcUrls || [];
 const PRICE_URL  = cfg.priceUrl || 'https://price.pc.am';
 const DB_DIR     = cfg.dbDir    || '/var/lib/pcoin-wpcn-pay/claims';
+const CODES_DIR  = cfg.codesDir || join(dirname(DB_DIR), 'codes');   // beside the claims, in the same backup
 const CLIENTS    = cfg.clients  || {};                    // token -> project name
 const PORT       = cfg.port     || 8792;
 const BIND       = cfg.bind     || '127.0.0.1';
@@ -96,17 +109,13 @@ if (missing.length) {
   process.exit(1);
 }
 
-// keccak256("Transfer(address,address,uint256)")
-const TRANSFER_TOPIC =
-  '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
-
 // Ledger. One JSON file per claim, named for its (txhash, logIndex).
 //
-// The uniqueness guarantee is the FILESYSTEM's: writeFileSync with flag 'wx'
-// is an O_CREAT|O_EXCL create, which either makes the file or throws EEXIST,
-// atomically, with no read-then-write window. Two projects racing on the same
-// hash, or one project retrying after a lost response, both land on the same
-// name and exactly one wins. That is the whole anti-double-credit mechanism.
+// The uniqueness guarantee is the FILESYSTEM's: a file gets its name with
+// link(), which either does it or fails with EEXIST, atomically, with no
+// read-then-write window (records.mjs). Two projects racing on the same hash,
+// or one project retrying after a lost response, both land on the same name and
+// exactly one wins. That is the whole anti-double-credit mechanism.
 //
 // Deliberately NOT node:sqlite. That API is still flagged experimental and
 // prints a warning on every start; a financial ledger should not be one node
@@ -118,25 +127,11 @@ mkdirSync(DB_DIR, { recursive: true });
 
 const claimPath = (txhash, logIndex) => join(DB_DIR, txhash + '-' + logIndex + '.json');
 
-function readClaim(txhash, logIndex) {
-  try { return JSON.parse(readFileSync(claimPath(txhash, logIndex), 'utf8')); }
-  catch { return null; }
-}
+/** null when nobody has claimed it. A claim that cannot be READ throws: it is not "free". */
+const readClaim = (txhash, logIndex) => readRecord(claimPath(txhash, logIndex));
 
 /** Returns false if this claim already existed. Never overwrites. */
-function insertClaim(rec) {
-  const p = claimPath(rec.txhash, rec.log_index);
-  try {
-    writeFileSync(p, JSON.stringify(rec, null, 2) + '\n', { flag: 'wx', mode: 0o640 });
-  } catch (e) {
-    if (e.code === 'EEXIST') return false;
-    throw e;
-  }
-  // A credit that is not on disk when the process dies is a credit the customer
-  // can claim twice. fsync before we tell anyone it happened.
-  const fd = openSync(p, 'r'); try { fsyncSync(fd); } finally { closeSync(fd); }
-  return true;
-}
+const insertClaim = (rec) => createOnce(claimPath(rec.txhash, rec.log_index), rec);
 
 function claimsFor(project, userRef) {
   return readdirSync(DB_DIR)
@@ -177,40 +172,24 @@ function claimWireShape(c) {
 
 const claimCount = () => readdirSync(DB_DIR).filter(f => f.endsWith('.json')).length;
 
-// RPC. Every public BSC endpoint rate-limits, so try them in turn -- but an
-// exhausted list THROWS. It must never return a shape that reads like "no
-// transfer found", because that is the difference between "we could not look"
-// and "the customer did not pay", and collapsing the two is how a rail credits
-// a payment that never happened or refuses one that did.
-// ---------------------------------------------------------------------------
-async function rpc(method, params) {
-  let lastErr;
-  for (const url of RPCS) {
-    try {
-      const ctl = AbortSignal.timeout(12000);
-      const r = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
-        signal: ctl,
-      });
-      if (!r.ok) { lastErr = new Error(`${url}: HTTP ${r.status}`); continue; }
-      const j = await r.json();
-      if (j.error) { lastErr = new Error(`${url}: ${j.error.message}`); continue; }
-      return j.result;
-    } catch (e) {
-      lastErr = e;
-    }
-  }
-  throw new Error(`every RPC failed for ${method}: ${lastErr && lastErr.message}`);
-}
+// BNB Smart Chain, and the payment codes.
+const chain = new Chain({ urls: RPCS, token: TOKEN, payTo: PAY_TO, ...(cfg.nodeTimeoutMs ? { nodeTimeoutMs: cfg.nodeTimeoutMs } : {}) });
+const codes = new Codes(CODES_DIR);
 
-const hexToBig = h => BigInt(h);
-const addrFromTopic = t => '0x' + String(t).slice(26).toLowerCase();
+// How many of the nodes can be used, asked every ten minutes and shown by
+// /health: rpc.ankr.com had been refusing everybody for months, and nothing
+// said so. null until the first answer.
+let nodes = null;
+async function lookAtNodes() {
+  const n = await chain.probe();
+  const line = `${n.answer} of ${n.of} BNB nodes can be used, ${n.needed} have to agree${n.down.length ? ` -- not usable: ${n.down.join(', ')}` : ''}`;
+  if (nodes?.line !== line) console.log(line);
+  nodes = { answer: n.answer, of: n.of, needed: n.needed, at: new Date().toISOString(), line };
+}
 
 // ---------------------------------------------------------------------------
 // The rate. An unreadable rate is not a rate of zero -- it is a reason to stop.
-// pc.am once advertised a stale price for hours and 3dmodels credited a batch
+// pc.am once advertised a stale price for hours and one service credited a batch
 // at one fifteenth of value; both were a number standing in for an answer.
 // ---------------------------------------------------------------------------
 async function usdRate() {
@@ -246,12 +225,67 @@ async function usdRate() {
 }
 
 // ---------------------------------------------------------------------------
-// Verify one transaction hash.
+// One transaction hash: what is in it, and whose it is.
 // ---------------------------------------------------------------------------
-async function verify(txhash, project, userRef, expectedPayer = null) {
-  if (!/^0x[0-9a-fA-F]{64}$/.test(txhash)) {
-    return { ok: false, state: 'bad_request', message: 'txhash must be 0x + 64 hex characters' };
+const NOTHING = { pending: 'not visible on chain yet; ask again shortly',
+                  reverted: 'that transaction failed on chain; nothing was transferred',
+                  no_payment: 'that transaction contains no wPCN transfer to the payment address' };
+const nothing = (state) => ({ ok: false, state, message: NOTHING[state] });
+const badHash = (v) => (/^0x[0-9a-fA-F]{64}$/.test(v) ? null
+  : { ok: false, state: 'bad_request', message: 'txhash must be 0x + 64 hex characters' });
+
+const wpcnOf = (raw) => Number(raw) / 10 ** DECIMALS;
+// Too shallow, or in a block that is not in the chain any more. null when neither.
+function tooEarly(seen) {
+  if (seen.confirmations < MIN_CONF) {
+    return { ok: false, state: 'confirming', confirmations: seen.confirmations, required: MIN_CONF,
+             message: `seen, waiting for confirmations (${seen.confirmations}/${MIN_CONF})` };
   }
+  // Detect, refuse, and say so -- never silently accept, never auto-reverse
+  // anything already credited (rule 4).
+  if (!seen.canonical) {
+    return { ok: false, state: 'reorged',
+             message: 'the block holding this transaction is no longer canonical; not crediting' };
+  }
+  return null;
+}
+
+// Whose is it, going by its amount: 'you', 'someone_else' or 'nobody'.
+function codeOwner(raw, project, userRef) {
+  const owner = codes.owner(codeOfAmount(raw));
+  if (!owner) return 'nobody';
+  return owner.project === project && owner.user_ref === userRef ? 'you' : 'someone_else';
+}
+
+// LOOK, WITHOUT CLAIMING. /verify banks what it finds in the same breath, so
+// until 2026-12-23 nobody could see an amount before the payment was spent.
+async function look(txhash, project, userRef) {
+  const bad = badHash(txhash);
+  if (bad) return bad;
+  txhash = txhash.toLowerCase();
+  const seen = await chain.read(txhash);
+  if (seen.state !== 'found') return nothing(seen.state);
+  if (!seen.transfers.length) return nothing('no_payment');
+  const early = tooEarly(seen);
+  return {
+    ...(early ?? { ok: true, state: 'found', confirmations: seen.confirmations }),
+    transfers: seen.transfers.map((t) => {
+      const claim = readClaim(txhash, t.logIndex);
+      return {
+        logIndex: t.logIndex, payer: t.payer, wpcn: wpcnOf(t.raw), wpcn_raw: String(t.raw),
+        code: codeOfAmount(t.raw),
+        code_owner: codeOwner(t.raw, project, userRef),
+        claimed: claim !== null,
+        // As below: a claim that is not yours says that much and no more.
+        yours: claim !== null && claim.project === project && (userRef === null || claim.user_ref === userRef),
+      };
+    }),
+  };
+}
+
+async function verify(txhash, project, userRef, { expectedPayer = null, requireCode = false } = {}) {
+  const bad = badHash(txhash);
+  if (bad) return bad;
   if (expectedPayer !== null && expectedPayer !== undefined && expectedPayer !== '') {
     if (!/^0x[0-9a-fA-F]{40}$/.test(String(expectedPayer))) {
       return { ok: false, state: 'bad_request', message: 'expected_payer must be 0x + 40 hex characters' };
@@ -262,103 +296,69 @@ async function verify(txhash, project, userRef, expectedPayer = null) {
   }
   txhash = txhash.toLowerCase();
 
-  const receipt = await rpc('eth_getTransactionReceipt', [txhash]);
+  // 'pending' is genuinely ambiguous -- unmined, dropped, or simply not yet
+  // visible to the nodes we happened to reach. It is NOT "no payment".
+  const seen = await chain.read(txhash);
+  if (seen.state !== 'found') return nothing(seen.state);
+  // Several transfers in one transaction are legal.
+  if (!seen.transfers.length) return nothing('no_payment');
 
-  // null here is genuinely ambiguous -- unmined, dropped, or simply not yet
-  // visible to the node we happened to reach. It is NOT "no payment".
-  if (!receipt) {
-    return { ok: false, state: 'pending',
-             message: 'not visible on chain yet; ask again shortly' };
-  }
-  if (receipt.status !== '0x1') {
-    return { ok: false, state: 'reverted',
-             message: 'that transaction failed on chain; nothing was transferred' };
-  }
-
-  const head    = Number(hexToBig(await rpc('eth_blockNumber', [])));
-  const blockNo = Number(hexToBig(receipt.blockNumber));
-  const confs   = head - blockNo + 1;
-
-  // Find every wPCN Transfer in this receipt that paid us. Several is legal.
-  const allToUs = (receipt.logs || []).filter(l =>
-    String(l.address).toLowerCase() === TOKEN &&
-    String(l.topics && l.topics[0]).toLowerCase() === TRANSFER_TOPIC &&
-    addrFromTopic(l.topics[2]) === PAY_TO);
-
-  if (!allToUs.length) {
-    return { ok: false, state: 'no_payment',
-             message: 'that transaction contains no wPCN transfer to the payment address' };
-  }
-
-  // Optional anti-front-running binding: when a project knows which BSC wallet
-  // the customer registered (`expected_payer`), refuse to claim a transfer from
-  // any other sender -- leaving the real payer's transfer unclaimed for them.
+  // Optional: when a project knows which BSC wallet the customer registered
+  // (`expected_payer`), a transfer from any other sender is left alone.
   const transfers = expectedPayer
-    ? allToUs.filter(l => addrFromTopic(l.topics[1]) === expectedPayer)
-    : allToUs;
+    ? seen.transfers.filter((t) => t.payer === expectedPayer)
+    : seen.transfers;
 
   if (!transfers.length) {
     return { ok: false, state: 'wrong_payer',
              message: 'that transfer did not come from expected_payer; nothing was claimed' };
   }
-
-  if (confs < MIN_CONF) {
-    return { ok: false, state: 'confirming', confirmations: confs, required: MIN_CONF,
-             message: `seen, waiting for confirmations (${confs}/${MIN_CONF})` };
-  }
-
-  // Reorg check: the receipt we just read must still be on the canonical chain.
-  // Detect, refuse, and say so -- never silently accept, never auto-reverse
-  // anything already credited (rule 4).
-  const block = await rpc('eth_getBlockByNumber', ['0x' + blockNo.toString(16), false]);
-  if (!block || String(block.hash).toLowerCase() !== String(receipt.blockHash).toLowerCase()) {
-    return { ok: false, state: 'reorged',
-             message: 'the block holding this transaction is no longer canonical; not crediting' };
-  }
+  const early = tooEarly(seen);
+  if (early) return early;
 
   const results = [];
-  for (const log of transfers) {
-    const logIndex = Number(hexToBig(log.logIndex));
+  const open = [];
+  for (const t of transfers) {
+    const already = readClaim(txhash, t.logIndex);
+    if (already) { results.push(claimedRow(already, txhash, t.logIndex, project, userRef)); continue; }
 
-    const already = readClaim(txhash, logIndex);
-    if (already) {
-      // Idempotent by construction. A retry after a lost response, or a second
-      // project trying the same hash, both land here instead of double-crediting.
-      // A claim that is NOT yours tells you one thing and one thing only:
-      // do not credit it. Who banked it, which of THEIR customers it belongs
-      // to and what it was worth are another tenant's business -- and
-      // user_ref is a customer identifier. Answer the question that was asked;
-      // do not narrate someone else's ledger.
-      const mine = already.project === project && already.user_ref === String(userRef);
-      results.push(mine
-        ? { state: 'already_claimed', txhash, logIndex,
-            wpcn: already.wpcn, usd: already.usd_credited,
-            project: already.project, user_ref: already.user_ref,
-            at: already.at, yours: true }
-        : { state: 'already_claimed', txhash, logIndex, yours: false });
+    // The amount says whose it is (codes.mjs). A code belongs to one customer of
+    // one service, and that holds for a service that has never heard of codes
+    // too: they all share the address, so one that ignored them would be the way
+    // round. Such a caller gets the answer it already knows for "not yours".
+    const whose = codeOwner(t.raw, project, userRef);
+    if (whose !== 'you' && requireCode) {
+      results.push({ state: 'wrong_code', txhash, logIndex: t.logIndex, yours: false,
+                     wpcn: wpcnOf(t.raw), wpcn_raw: String(t.raw), payer: t.payer, code: codeOfAmount(t.raw) });
+    } else if (whose === 'someone_else') {
+      results.push({ state: 'already_claimed', txhash, logIndex: t.logIndex, yours: false, reserved: true });
+    } else {
+      open.push(t);
       continue;
     }
+    console.log(`left alone: ${project} asked for ${txhash.slice(0, 12)} #${t.logIndex}, whose amount carries ${whose === 'nobody' ? 'no code' : 'the code of another customer'}`);
+  }
 
-    const raw  = hexToBig(log.data);
-    const wpcn = Number(raw) / 10 ** DECIMALS;
-
-    // Rate is read AFTER we know there is something to credit, and stamped.
-    // If this throws, nothing is written and the caller retries later; that is
-    // the correct outcome, and much better than banking a guessed rate.
-    const rate = await usdRate();
-    const usd  = wpcn * rate * (1 + BONUS_PCT / 100);
-
+  // Read ONCE, before anything is banked, and stamped on every row. If it
+  // throws, nothing is written and the caller retries later; that is much better
+  // than a guessed rate. (It used to be read for each transfer: failing at the
+  // second one, it left the first banked and nobody told -- the retry then
+  // reported only the second.)
+  const rate = open.length ? await usdRate() : null;
+  for (const t of open) {
+    const wpcn = wpcnOf(t.raw);
+    const usd = wpcn * rate * (1 + BONUS_PCT / 100);
     const rec = {
-      txhash, log_index: logIndex,
-      block_number: blockNo,
-      block_hash: String(receipt.blockHash).toLowerCase(),
-      payer: addrFromTopic(log.topics[1]),
-      wpcn_raw: raw.toString(),
+      txhash, log_index: t.logIndex,
+      block_number: seen.blockNumber,
+      block_hash: seen.blockHash,
+      payer: t.payer,
+      wpcn_raw: t.raw.toString(),
       wpcn,
       credited_rate_usd: rate,       // rule 2: stamped once, never recomputed
       bonus_pct: BONUS_PCT,
       usd_credited: usd,
-      project, user_ref: String(userRef),
+      project, user_ref: userRef,
       at: Math.floor(Date.now() / 1000),
     };
 
@@ -366,37 +366,48 @@ async function verify(txhash, project, userRef, expectedPayer = null) {
     // two projects submitting the same hash at once. Report it as claimed
     // rather than crediting, and re-read to say who got it.
     if (!insertClaim(rec)) {
-      const won = readClaim(txhash, logIndex);
-      // Same rule as above: a foreign claim gets the refusal, not the record.
-      const mineToo = !!won && won.project === project && won.user_ref === String(userRef);
-      results.push(mineToo
-        ? { state: 'already_claimed', txhash, logIndex,
-            wpcn: won.wpcn, usd: won.usd_credited,
-            project: won.project, user_ref: won.user_ref, yours: true }
-        : { state: 'already_claimed', txhash, logIndex, yours: false });
+      results.push(claimedRow(readClaim(txhash, t.logIndex), txhash, t.logIndex, project, userRef));
       continue;
     }
-
     results.push({
       state: 'credited',
-      txhash, logIndex,
-      wpcn,
+      txhash, logIndex: t.logIndex,
+      wpcn, wpcn_raw: rec.wpcn_raw,
       rate_usd: rate,
       bonus_pct: BONUS_PCT,
       usd,
-      confirmations: confs,
+      confirmations: seen.confirmations,
     });
   }
 
   const credited = results.filter(r => r.state === 'credited');
+  const wrong = results.some(r => r.state === 'wrong_code');
   return {
     ok: credited.length > 0,
-    state: credited.length ? 'credited' : 'already_claimed',
-    confirmations: confs,
+    state: credited.length ? 'credited' : wrong ? 'wrong_code' : 'already_claimed',
+    ...(wrong && !credited.length ? { message: 'the amount does not end in this customer\'s code; nothing was claimed' } : {}),
+    confirmations: seen.confirmations,
     transfers: results,
     usd_total: credited.reduce((a, r) => a + r.usd, 0),
     wpcn_total: credited.reduce((a, r) => a + r.wpcn, 0),
   };
+}
+
+// Idempotent by construction: a retry after a lost response, or a second
+// project trying the same hash, both land here instead of double-crediting.
+// A claim that is NOT yours tells you one thing and one thing only: do not
+// credit it. Who banked it, which of THEIR customers it belongs to and what it
+// was worth are another tenant's business -- and user_ref is a customer
+// identifier. Answer the question that was asked; do not narrate someone else's
+// ledger.
+function claimedRow(claim, txhash, logIndex, project, userRef) {
+  const mine = claim.project === project && claim.user_ref === userRef;
+  return mine
+    ? { state: 'already_claimed', txhash, logIndex,
+        wpcn: claim.wpcn, wpcn_raw: claim.wpcn_raw, usd: claim.usd_credited,
+        project: claim.project, user_ref: claim.user_ref,
+        at: claim.at, yours: true }
+    : { state: 'already_claimed', txhash, logIndex, yours: false };
 }
 
 // ---------------------------------------------------------------------------
@@ -445,7 +456,9 @@ createServer(async (req, res) => {
       // trusts it. It answers "this process is up and its ledger is writable".
       const n = claimCount();
       return send(200, { ok: true, claims: n, payTo: PAY_TO, bonusPercent: BONUS_PCT,
-                         minConfirmations: MIN_CONF });
+                         minConfirmations: MIN_CONF,
+                         // The last background count, not a question asked now.
+                         nodes: nodes && { answer: nodes.answer, of: nodes.of, needed: nodes.needed, at: nodes.at } });
     }
 
     // Read-only aggregate for the unified admin panel. Its own token, checked
@@ -490,6 +503,7 @@ createServer(async (req, res) => {
         newest_claim_at: newest,
         by_project: byProject,
         projects_configured: Object.keys(CLIENTS).length,
+        codes_given_out: codes.used(),
         pay_to: PAY_TO,
         min_confirmations: MIN_CONF,
         bonus_percent: BONUS_PCT,
@@ -499,22 +513,41 @@ createServer(async (req, res) => {
     const project = projectFor(req);
     if (!project) return send(401, { ok: false, error: 'unknown or missing bearer token' });
 
-    if (url.pathname === '/verify' && req.method === 'POST') {
+    if (req.method === 'POST' && ['/verify', '/look', '/code'].includes(url.pathname)) {
       let body;
       try { body = JSON.parse(await readBody(req) || '{}'); }
       catch { return send(400, { ok: false, error: 'body must be JSON' }); }
+      if (body === null || typeof body !== 'object') return send(400, { ok: false, error: 'body must be a JSON object' });
 
-      const { txhash, user_ref, expected_payer } = body;
-      if (!txhash || !user_ref) {
-        return send(400, { ok: false, error: 'txhash and user_ref are both required' });
-      }
+      const { txhash, user_ref, expected_payer, require_code, prefer } = body;
+      const ref = user_ref === undefined || user_ref === null || user_ref === '' ? null : String(user_ref);
+      if (ref !== null && ref.length > 200) return send(400, { ok: false, error: 'user_ref is too long' });
       try {
-        const out = await verify(String(txhash), project, String(user_ref), expected_payer);
+        if (url.pathname === '/code') {
+          // This customer's payment code: given out the first time, the same ever after.
+          if (ref === null) return send(400, { ok: false, error: 'user_ref is required' });
+          if (prefer !== undefined && prefer !== null && !isCode(String(prefer))) return send(400, { ok: false, error: 'prefer must be a five-digit code' });
+          const code = codes.allot(project, ref, prefer ?? null);
+          if (!code) throw new Error('no payment code is left');
+          return send(200, { ok: true, code, example: exampleAmount(code), payTo: PAY_TO, minConfirmations: MIN_CONF });
+        }
+        if (!txhash || (ref === null && url.pathname === '/verify')) {
+          return send(400, { ok: false, error: url.pathname === '/verify' ? 'txhash and user_ref are both required' : 'txhash is required' });
+        }
+        // Anything but true or false is a mistake in the caller, and guessing it
+        // to be false would switch the protection off without a word.
+        if (require_code !== undefined && typeof require_code !== 'boolean') {
+          return send(400, { ok: false, state: 'bad_request', message: 'require_code must be true or false' });
+        }
+        const out = url.pathname === '/look'
+          ? await look(String(txhash), project, ref)
+          : await verify(String(txhash), project, ref, { expectedPayer: expected_payer, requireCode: require_code === true });
         // 200 for a definite answer either way; 503 when we could not look.
         return send(out.state === 'bad_request' ? 400 : 200, out);
       } catch (e) {
         // Rule 3, at the outermost edge: we could not read, so we resolve
         // nothing. 503 tells the caller to retry rather than to give up.
+        console.error(`${url.pathname}: ${e.message}`);
         return send(503, { ok: false, state: 'unreadable', message: String(e.message) });
       }
     }
@@ -532,5 +565,11 @@ createServer(async (req, res) => {
 }).listen(PORT, BIND, () => {
   console.log(`pcoin-wpcn-pay on ${BIND}:${PORT}`);
   console.log(`  paying to ${PAY_TO}, ${MIN_CONF} confirmations, +${BONUS_PCT}% bonus`);
-  console.log(`  ${Object.keys(CLIENTS).length} project token(s) configured`);
+  console.log(`  ${Object.keys(CLIENTS).length} project token(s) configured, ${codes.used()} payment code(s) given out`);
+  // Every ten minutes, and every minute while too few answer, so that the bad news does not outlive the trouble.
+  const count = async () => {
+    try { await lookAtNodes(); } catch (e) { console.error(`the nodes could not be counted: ${e.message}`); }
+    setTimeout(count, (nodes && nodes.answer >= nodes.needed ? 10 : 1) * 60_000);
+  };
+  count();
 });

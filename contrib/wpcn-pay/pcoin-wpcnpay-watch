@@ -22,10 +22,12 @@ An origin that is perfectly healthy behind a proxy that cannot reach it is still
 an outage for every customer, and 521 is precisely that case -- so the 52x family
 is named explicitly in the alert rather than collapsed into "down".
 
-THREE STATES, NOT TWO. up / DOWN / UNREACHABLE are distinct: "it answered and
+FOUR STATES, NOT TWO. up / DOWN / UNREACHABLE are distinct: "it answered and
 said it is unwell" and "I could not reach it to ask" are different facts and lead
 to different first moves. Collapsing them is the mistake this project has paid
-for more than once.
+for more than once. BLIND is the fourth (2026-12-23): it runs, but fewer public
+BNB nodes can be used than have to agree, so it credits nobody. One of the four
+had been refusing everybody for months, and nothing said so.
 """
 import json
 import os
@@ -145,6 +147,10 @@ def probe(url, timeout=TIMEOUT):
         return "down", code, "/health returned 200 but the body was not JSON"
     if d.get("ok") is not True:
         return "down", code, "/health answered 200 but ok=%r" % (d.get("ok"),)
+    n = d.get("nodes")          # null in its first seconds, absent in a version before 2026-12-23
+    if isinstance(n, dict) and n.get("answer", 0) < n.get("needed", 0):
+        return "blind", code, ("%s of %s BNB Smart Chain nodes can be used, %s have to agree"
+                               % (n.get("answer"), n.get("of"), n.get("needed")))
     return "up", code, "ok"
 
 
@@ -198,7 +204,7 @@ def main():
     # otherwise produce an outage alert and a recovery alert for a blip nobody
     # experienced, and an alert people learn to discount is worse than none.
     # Two failures ten seconds apart is still well inside a two-minute cadence.
-    if state != "up":
+    if state not in ("up", "blind"):
         time.sleep(10)
         state2, code2, detail2 = probe(URL)
         if state2 == "up":
@@ -209,6 +215,11 @@ def main():
             state, code, detail = state2, code2, detail2
     now = int(time.time())
     was = st["state"]
+    # Public nodes come and go: three runs in a row, about five minutes, is trouble.
+    st["blind_runs"] = st.get("blind_runs", 0) + 1 if state == "blind" else 0
+    if state == "blind" and st["blind_runs"] < 3 and was != "blind":
+        print("  %s -- run %d of 3 before it is reported" % (detail, st["blind_runs"]))
+        state = "up"
     st["checks"] += 1
     if state != "up":
         st["failures"] += 1
@@ -224,7 +235,15 @@ def main():
         # Since when, kept apart from what has been REPORTED: the alert may need
         # several runs to arrive, and it should still say the right time.
         st["seen"], st["seen_at"] = state, now
-    if state != "up" and was != state:
+    if state == "blind" and was != state:
+        told = notify(
+            "wPCN payments cannot be checked",
+            "The payment checker (wpcnpay.pc.am) runs, but %s. Until then nobody who "
+            "pays with wPCN is credited; they are told to try again. No payment is lost.\n\n"
+            "What to do: on 178.105.3.51 see which nodes are named in "
+            "journalctl -u pcoin-wpcn-pay, replace their addresses under rpcUrls in "
+            "/etc/pcoin/wpcn-pay.json and restart pcoin-wpcn-pay." % detail)
+    elif state != "up" and was != state:
         told = notify(
             "wPCN verifier %s" % ("UNREACHABLE" if state == "unreachable" else "DOWN"),
             "wpcnpay.pc.am is the SHARED wPCN verifier. While it is not serving, "
@@ -236,7 +255,7 @@ def main():
             "not an edge problem.\n\n"
             "This watcher runs on a DIFFERENT host on purpose, so it can still "
             "speak when the verifier's own box cannot." % (URL, detail))
-    elif state == "up" and was in ("down", "unreachable"):
+    elif state == "up" and was in ("down", "unreachable", "blind"):
         down_for = now - st["since"] if st["since"] else 0
         told = notify("wPCN verifier is back",
                "wpcnpay.pc.am /health is answering ok again after %d minute(s). "
