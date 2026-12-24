@@ -215,6 +215,14 @@ changetype=bech32</code></pre>
 <pre><code>bitcoin-cli -datadir=/var/lib/pcoin getnewaddress
 bitcoin-cli -datadir=/var/lib/pcoin getbalances
 bitcoin-cli -datadir=/var/lib/pcoin sendtoaddress pc1... 1.0</code></pre>
+
+        <h3>Its backup is a file, not words</h3>
+        <p class="muted">A wallet that the node makes shows you no recovery phrase. Its file is the only copy
+        of your coins. Save it, and keep the copy off this computer:</p>
+<pre><code>bitcoin-cli -datadir=/var/lib/pcoin backupwallet /path/to/pcoin-wallet.dat</code></pre>
+        <p class="muted">Whoever has that file can spend the coins, unless you gave the wallet a password. For coins you want to
+        keep, an address from the Android or Windows wallet is easier: twelve words on paper are the backup.</p>
+
         <p class="muted">Note the config file is <code>pcoin.conf</code>, not
         <code>bitcoin.conf</code>. A node handed the wrong filename ignores every setting in it
         without a word of complaint — it is the most common mistake on this chain.</p>
@@ -223,9 +231,10 @@ bitcoin-cli -datadir=/var/lib/pcoin sendtoaddress pc1... 1.0</code></pre>
       <!-- ================= BACKUP ================= -->
       <section class="panel" id="q-rec">
         <h3>Your twelve words are the wallet</h3>
-        <p class="muted">Every PCoin wallet is built from a twelve-word BIP39 recovery phrase.
+        <p class="muted">The Android and Windows wallets are built from a twelve-word BIP39 recovery phrase.
         Anyone with those words has your coins; anyone without them cannot help you, including us.
-        There is no reset, no support line and no back door.</p>
+        There is no reset, no support line and no back door. A wallet that the node makes has no such
+        words: save its file, as shown under <em>Full node</em>.</p>
         <ul>
           <li>Write them on paper. Two copies, two places.</li>
           <li>Never photograph them, never type them into anything that is not a PCoin wallet,
