@@ -283,6 +283,11 @@ case "${UNIT%.service}" in
         NAME="Outside pools check"
         WHAT="checks that the outside pools on pc.am/mining take new miners and mine on our chain"
         IMPACT_BROKE="no -- but nobody would be told if newcomers were sent to a pool that does not work." ;;
+    pcoin-github-watch)
+        NAME="GitHub check"
+        WHAT="tells you when somebody writes on our GitHub page: a question, a comment, a post in the forum"
+        IMPACT_BROKE="no -- but until it runs again nobody tells you about a question there."
+        TODO_BROKE="nothing today. If this comes again tomorrow, look at github.com/pars5555/pcoin yourself and let somebody look at this script." ;;
     pcoin-timer-rearm)
         NAME="Timer check"
         WHAT="restarts background checks that the server stopped scheduling, usually after a reboot"

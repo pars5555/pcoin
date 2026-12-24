@@ -166,6 +166,28 @@ Bitcoin Core advisory stays open until its name is there. The list of servers,
 pcoin-deps-watch --dry-run     # everything open; sends nothing, changes nothing
 ```
 
+## Has somebody written on GitHub?
+
+`pcoin-github-watch` (every 15 minutes, on 178.105.178.27 only) reads the issues,
+the pull requests, the comments on both and the forum (Discussions) of this
+repository, and tells the private channel about each new one that is not from us:
+who, where, how the text begins, the link. It never answers.
+
+It has no token. GitHub shows all this to anybody, 60 requests an hour for one
+address; a run takes four, and one more for each forum post in which something
+happened. The forum's lists (`/repos/.../discussions` and
+`/discussions/<number>/comments`) are not in GitHub's documents, and they come
+oldest first whatever one asks for. The forum's feed (`discussions.atom`) shows the
+posts but no answers, so it is not used.
+
+Its first run only notes the time. A message that Telegram did not take is sent
+again by the next run. When a part of the page could not be read for two hours,
+the script fails and `pcoin-alert@` says so.
+
+```bash
+pcoin-github-watch --dry-run     # what is new; sends nothing, changes nothing
+```
+
 ## Can a new node still join?
 
 `pcoin-bootstrap-watch` (every 15 minutes, on 116.203.221.42, which is not a

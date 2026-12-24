@@ -1,0 +1,21 @@
+[Unit]
+Description=PCoin: new issues, comments and forum posts on our GitHub page
+After=network-online.target
+Wants=network-online.target
+OnFailure=pcoin-alert@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/pcoin-github-watch
+Nice=10
+TimeoutStartSec=10min
+MemoryMax=256M
+# It reads what strangers write, and needs root only for the notifier's token.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/pcoin-monitor
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=

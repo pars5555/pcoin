@@ -403,7 +403,7 @@ both_ways([
     "Mine at pool.pc.am:3333 or pcoin.chatlab.rocks:3333.", "Kobold Pool: pcn.koboldpool.com:4060, solo on :4070, https://koboldpool.com/pcn/",
     "stratum+tcp://pool.pc.am:3333", "https://pc.am/#pool", "https://pc.am/mining/#pools", "https://pc.am/quantum/#nodes",
     "Your site is at <name>.webcrafterai.com", "irm https://pc.am/dl/install.ps1 | iex", "exchange.pc.am/?ref=abc.def",
-    "https://github.com/pars5555/pcoin/blob/main/doc/POST-QUANTUM.md", "https://t.me/PCoinPCN/37", "https://discord.gg/dGmdwJkb9f",
+    "https://github.com/pars5555/pcoin/blob/main/doc/POST-QUANTUM.md", "https://github.com/pars5555/pcoin/discussions", "https://t.me/PCoinPCN/37", "https://discord.gg/dGmdwJkb9f",
     "https://play.google.com/store/apps/details?id=am.pc.pcoinwallet", "https://bscscan.com/tx/abc", "www.pc.am", "PC.AM",
     "an address that starts with https:// and ends in pc.am", "enter host:port without stratum+tcp://",
     # versions, decimals, times, sizes

@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+# What people write on https://github.com/pars5555/pcoin: issues, pull requests, comments, the forum.
+#
+# Nobody watched that page until December 2026, and a question there could wait for weeks. Every 15
+# minutes this reads what anybody but us has written there since its first run, and tells the private
+# channel once per item: who, where, how the text begins, and the link. It answers nothing and changes
+# nothing on GitHub.
+#
+# It has no token and needs none: api.github.com shows all this to anybody, 60 requests an hour for one
+# address. A run takes four, and one more for each forum post in which something happened. GitHub's
+# documents do not mention the forum's address there (.../discussions). If it goes away one day, that is
+# said like any other silence.
+#
+# What people write is text from strangers: shortened, stripped and quoted, never followed.
+#
+# NOT SEEN: edits, comments on a single commit, and the closing words of a pull request review.
+#
+# EXIT CODES: 0 = what had to be said was delivered. That GitHub did not answer is no fault yet, the
+# next run asks again. 2 = Telegram did not take a message; the next run sends it. 1 = a part of the
+# page could not be read PATIENCE times in a row, or this script itself broke.
+import http.client
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+API = os.environ.get("GITHUB_API", "https://api.github.com") + "/repos/pars5555/pcoin/"
+PAGE = "https://github.com/pars5555/pcoin/"
+US = "pars5555"
+STATE = os.environ.get("GITHUB_WATCH_STATE", "/var/lib/pcoin-monitor/github-watch.json")
+NOTIFY = os.environ.get("PCOIN_NOTIFY", "/usr/local/bin/pcoin-notify")
+
+MOST = 5                    # messages in one run; the rest waits for the next one
+PATIENCE = 8                # runs without an answer: two hours
+AGENT = {"User-Agent": "github-page-check/1"}
+NEWEST = "sort=created&direction=desc&per_page=50"
+PLACE = re.compile(re.escape(PAGE) + r"((issues|pull|discussions)/(\d+)(#[a-z_]+-?\d+)?)")
+KIND = {"issues": "issue", "pull": "pull request", "discussions": "forum post"}
+
+
+class Unread(Exception):
+    """GitHub did not say what is there. That is not "nothing"."""
+
+
+def ask(path):
+    """One list from GitHub."""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(API + path, headers=AGENT), timeout=20) as r:
+            got = json.loads(r.read(20_000_000))
+    except urllib.error.HTTPError as e:
+        raise Unread("HTTP %d%s" % (e.code, ", no requests left this hour" if e.headers.get("X-RateLimit-Remaining") == "0" else ""))
+    except ValueError:
+        raise Unread("an answer that is not JSON")
+    except (OSError, http.client.HTTPException):
+        raise Unread("no answer")
+    if not isinstance(got, list):
+        raise Unread("an answer that is not a list")
+    return got
+
+
+def every(path):
+    """A whole list. The forum's come oldest first, whatever one asks for, so the news is at the end."""
+    got = []
+    for page in range(1, 21):
+        part = ask("%s?per_page=100&page=%d" % (path, page))
+        got += part
+        if len(part) < 100:
+            return got
+    raise Unread("a list too long for this script")
+
+
+def forum(state):
+    """The posts, and all answers of those in which something happened since the last look: a mark tells, one per post."""
+    posts, marks = every("discussions"), {}
+    got = list(posts)
+    for p in posts:
+        n = str(p["number"])
+        if p["comments"] and p["updated_at"] > state["since"]:
+            marks[n] = "%s, %d answers" % (p["updated_at"], p["comments"])
+            if state["posts"].get(n) != marks[n]:
+                got += every("discussions/%s/comments" % n)
+    return got, marks
+
+
+PARTS = {
+    "issues and pull requests": lambda state: (ask("issues?state=all&" + NEWEST), {}),
+    "comments": lambda state: (ask("issues/comments?" + NEWEST), {}),
+    "comments on code": lambda state: (ask("pulls/comments?" + NEWEST), {}),
+    "the forum": forum,
+}
+
+
+def words(s, most):
+    """A stranger's text, fit to be shown: one line, and nothing pcoin-notify's Markdown would act on."""
+    s = " ".join("".join(c if c.isprintable() and c not in "[]*_`" else " " for c in str(s or "")).split())
+    return s if len(s) <= most else s[:most].rstrip() + "…"
+
+
+def begin(text):
+    """How a text begins, without what says nothing: our issue form's own lines, quotes, hidden notes."""
+    text = re.sub(r"(?s)<!--.*?(?:-->|$)", " ", str(text or "")[:5000])
+    text = re.sub(r"!\[[^\]]*\]\([^)]*\)|<img\b[^>]*>", " 📷 ", text)
+    own = [t for t in text.splitlines() if not re.match(r"\s*(#{1,6}(\s|$)|>|[-*] \[[ xX]\]|_No response_)", t)]
+    return words(" ".join(own), 200) or words(text, 200) or "(empty)"
+
+
+def item(x):
+    """One thing somebody wrote: (when, its place on the page, who, how it begins)."""
+    place = PLACE.fullmatch(x["html_url"])
+    if not place:
+        raise Unread("an address this script does not know")
+    return x["created_at"], place, (x["user"] or {}).get("login") or "somebody", x["body"]
+
+
+def tell(dry, place, who, text, title):
+    """True only when the message is in the channel (or this is a dry run)."""
+    where, kind, number, inside = place.groups()
+    if inside and "_" in inside:                    # a comment on code: Markdown would act on that link
+        where = where.partition("#")[0]
+    subject = "💬 GitHub: %s %s %s #%s" % (words(who, 40), "wrote under" if inside else "opened", KIND[kind], number)
+    body = "%sText: %s\n%s%s\nWhat to do: read it there, and answer if it needs an answer. Nothing was answered automatically." % (
+        "Title: %s\n" % words(title, 120) if title else "", begin(text), PAGE, where)
+    if dry:
+        print("WOULD SEND: %s\n%s" % (subject, body))
+        return True
+    try:
+        rc = subprocess.run([NOTIFY, subject, body], timeout=60).returncode
+    except (OSError, subprocess.SubprocessError) as e:
+        rc = type(e).__name__
+    if rc != 0:
+        print("not delivered (%s), the next run sends it again: %s" % (rc, subject), file=sys.stderr)
+    return rc == 0
+
+
+def load():
+    """What was told so far. No file: the first run. A broken file stops this script, because starting anew
+    would pass over in silence what was written in the meantime."""
+    try:
+        with open(STATE, encoding="utf-8") as fh:
+            return json.load(fh)
+    except FileNotFoundError:
+        return None
+
+
+def save(s):
+    os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    with open(STATE + ".tmp", "w", encoding="utf-8") as fh:
+        json.dump(s, fh, indent=2, ensure_ascii=False)
+    os.replace(STATE + ".tmp", STATE)
+
+
+def main(dry=False):
+    now = time.gmtime(time.time())
+    state = load() or {"since": time.strftime("%Y-%m-%dT%H:%M:%SZ", now), "told": [], "posts": {}, "silent": {}}
+    titles, tries, failed, deaf = {}, 0, False, False
+    for part, read in PARTS.items():
+        try:
+            got, marks = read(state)
+            titles.update((str(x["number"]), x["title"]) for x in got if "title" in x)
+            new = sorted(((at, place, who, text) for at, place, who, text in map(item, got)
+                          if at > state["since"] and place[1] not in state["told"] and who.lower() != US), key=lambda i: i[0])
+        except (Unread, KeyError, TypeError, ValueError, AttributeError) as e:
+            s = state["silent"].setdefault(part, {"from": time.strftime("%d %B %H:%M UTC", now), "times": 0})
+            s["times"] += 1
+            deaf = deaf or s["times"] >= PATIENCE
+            # The same words every time, so that pcoin-notify can tell a repeat.
+            print("GitHub: %s: unreachable since %s (%s)" % (
+                part, s["from"], e if isinstance(e, Unread) else "an answer this script does not understand: %r" % e), file=sys.stderr)
+            continue
+        state["silent"].pop(part, None)
+        left = len(new)
+        for _, place, who, text in new[:MOST - tries]:
+            tries += 1
+            if tell(dry, place, who, text, titles.get(place[3])):
+                state["told"].append(place[1])
+                left -= 1
+            else:
+                failed = True
+        if not left:
+            state["posts"].update(marks)
+        print("%s: %d read, %d new, %d not told yet" % (part, len(got), len(new), left))
+    if not dry:
+        save(state)
+    return 2 if failed else 1 if deaf else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main("--dry-run" in sys.argv))

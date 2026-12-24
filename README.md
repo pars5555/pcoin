@@ -7,7 +7,7 @@ PCoin is an independent Layer-1 blockchain — a fork of Bitcoin Core v29.4 with
 
 Website: **https://pc.am** · Full technical manual: **[PCOIN.md](PCOIN.md)**
 
-Live surfaces: explorer **https://explorer.pc.am** · mining pools that take new miners **https://pc.am/mining/#pools** · buy and sell PCN **https://exchange.pc.am** · wPCN, the BNB Smart Chain version **https://wrapdesk.pc.am** · what accepts PCN and how to integrate: **https://docs.pc.am** · announcements **https://t.me/PCoinPCN**
+Live surfaces: explorer **https://explorer.pc.am** · mining pools that take new miners **https://pc.am/mining/#pools** · buy and sell PCN **https://exchange.pc.am** · wPCN, the BNB Smart Chain version **https://wrapdesk.pc.am** · what accepts PCN and how to integrate: **https://docs.pc.am** · announcements **https://t.me/PCoinPCN** · questions and ideas **https://github.com/pars5555/pcoin/discussions**
 
 ## The mission
 

@@ -36,6 +36,7 @@ Additional response rules:
   - Telegram Community Group: `https://t.me/PCoinPCNChat` (`@PCoinPCNChat`)
   - Discord: `https://discord.gg/dGmdwJkb9f`
   - Website: `https://pc.am` (`/mining/`, `/wallet/`, `/bounty/`, `/contact/`) — add `https://exchange.pc.am` if asking about buying/trading.
+- **Forum:** `https://github.com/pars5555/pcoin/discussions` — for longer questions, ideas, pool operators and developers. Anyone can read it; writing needs a free GitHub account. It is public, so never send account or payment problems there (those go to `https://pc.am/contact/`).
 - **Key project pages:**
   - `https://explorer.pc.am` — blocks, txids (**including live unconfirmed/mempool txids and 8+ hex prefixes**), and `pc1q...` / `pc1z...` balances.
   - `https://pc.am/quantum/` — quantum-resistant SegWit v2 (`pc1z...`) upgrade guide, activation block `24,000`, and migration FAQ.
