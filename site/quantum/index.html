@@ -204,7 +204,10 @@
       <ul>
         <li><b>Windows:</b> the update button in the miner window, or the install line on the
           <a href="/mining/">mining page</a> again. Your wallet and settings stay.</li>
-        <li><b>Linux:</b> <code>curl -fsSL https://pc.am/dl/install.sh | sudo sh</code></li>
+        <li><b>Linux, the package</b> (Debian, Ubuntu):
+          <code>curl -fsSL https://pc.am/dl/install.sh | sudo sh</code></li>
+        <li><b>Linux, the desktop app:</b>
+          <code>curl -fsSL https://pc.am/dl/install-desktop.sh | sh</code></li>
         <li><b>Any other node:</b> the v1.5.1 files on <a href="/download/">pc.am/download</a>.</li>
         <li><b>To check:</b> <code>bitcoin-cli getdeploymentinfo</code> lists <code>pqv2</code> with height
           <code>24000</code>. A node that does not list it does not know the rule.</li>

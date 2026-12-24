@@ -42,10 +42,11 @@ or sync from the Bitcoin network.
 
 ## Quickstart (Linux)
 
-**1. Get binaries.** Linux one-liner (verifies the download against the release's
-`SHA256SUMS`, installs, and runs the setup wizard):
-`curl -fsSL https://pc.am/dl/install.sh | sudo sh`. Windows, Android and plain
-archives: https://pc.am/download. Or build from source — see
+**1. Get binaries.** Both lines verify the download against the release's
+`SHA256SUMS`. On a Debian or Ubuntu server, with a setup wizard:
+`curl -fsSL https://pc.am/dl/install.sh | sudo sh`. On a desktop PC, with a miner
+window and without `sudo`: `curl -fsSL https://pc.am/dl/install-desktop.sh | sh`.
+Windows, Android and plain archives: https://pc.am/download. Or build from source — see
 [PCOIN.md](PCOIN.md). Binaries keep their upstream names (`bitcoind`, `bitcoin-cli`).
 
 **2. Run a node.** It finds the network by itself:

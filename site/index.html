@@ -844,12 +844,16 @@ stats    <a href="https://koboldpool.com/pcn/">koboldpool.com/pcn</a></code></pr
         <p style="margin:12px 0 4px"><b>Windows</b></p>
         <pre style="margin:0;padding:12px 14px;overflow-x:auto;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid var(--line-soft)"><code>irm https://pc.am/dl/install.ps1 | iex</code></pre>
         <p style="margin:8px 0 0;font-size:.93em;opacity:.85">It installs the node and the miner app, creates a wallet for you, measures which number of cores is fastest on your CPU, and mines <b>solo</b> &mdash; there is nothing to fill in. Approve the <b>User Account Control</b> box to install into <code>C:\PCoin</code> (decline it and it installs to your user folder instead; both work the same). It will not begin mining until the node has finished syncing, because blocks mined on an unsynced node are orphaned and pay nothing. Afterwards, open the miner window and write down your <b>recovery phrase</b> &mdash; it is the only way to recover your coins if Windows is ever reinstalled.</p>
-        <p style="margin:14px 0 4px"><b>Linux (Debian, Ubuntu)</b></p>
+        <p style="margin:14px 0 4px"><b>Linux with a desktop</b></p>
+        <pre style="margin:0;padding:12px 14px;overflow-x:auto;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid var(--line-soft)"><code>curl -fsSL https://pc.am/dl/install-desktop.sh | sh</code></pre>
+        <p style="margin:8px 0 0;font-size:.93em;opacity:.85">It installs the node and the PCoin Miner window into your home folder, without <code>sudo</code>, and asks for your payout address. Mining goes on when you close the window.</p>
+        <p style="margin:14px 0 4px"><b>Linux server (Debian, Ubuntu)</b></p>
         <pre style="margin:0;padding:12px 14px;overflow-x:auto;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid var(--line-soft)"><code>curl -fsSL https://pc.am/dl/install.sh | sudo sh</code></pre>
-        <p style="margin:8px 0 0;font-size:.93em;opacity:.85">It installs the node and the miner service, asks for your payout address and thread count, and mines <b>solo</b> as soon as the node has finished syncing. It carries on after a reboot. Other distributions, a terminal miner and a desktop app are on the <a href="/mining/">mining page</a>.</p>
+        <p style="margin:8px 0 0;font-size:.93em;opacity:.85">It installs the node and the miner service, asks for your payout address and thread count, and mines <b>solo</b> as soon as the node has finished syncing. It carries on after a reboot. Other distributions and the terminal miner are on the <a href="/mining/">mining page</a>.</p>
         <p style="margin:14px 0 4px"><b>A pool instead of solo?</b> Put the pool&rsquo;s address, for example <code>pcoin.chatlab.rocks:3333</code>, into the miner&rsquo;s settings:</p>
         <pre style="margin:0;padding:12px 14px;overflow-x:auto;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid var(--line-soft)"><code>Windows  in the miner window: choose Pool, paste &lt;pool host&gt;:&lt;port&gt;, click Apply mining mode
-Linux    in /etc/pcoin/miner.conf: POOL_URL=&lt;pool host&gt;:&lt;port&gt;
+Linux    desktop: in the miner window, the field Pool
+         server: in /etc/pcoin/miner.conf: POOL_URL=&lt;pool host&gt;:&lt;port&gt;
          then: sudo systemctl restart pcoin-miner
 Android  on the main screen: Mining pool</code></pre>
         <p style="margin:8px 0 0;font-size:.93em;opacity:.85">With no pool set the Windows app and the Linux service mine solo.</p>
@@ -1403,7 +1407,7 @@ irm https://pc.am/dl/install.ps1 | iex
       <div class="term">
 
       <div class="term-bar"><i></i><i></i><i></i><span>quickstart — bash (Linux)</span></div>
-        <pre><span class="c"># On Debian or Ubuntu, this is the whole thing.</span>
+        <pre><span class="c"># On a Debian or Ubuntu server, this is the whole thing.</span>
 <span class="c"># It checks the download against the published SHA-256, installs the</span>
 <span class="c"># node, then asks where to pay your block rewards.</span>
 curl -fsSL https://pc.am/dl/install.sh | sudo sh
