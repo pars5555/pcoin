@@ -61,10 +61,9 @@ set -u
 # exact mistake this script exists to catch, and it applies to the script too.
 #   STALE_SECONDS=0 ./pcoin-deposit-watch          -> every heartbeat reads stale
 #   NOTIFY=/tmp/echo-notify ./pcoin-deposit-watch  -> alerts go nowhere real
-# Optional per-host settings. Holds the portrait2video bearer token (mode 600)
-# and, on a host that is only responsible for some rails, a narrowed
-# RAILS_EXPECTED. Sourced rather than parsed so a host can override any
-# threshold in here too.
+# Optional per-host settings. On a host that is only responsible for some rails,
+# sets a narrowed RAILS_EXPECTED. Sourced rather than parsed so a host can
+# override any threshold in here too.
 CONF=${CONF:-/etc/pcoin-deposit-watch.conf}
 # shellcheck disable=SC1090
 [ -r "$CONF" ] && . "$CONF"
@@ -250,7 +249,7 @@ $4" "$1"
 # each one declares the rails it is RESPONSIBLE for and the union is what
 # covers the estate. That union is written down in this directory's README --
 # a per-host list nobody adds up is how a rail ends up owned by nobody.
-RAILS_EXPECTED="${RAILS_EXPECTED:-checker webbuilderbot aicontrol 3dmodels.pc.am portrait2video webai pcnaibot}"
+RAILS_EXPECTED="${RAILS_EXPECTED:-checker webbuilderbot aicontrol 3dmodels.pc.am webai pcnaibot}"
 RAILS_SEEN=""
 seen_rail() { RAILS_SEEN="$RAILS_SEEN $1"; }
 
@@ -760,76 +759,6 @@ tech: PCN deposit STUCK: 3dmodels.pc.am (held). $m3detail" "stuck-3dmodels.pc.am
     fi
 fi
 
-# ------------------------------------------------------- portrait2video ----
-#
-# The first rail that is NOT on a watcher host: SQLite on its own box, with no
-# config here to read and no database to query. Granting this host SSH to the
-# machine that takes payments, to answer three integers, is a worse trade than
-# asking over HTTP -- so it exposes a read-only status endpoint carrying
-# heartbeat age, stuck count and reorg count, and nothing else. No money, no
-# addresses, no user data.
-#
-# An unset URL is NOT a pass. A rail nobody configured is a rail nobody is
-# watching, and it says so.
-P2V_URL=${P2V_MONITOR_URL:-}
-P2V_TOKEN=${P2V_MONITOR_TOKEN:-}
-if [ -n "$P2V_URL" ] && [ -n "$P2V_TOKEN" ]; then
-    seen_rail portrait2video
-    # The token is a PATH segment, not a header, and a wrong one answers 404 --
-    # deliberately indistinguishable from "no such route", so a leaked URL
-    # cannot be probed for whether the token half is close. It is handed to curl
-    # on its standard input: an argument is readable by every local user.
-    p2v_out=$(printf 'url = "%s/%s"\n' "${P2V_URL%/}" "$P2V_TOKEN" | curl -fsS --max-time 20 --config - 2>/dev/null || true)
-    if [ -z "$p2v_out" ]; then
-        check_heartbeat "portrait2video" "" \
-            "Status endpoint $P2V_URL did not answer. The rail may be fine and the endpoint down; nothing here can tell."
-    else
-        # One value per field, "?" for a field that is missing or not what it
-        # should be. A default of 0 was how "the number is not there any more"
-        # used to read as "nothing is stuck".
-        read -r p2v_age p2v_en p2v_stuck p2v_reorg < <(printf '%s' "$p2v_out" | python3 -c '
-import json, sys
-def num(v):
-    return str(int(v)) if isinstance(v, (int, float)) and not isinstance(v, bool) else "?"
-try:
-    d = json.load(sys.stdin)
-    assert isinstance(d, dict)
-except Exception:
-    print("? ? ? ?")
-    raise SystemExit
-age = d.get("heartbeat_age_s", d.get("heartbeat_age_seconds", d.get("age_seconds")))
-en = d.get("enabled")
-print(num(age), {True: "1", False: "0"}.get(en, "?") if isinstance(en, bool) else "?",
-      num(d.get("stuck")), num(d.get("reorged")))' 2>/dev/null)
-        # enabled:false means the rail turned its own watcher off. That is not a
-        # fault and not health -- it is a deliberate state somebody chose, and it
-        # must not read as "fine" just because the endpoint answered.
-        if [ "${p2v_en:-?}" = "0" ]; then
-            alert "PCN watcher DISABLED: portrait2video" \
-                  "The rail reports its own deposit watcher as disabled. Deposits are not being credited. This is a chosen state, not a crash -- re-enable it there, or take the rail out of RAILS_EXPECTED."
-        else
-            [ "${p2v_age:-?}" = "?" ] && p2v_age=""
-            check_heartbeat "portrait2video" "$p2v_age" \
-                "systemd timer portrait2video-pcn-watch on that host runs the watcher."
-        fi
-        p2v_bad=""
-        [ "${p2v_en:-?}" = "?" ] && p2v_bad="$p2v_bad enabled"
-        [ "${p2v_stuck:-?}" = "?" ] && p2v_bad="$p2v_bad stuck"
-        [ "${p2v_reorg:-?}" = "?" ] && p2v_bad="$p2v_bad reorged"
-        if [ -n "$p2v_bad" ]; then
-            broken "portrait2video" "Its status page answers, but without the numbers this check needs." \
-                   "Missing or not a number in the status answer:$p2v_bad"
-        fi
-        if [ "${p2v_stuck:-?}" != "?" ] && [ "$p2v_stuck" -gt 0 ]; then
-            alert "PCN deposits HELD: portrait2video" \
-                  "$p2v_stuck deposit(s) seen but not credited for over $STUCK_HOURS h. Somebody paid and is holding nothing."
-        fi
-        if [ "${p2v_reorg:-?}" != "?" ] && [ "$p2v_reorg" -gt 0 ]; then
-            alert "PCN REORG on credited deposit: portrait2video" \
-                  "$p2v_reorg credited deposit(s) flagged as reorged. Credit was NOT reversed automatically -- a human decides."
-        fi
-    fi
-fi
 # ------------------------------------------------------------ pcnaibot -----
 # The PCN AI bot: a Telegram bot selling paid AI models for PCN.
 #
@@ -900,7 +829,7 @@ Customers affected: yes, if anyone pays pcnaibot in PCN now -- they wait. Nothin
 
     # "Alive and crediting nothing." This rail gets a real log FILE for exactly
     # this reason: check_holding reads a file and journald is not a file, so every DB-heartbeat rail in this estate --
-    # checker, webbuilderbot, aicontrol, webai, portrait2video -- has NO holding
+    # checker, webbuilderbot, aicontrol, webai -- has NO holding
     # check at all. That gap is the 2026-08-30 three-and-a-half-day outage.
     check_holding "pcnaibot" "$PCNAI_LOG"
 

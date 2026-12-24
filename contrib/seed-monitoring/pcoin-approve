@@ -963,7 +963,6 @@ FORBIDDEN_PUBLIC_NAMES = (
     "checker.pc.am",
     "3dmodels.pc.am",
     "3dmodel.oonak.ai",
-    "portrait2video",
 )
 
 

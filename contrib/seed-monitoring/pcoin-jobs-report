@@ -49,7 +49,7 @@ PCOIN = re.compile(
     # and 1min.php's own comment calls itself "the only path that turns PCN
     # into balance". The comment above is right that a wrongly-excluded job is
     # a scheduled task nobody can see; these were the proof.
-    r"checker|webbuilder|aicontrol|3dmodel|webai|portrait2video|"
+    r"checker|webbuilder|aicontrol|3dmodel|webai|"
     r"1min\.php|cron\?key|pcn-watch|pcn-sweep|approve|ai-report", re.I)
 
 

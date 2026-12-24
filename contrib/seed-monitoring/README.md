@@ -69,7 +69,6 @@ the failure is silent in exactly the way this table exists to prevent.
 | `3dmodels.pc.am` | 116.203.221.42 | same host | log mtime + docker db |
 | `webai` | the webai host (`gcp`, 35.239.156.16) | same host | MySQL `pcoin_watcher_heartbeat` |
 | `pcnaibot` | 178.105.3.51 | same host | SQLite -- the only SQLite rail, so it needed its own reader |
-| `portrait2video` | its own host (167.233.206.186), SQLite | **178.105.3.51**, over HTTP (`P2V_MONITOR_URL` + `P2V_MONITOR_TOKEN` in `/etc/pcoin-deposit-watch.conf`, `RAILS_EXPECTED="pcnaibot portrait2video"`) | read-only status endpoint `/pcn/monitor/{token}`. Re-assigned 2026-10-12 after the owner brought the bot back (private, not advertised); proven to fire with a wrong token |
 
 ### Not a deposit rail, but on this list for the same reason
 
@@ -89,7 +88,7 @@ qualifies and nobody is told, which looks exactly like nobody qualifying.
 Host addresses are in `D:\pc.am\PCOIN-SERVERS.md` (off-repo). The rails sit behind
 Cloudflare, so their origin addresses are deliberately not written down here.
 
-Seven rails, all assigned. Five as of 2026-08-29; `webai` added 2026-09-06;
+Six rails, all assigned. Five as of 2026-08-29; `webai` added 2026-09-06;
 `pcnaibot` added 2026-09-13 -- it had been live and CHECKED from 178.105.3.51 for
 some time, but was missing from this table, which is the one place the design
 depends on being right. A rail that is watched but undocumented is one careless

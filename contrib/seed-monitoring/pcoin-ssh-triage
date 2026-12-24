@@ -32,7 +32,7 @@ KEY="${3:-$HOME/.ssh/id_ed25519}"
 #
 # THE LIST LIVES IN A CONFIG FILE, NOT HERE. This repository is public, and two
 # of the addresses that used to sit on this line were the Cloudflare ORIGINS of
-# payment rails (3dmodel.oonak.ai and portrait2video). Publishing an origin IP
+# payment rails (such as 3dmodel.oonak.ai). Publishing an origin IP
 # is precisely what lets someone skip the WAF, the rate limiting and the DDoS
 # absorption and hit the box directly -- the same class of exposure the audit
 # raised as H1. contrib/seed-monitoring/README.md already promises that rail

@@ -26,7 +26,7 @@ from test_alert_delivery import (FAILS, SRC, YELLOW, check, find_bash, posix, re
                                  scenario, write)
 
 NOW = int(time.time())
-RAILS = "checker webbuilderbot aicontrol 3dmodels.pc.am portrait2video webai pcnaibot"
+RAILS = "checker webbuilderbot aicontrol 3dmodels.pc.am webai pcnaibot"
 
 # One fake for every client: the first rule whose words are all in the call wins.
 # A rule is "word|word<TAB>answer"; the answer "FAIL" is an error without output.
@@ -115,15 +115,7 @@ class Box:
             self.rule(words, 0)
         self.rule("docker|compose ps -q db", "c0ffee")
         self.rule("docker|inspect", "MARIADB_ROOT_PASSWORD_FILE=/run/secrets/root\\nMARIADB_DATABASE=models")
-        self.p2v()
-        self.env.update(P2V_MONITOR_URL="https://p2v.test/status", P2V_MONITOR_TOKEN="p2vsecret",
-                        RAILS_EXPECTED=RAILS)
-
-    def p2v(self, **change):
-        d = {"ok": True, "enabled": True, "heartbeat_age_s": 48, "stuck": 0, "reorged": 0}
-        for k, v in change.items():
-            d.pop(k) if v is None else d.update({k: v})
-        self.rule("curl", json.dumps(d))
+        self.env.update(RAILS_EXPECTED=RAILS)
 
     def beat(self, **change):
         d = {"at": NOW - 30, "ok": True, "last_error": None, "summary": {"skipped": []}}
@@ -197,12 +189,11 @@ def hostile_login(tmp):
 
 # ===================================================================== pcoin-deposit-watch
 def dw_healthy(tmp):
-    """All seven rails healthy: nothing sent, exit 0, and it says how many it looked at"""
+    """All six rails healthy: nothing sent, exit 0, and it says how many it looked at"""
     b = deposit(tmp)
     b.run()
     check(b.sent == [] and b.rc == 0, "no alert, exit 0 (rc %s, %s)" % (b.rc, b.subjects()))
-    check("all PCN deposit watchers healthy (7 rails checked)" in b.log + b.out, "the log says 7 rails were checked")
-    check("p2vsecret" not in b.args and "p2vsecret" in b.calls, "the status page's token is not an argument")
+    check("all PCN deposit watchers healthy (6 rails checked)" in b.log + b.out, "the log says 6 rails were checked")
     check("PWD_ENV pw=1\n" in b.calls, "a password with '=' in it arrives whole")
 
 
@@ -237,12 +228,6 @@ def dw_unreadable(tmp):
     broken("3dmodels.pc.am", "3dmodels: the container's settings have other names")
     b.rule("docker|COUNT(*)", "FAIL")
     broken("3dmodels.pc.am", "3dmodels: the query fails")
-    b.p2v(stuck=None)
-    broken("portrait2video", "portrait2video: the status has no 'stuck' any more")
-    b.p2v(reorged="none", enabled=None)
-    broken("portrait2video", "portrait2video: 'reorged' is not a number and 'enabled' is missing")
-    b.rule("curl", "<html>502</html>")
-    broken("portrait2video", "portrait2video: the answer is not JSON", 2)
     b.rule("sqlite3|chat_id IS NULL", "FAIL")
     broken("pcnaibot", "pcnaibot: the orphan query fails")
     b.rule("sqlite3|flagged_reason", "FAIL")
@@ -276,14 +261,6 @@ def dw_faults(tmp):
     b.rule("mysql|'seen','confirming'|COUNT(*)", 2)
     b.run()
     check(len(b.sent) == 4 and all("2 PCN payment(s) stuck" in s for s in b.subjects()), "stuck payments on the four MySQL rails")
-    b.rules = list(rules)
-    b.p2v(stuck=1, reorged=2)
-    b.run()
-    check(len(b.sent) == 2, "portrait2video: one held and two reorged (%s)" % b.subjects())
-    b.rules = list(rules)
-    b.p2v(enabled=False)
-    b.run()
-    check(len(b.sent) == 1 and "DISABLED" in b.subjects()[0], "portrait2video: switched off (%s)" % b.subjects())
     b.rules = list(rules)
     write(os.path.join(tmp, "m3d.log"), "[x] seen=17 credited=0 skipped=index_unhealthy\n" * 40)
     b.run()
@@ -334,7 +311,7 @@ def dw_undelivered(tmp):
     b.run()
     check(b.rc == 0 and len(b.sent) == 2, "the next run says it again, exit 0")
     b = deposit(os.path.join(tmp, "gap"))
-    b.env.update(P2V_MONITOR_URL="", RAILS_EXPECTED=RAILS)
+    b.env.update(RAILS_EXPECTED=RAILS + " missingrail")
     b.run(notify_rc=1)
     check(b.rc == 2 and len(b.sent) == 1 and "not being watched" in b.subjects()[0], "a rail nobody watches, refused (%s)" % b.subjects())
     b.run()
