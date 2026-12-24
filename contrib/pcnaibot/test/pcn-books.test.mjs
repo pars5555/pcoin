@@ -42,13 +42,13 @@ test('the totals are saved only when the rows account for every satoshi received
   const db = dbWith(A);
   // Two payments received, one of them unreadable: the good one is recorded, the totals wait.
   let r = recordHistory(db, { address: A, chatId: 7, totals: { txCount: 2, received: 800 }, txs: history([item(1, 500), item(2, null)]) });
-  assert.deepEqual(r.confirming, [500]);
+  assert.equal(count(db), 1);
   assert.equal(r.settled, false);
   assert.match(r.why, /account for 500 of 800/);
   assert.deepEqual(saved(db, A), { n: null, sat: null });
 
   r = recordHistory(db, { address: A, chatId: 7, totals: { txCount: 2, received: 800 }, txs: history([item(1, 500), item(2, 300)]) });
-  assert.deepEqual(r.confirming, [300], 'the first is not recorded or announced twice');
+  assert.equal(count(db), 2, 'the first is not recorded twice');
   assert.equal(r.settled, true);
 
   // A transaction that only spends from the address moves the count and brings no row.
@@ -64,7 +64,7 @@ test('a payment first seen in the mempool counts once it is in the history, what
   assert.deepEqual(r.seen, [500]);
   assert.equal(r.settled, true);
   r = recordHistory(db, { address: A, chatId: 7, totals: { txCount: 1, received: 500 }, txs: history([item(1, 500)]) });
-  assert.deepEqual([r.seen, r.confirming], [[], []]);
+  assert.deepEqual(r.seen, []);
   assert.equal(r.open.length, 1, 'handed back to be re-driven');
   assert.equal(r.settled, true);
 });

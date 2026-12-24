@@ -8,7 +8,7 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -190,6 +190,26 @@ test('a process that dies in the middle of a send: the send may have arrived', a
   await sweep(after, 5);
   assert.deepEqual(refunds(b.db), [], 'every later try was refused, but the first is not known');
   assert.equal(after.alerts.length, 1);
+});
+
+// Our own Qwen answers with the picture itself and no address (2026-12-23). Kept in a folder it is sent
+// again like any other; with nowhere to keep it, the one send from memory was the only try there is.
+test('a picture that came as bytes and could not be kept: one refused send, and the price goes back once', async () => {
+  const image = { data: [{ b64_json: Buffer.from('iVBORw0KGgo=', 'base64').toString('base64') }], usage: { credits: 90 } };
+  const b = bot({ tg: fakeTg({ fail: ['photo', 'document'] }), media: fakeMedia({ image }) });
+  const it = await picture(b);
+  assert.equal(it.result_url, null);
+  assert.deepEqual(refunds(b.db), [{ k: `undelivered:${it.id}`, d: PICTURE }]);
+  await sweep(b, 3);
+  assert.equal(refunds(b.db).length, 1);
+  assert.deepEqual(user(b.db), { b: START, r: 0 });
+
+  // The same, but the send got no answer: it may have arrived.
+  const u = bot({ tg: fakeTg({ unknown: ['photo'] }), media: fakeMedia({ image }) });
+  await picture(u);
+  assert.deepEqual(refunds(u.db), []);
+  assert.equal(u.alerts.length, 1);
+  assert.equal(reconcile(u.db).ok, true);
 });
 
 test('a clip whose answer has no address is asked for again; if it never has one, it is refunded', async () => {

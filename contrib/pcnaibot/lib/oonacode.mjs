@@ -23,13 +23,11 @@
 // CLAUDE.md 7.6 word for word: "a 404 usually means the response could not be
 // delivered, not that the command failed -- it probably ran."
 
-import { log, errFields } from './log.mjs';
-
 export const Bucket = {
   PERMANENT: 'permanent',   // did not run -> RELEASE IN FULL, never retry
   BACKOFF: 'backoff',       // did not run, come back later -> RELEASE IN FULL
   NOT_BILLED: 'not_billed', // the gateway said so -> RELEASE IN FULL
-  UNKNOWN: 'unknown',       // IT MAY HAVE RUN -> HOLD, age out. NEVER retry.
+  UNKNOWN: 'unknown',       // IT MAY HAVE RUN -> NEVER retry. A picture or video is held and ages out; a chat answer is not charged.
   OK: 'ok',
 };
 
@@ -94,8 +92,8 @@ export class OonaCodeClient {
     // Apache's /v1 ProxyPass is timeout=660, also a silence timeout.
     // AbortSignal.timeout() is a TOTAL timeout and would kill healthy long
     // turns at an arbitrary point where the outcome is UNKNOWN and the
-    // reservation must be held. 120s is deliberately well BELOW 660 so the
-    // timeout we handle is OURS, with our own classification, rather than an
+    // reservation must be held. Ours (the bot sets 240 s) is deliberately well
+    // BELOW 660 so the timeout we handle is OURS, with our own classification, rather than an
     // HTML 502 from Apache.
     idleTimeoutMs = 120000,
     connectTimeoutMs = 10000,
@@ -108,9 +106,8 @@ export class OonaCodeClient {
     this.idleTimeoutMs = idleTimeoutMs;
     this.connectTimeoutMs = connectTimeoutMs;
     // OUR OWN concurrency cap, regardless of what the gateway permits. The
-    // gateway shares a box with PCoin seed 4, checker.pc.am (the busiest PCN
-    // rail, and the only host whose deposit-watch watches checker), its CRM,
-    // explorer3 and electrum2. This limit protects the ESTATE, not our quota.
+    // gateway shares its server with other services. This limit protects THEM,
+    // not our quota.
     this.maxConcurrent = maxConcurrent;
     this.inFlight = 0;
     this.queue = [];
@@ -154,8 +151,7 @@ export class OonaCodeClient {
 
   // Public wrappers so the streaming helper can share the SAME concurrency cap
   // as the non-streamed path. A stream that bypassed the semaphore would let a
-  // handful of ten-minute answers pin the gateway -- and that gateway shares a
-  // box with seed 4, checker.pc.am and the CRM.
+  // handful of ten-minute answers pin the gateway for everybody on its server.
   acquireSlot() { return this.#acquire(); }
   releaseSlot() { return this.#release(); }
 
@@ -228,29 +224,6 @@ export class OonaCodeClient {
     }
     const ids = Array.isArray(decoded?.data) ? decoded.data.map((m) => m.id).filter((s) => typeof s === 'string') : [];
     return ids;
-  }
-
-  // count_tokens: documented as costing nothing and sending nothing upstream,
-  // but the pool declares capabilities.countTokens:false, which contradicts
-  // that. Q4 settles it; until then the caller falls back to the byte
-  // estimator. Returns null when unavailable rather than throwing, because
-  // "we could not count" is a normal state here, not a fault.
-  async countTokens(body) {
-    try {
-      const res = await this.fetchImpl(`${this.base}/v1/messages/count_tokens`, {
-        method: 'POST',
-        headers: this.#headers(),
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(30000),
-      });
-      this.#readRateLimit(res);
-      const { decoded, hadJsonContentType } = await this.#parse(res);
-      if (classify(res.status, decoded, { hadJsonContentType }) !== Bucket.OK) return null;
-      const n = decoded?.input_tokens;
-      return Number.isInteger(n) ? n : null;
-    } catch {
-      return null;
-    }
   }
 
   // A non-streamed turn.
@@ -334,7 +307,10 @@ function describeError(status, decoded, hadJson) {
 // makes settle > reserved on the first turn of every conversation.
 //
 // So ASSERT IT, DON'T ASSUME IT. Non-zero means the gateway cached on its own
-// initiative and we are billing blind.
+// initiative.
+//
+// Since 2026-12-23 the paid chat does not need this: /v1/models gives the cache its own prices, and
+// usageMicro (lib/chat-models.mjs) charges cached text by them. Only the tests call it now.
 export function assertNoCacheTokens(usage) {
   const read = usage?.cache_read_input_tokens ?? 0;
   const write = usage?.cache_creation_input_tokens ?? 0;

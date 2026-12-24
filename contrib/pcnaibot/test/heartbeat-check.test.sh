@@ -99,6 +99,14 @@ hb "chat: failing for 20 minutes alerts"       "does not answer" "\"chat\":{\"ok
 hb "chat: and only once"                       NONE             "\"chat\":{\"ok\":false,\"why\":\"503\",\"since\":$((now - 1500))}"
 hb "chat: answers again says so"               "answers again"  '"chat":{"ok":true,"why":null,"since":null}'
 hb "chat: and only once"                       NONE             '"chat":{"ok":true,"why":null,"since":null}'
+hb "voice: works"                              NONE             '"speech":{"failures":0,"since":null,"why":null}'
+hb "voice: two failures: wait"                 NONE             '"speech":{"failures":2,"since":1,"why":"HTTP 404"}'
+hb "voice: three alert"                        "voice messages do not work" '"speech":{"failures":3,"since":1,"why":"HTTP 404"}'
+hb "voice: and only once"                      NONE             '"speech":{"failures":9,"since":1,"why":"HTTP 404"}'
+hb "voice: the bot restarted, nothing heard"   NONE             '"speech":{"failures":0,"since":null,"why":null,"worked":false}'
+hb "voice: works again says so"                "voice messages work again" '"speech":{"failures":0,"since":null,"why":null,"worked":true}'
+hb "voice: and only once"                      NONE             '"speech":{"failures":0,"since":null,"why":null,"worked":true}'
+hb "voice: the bot does not say: nothing"      NONE             '"speech":null'
 rm -f "$T"/*.alerted
 
 # Telegram refuses (pcoin-notify exits non-zero). Under `set -e` the first refusal used to end the
@@ -117,24 +125,24 @@ exit 1
 EOF
 chmod +x "$T/refuse"
 rm -f "$T/pcn-books.alerted" "$T/stars-books.alerted"
-printf '{"at": %s, "stars_parked": 2, "stars_books": {"state":"mismatch","checked_at":%s,"problems":["x"]}, "failed_orders":{"count":1,"ids":[5],"last":"x"}, "chat":{"ok":false,"why":"x","since":1}}\n' "$((now - 7200))" "$now" > "$T/bot.json"
+printf '{"at": %s, "stars_parked": 2, "stars_books": {"state":"mismatch","checked_at":%s,"problems":["x"]}, "failed_orders":{"count":1,"ids":[5],"last":"x"}, "chat":{"ok":false,"why":"x","since":1}, "speech":{"failures":5,"since":1,"why":"x"}}\n' "$((now - 7200))" "$now" > "$T/bot.json"
 printf '{"at": %s, "pcn_books": %s}\n' "$((now - 7200))" "$one" > "$T/watch.json"
 once "$T/refuse"
-ok "refused: all seven alerts are tried"       "$(lines "$T/tried")" 7
+ok "refused: all eight alerts are tried"       "$(lines "$T/tried")" 8
 ok "refused: the run fails, with 2"            "$rc" 2
 ok "refused: nothing is written down as told"  "$(told)" 0
 once "$T/nobody-home"
 ok "no notifier on this host: the same"        "$rc $(told)" "2 0"
 once "$T/notify"
-ok "the next run sends all seven"              "$(lines "$T/sent") $rc" "7 0"
+ok "the next run sends all eight"              "$(lines "$T/sent") $rc" "8 0"
 once "$T/notify"
-ok "and then not the four that are on record"  "$(grep -cE 'DO NOT MATCH|did not get|does not answer' "$T/sent")" 0
-printf '{"at": %s, "stars_parked": 0, "stars_books": {"state":"ok","checked_at":%s}, "failed_orders":{"count":0,"ids":[],"last":null}, "chat":{"ok":true}}\n' "$now" "$now" > "$T/bot.json"
+ok "and then not the five that are on record"  "$(grep -cE 'DO NOT MATCH|did not get|does not answer|do not work' "$T/sent")" 0
+printf '{"at": %s, "stars_parked": 0, "stars_books": {"state":"ok","checked_at":%s}, "failed_orders":{"count":0,"ids":[],"last":null}, "chat":{"ok":true}, "speech":{"failures":0,"worked":true}}\n' "$now" "$now" > "$T/bot.json"
 printf '{"at": %s, "pcn_books": {"state": "ok"}}\n' "$now" > "$T/watch.json"
 once "$T/refuse"
-ok "an all-clear that is refused is kept"      "$rc $(told)" "2 4"
+ok "an all-clear that is refused is kept"      "$rc $(told)" "2 5"
 once "$T/notify"
-ok "and sent by the next run"                  "$(grep -c 'again' "$T/sent") $(told)" "3 1"
+ok "and sent by the next run"                  "$(grep -c 'again' "$T/sent") $(told)" "4 1"
 once "$T/notify"
 ok "a healthy bot: exit 0, nothing sent"       "$rc $(lines "$T/sent")" "0 0"
 

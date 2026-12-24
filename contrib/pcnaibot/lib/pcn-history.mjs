@@ -32,8 +32,8 @@ function payment(item) {
 }
 
 // `totals` is { txCount, received } as the batch read them THIS tick, or null if it could not.
-// Returns { seen, confirming, open, settled, why }:
-//   seen, confirming   amounts (sat) of the rows inserted now -- for the user's notice
+// Returns { seen, open, settled, why }:
+//   seen               amounts (sat) of the payments outside a block that are new now -- for the user's notice
 //   open               rows already there and not final yet -- for the caller to re-drive
 //   settled            the totals were saved; otherwise `why` they were not
 export function recordHistory(db, { address, chatId = null, totals = null, txs, now = nowSec() }) {
@@ -43,7 +43,7 @@ export function recordHistory(db, { address, chatId = null, totals = null, txs, 
   const confirmed = Array.isArray(txs?.confirmed?.items) ? txs.confirmed.items : null;
 
   return immediate(db, () => {
-    const out = { seen: [], confirming: [], open: [], settled: false, why: null };
+    const out = { seen: [], open: [], settled: false, why: null };
     // ON CONFLICT DO NOTHING, on UNIQUE(txid,address): the mempool pass and the confirmed pass of
     // one tick can both name a payment, and a throw here would abort the tick.
     const insert = db.prepare(
@@ -70,7 +70,6 @@ export function recordHistory(db, { address, chatId = null, totals = null, txs, 
         insert.run(p.txid, address, chatId, 'confirming', p.sat,
                    Number.isInteger(item.height) ? item.height : null,
                    typeof item.block_hash === 'string' ? item.block_hash : null, now);
-        out.confirming.push(p.sat);
       } else if (existing.status !== 'credited' && existing.status !== 'rejected') {
         out.open.push(existing);
       }

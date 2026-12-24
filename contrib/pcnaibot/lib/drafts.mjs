@@ -31,19 +31,10 @@
 // quietly and forever.
 
 import { log } from './log.mjs';
-import { telegramLength, TEXT_LIMIT } from './telegram.mjs';
+import { telegramLength } from './telegram.mjs';
 
 // Telegram's own cap for a message, and therefore for a draft.
 export const DRAFT_TEXT_LIMIT = 4096;
-
-// How often to push a new frame. Fast enough to read as live, slow enough not
-// to spend the chat's rate limit on characters nobody has read yet.
-export const DRAFT_MIN_INTERVAL_MS = 900;
-
-// A draft expires after roughly 30 seconds. Refresh well inside that even when
-// the text has NOT changed, or a model that thinks for a minute leaves the user
-// staring at a preview that silently disappeared.
-export const DRAFT_KEEPALIVE_MS = 12000;
 
 export class DraftStream {
   // `draftId` must be non-zero and stable for the life of one answer: frames
@@ -53,28 +44,8 @@ export class DraftStream {
     this.chatId = chatId;
     this.draftId = draftId;
     this.canStop = canStop;
-    this.lastPushAt = 0;
-    this.lastText = null;
     this.failed = false;
     this.supported = true;
-    // How many frames actually reached Telegram, as opposed to how many were
-    // offered. The gap between the two IS the throttle, and it is the number
-    // anyone asking "was it incremental?" actually wants.
-    this.pushes = 0;
-    this.offered = 0;
-  }
-
-  // Push a frame if enough time has passed, or if the draft is close enough to
-  // expiring that it needs a keepalive regardless of whether anything changed.
-  async maybePush(text, { force = false } = {}) {
-    if (this.failed) return;
-    const now = Date.now();
-    const changed = text !== this.lastText;
-    const dueForChange = changed && now - this.lastPushAt >= DRAFT_MIN_INTERVAL_MS;
-    const dueForKeepalive = now - this.lastPushAt >= DRAFT_KEEPALIVE_MS;
-    this.offered++;
-    if (!force && !dueForChange && !dueForKeepalive) return;
-    await this.push(text);
   }
 
   async push(text) {
@@ -98,10 +69,6 @@ export class DraftStream {
       parse_mode: 'HTML',
       can_stop: this.canStop,
     });
-
-    this.lastPushAt = Date.now();
-    this.lastText = text;
-    this.pushes++;
 
     if (!res.ok) {
       // Streaming is DECORATION. A gateway that cannot show a live preview must
@@ -139,11 +106,4 @@ export class DraftStream {
   // a live draft also drives the header state.
   //
   // Send the answer. That is the clear.
-}
-
-// Split a finished answer for persistence. A draft showed a tail; the real
-// message must carry the whole thing, in order.
-export function finalParts(html, limit = TEXT_LIMIT) {
-  if (telegramLength(html) <= limit) return [html];
-  return null; // caller uses sendLong(), which splits on real boundaries
 }

@@ -15,7 +15,7 @@ import { appendFileSync, writeFileSync, renameSync, openSync, fsyncSync, closeSy
 import { dirname } from 'node:path';
 
 import { loadConfig } from './lib/config.mjs';
-import { log, errFields, addrTag, installCrashHandlers, setLevel } from './lib/log.mjs';
+import { log, errFields, addrTag, chatTag, installCrashHandlers, setLevel } from './lib/log.mjs';
 import { openDb, assertSchema, pendingMigrations, kvGet, kvSet, kvGetJson, kvSetJson } from './lib/db.mjs';
 import { nowSec } from './lib/time.mjs';
 import { ExplorerClient, indexHealth, addressTouched, BudgetExhausted, explorerUrls, corroboratorIndependence } from './lib/explorer.mjs';
@@ -176,17 +176,36 @@ const tg = (() => {
   catch { log.warn('no Telegram token configured; user notifications disabled'); return null; }
 })();
 
-async function notify(chatId, html) {
-  // Best effort, never fatal, and ALWAYS after the money is committed.
+// Best effort, never fatal, and ALWAYS after the money is committed. One after another BESIDE the deposits, never
+// in front of them: Telegram being slow or away must not hold up a credit.
+let outgoing = Promise.resolve();
+function notify(chatId, html) {
   if (!tg || chatId === null || chatId === undefined) return;
-  try { await tg.sendMessage(chatId, html); }
-  catch (e) { log.warn('user notification failed', errFields(e)); }
+  outgoing = outgoing.then(async () => {
+    const r = await tg.sendMessage(chatId, html);
+    if (!r.ok) log.warn('Telegram did not take a user notification', { chat: chatTag(chatId), why: r.description });
+  }).catch((e) => log.warn('user notification failed', errFields(e)));
 }
 
 // A notice in the user's own language (users.lang, set by the bot).
 function say(chatId, key, vars = {}) {
   if (chatId === null || chatId === undefined) return '';
   return t(langOf(db, chatId), key, vars);
+}
+
+// "Payment is in a block", by deposit id: { dep, conf }. It waits for the end of the tick, because a payment that is
+// credited in the same tick gets only the credit message.
+const inBlock = new Map();
+
+// The end of a tick, however it went. A message that hangs gives up after 30 s by itself. After 45 s the rest is
+// dropped, never sent later: the next tick is due a minute after this one, and must not wait for Telegram either.
+const NOTICE_WAIT_MS = 45_000;
+async function sendNotices() {
+  for (const { dep, conf } of inBlock.values()) {
+    notify(dep.chat_id, say(dep.chat_id, 'dep.confirming', { pcn: escapeHtml(satsToPcnString(dep.amount_sat)), conf }));
+  }
+  const late = new Promise((r) => setTimeout(r, NOTICE_WAIT_MS, 'late'));
+  if (await Promise.race([outgoing, late]) === 'late') log.warn('Telegram is too slow; the rest of the user notifications are dropped');
 }
 
 // ---------------------------------------------------------------------------
@@ -368,12 +387,10 @@ async function tick() {
         log.warn('address history does not cover its totals; reading it again next tick', { addr: addrTag(addr), why: hist.why });
       }
 
-      // Message the user ONCE, on the transition only.
+      // Message the user ONCE, on the transition only. That a payment is in a block they hear from redriveDeposit(),
+      // which knows whether it was mined. One outside a block never was, so MIN_CONF is right here.
       for (const sat of hist.seen) {
-        await notify(row.chat_id, say(row.chat_id, 'dep.seen', { pcn: escapeHtml(satsToPcnString(sat)), conf: MIN_CONF }));
-      }
-      for (const sat of hist.confirming) {
-        await notify(row.chat_id, say(row.chat_id, 'dep.confirming', { pcn: escapeHtml(satsToPcnString(sat)), conf: MIN_CONF }));
+        notify(row.chat_id, say(row.chat_id, 'dep.seen', { pcn: escapeHtml(satsToPcnString(sat)), conf: MIN_CONF }));
       }
       // New rows are credited on a LATER pass, deliberately: one thing per pass
       // keeps the ordering auditable. Rows already open are re-driven now.
@@ -531,7 +548,7 @@ async function redriveDeposit({ dep, tipHeight, rate, floorFlag }) {
   if (height < MIN_BLOCK_HEIGHT) {
     db.prepare(`UPDATE pcn_deposits SET status='rejected', block_height=?, note=? WHERE id=?`)
       .run(height, `below the ${MIN_BLOCK_HEIGHT} consensus floor (height ${height})`, dep.id);
-    await notify(dep.chat_id, say(dep.chat_id, 'dep.below_floor', { height, floor: MIN_BLOCK_HEIGHT }));
+    notify(dep.chat_id, say(dep.chat_id, 'dep.below_floor', { height, floor: MIN_BLOCK_HEIGHT }));
     return 'rejected';
   }
 
@@ -558,6 +575,13 @@ async function redriveDeposit({ dep, tipHeight, rate, floorFlag }) {
     return hold('is_coinbase absent from /api/tx (unknown, not false)');
   }
   const needed = tx.is_coinbase ? Math.max(MIN_CONF, MIN_CONF_COINBASE) : MIN_CONF;
+
+  // The user is told from here, because nothing before this line knows which of the two numbers applies: until
+  // 2026-12-24 a miner read 3 and then waited for 17 hours. is_coinbase is empty until now, so filling it in is also
+  // the mark that this payment has had its notice, and no later tick or reorganisation brings a second one.
+  if (db.prepare('UPDATE pcn_deposits SET is_coinbase=? WHERE id=? AND is_coinbase IS NULL').run(tx.is_coinbase ? 1 : 0, dep.id).changes === 1) {
+    inBlock.set(dep.id, { dep, conf: needed });
+  }
 
   // GATE 2: confirmations.
   if (!Number.isInteger(confirmations)) {
@@ -641,6 +665,8 @@ async function redriveDeposit({ dep, tipHeight, rate, floorFlag }) {
     },
   });
 
+  inBlock.delete(dep.id);   // the credit message says it all
+
   if (flags.length) {
     db.prepare('UPDATE pcn_deposits SET flagged_reason=COALESCE(flagged_reason,?) WHERE id=?')
       .run(flags.join(','), dep.id);
@@ -651,12 +677,12 @@ async function redriveDeposit({ dep, tipHeight, rate, floorFlag }) {
     creditedThisTick += res.microUsd;
     // Notifications run AFTER the money is committed, and are never fatal.
     if (res.dust) {
-      await notify(dep.chat_id, say(dep.chat_id, 'dep.dust', { pcn: escapeHtml(satsToPcnString(dep.amount_sat)), min: cfg.int('MIN_DEPOSIT_PCN', 1) }));
+      notify(dep.chat_id, say(dep.chat_id, 'dep.dust', { pcn: escapeHtml(satsToPcnString(dep.amount_sat)), min: cfg.int('MIN_DEPOSIT_PCN', 1) }));
     } else {
       // The balance is read AFTER the credit (and any rebate) committed -- display only.
       const bal = dep.chat_id === null ? null : db.prepare('SELECT balance_micro_usd b FROM users WHERE chat_id = ?').get(dep.chat_id)?.b;
       const granted = res.rebate?.granted ?? 0n;
-      await notify(dep.chat_id, [
+      notify(dep.chat_id, [
         say(dep.chat_id, 'dep.credited', {
           pcn: escapeHtml(satsToPcnString(dep.amount_sat)),
           usd: escapeHtml(microUsdToString(res.microUsd, 4)),
@@ -708,6 +734,7 @@ async function reorgRecheck(tipHeight) {
 // ---------------------------------------------------------------------------
 
 tick()
+  .finally(sendNotices)
   .then(() => { db.close(); process.exit(0); })
   .catch((e) => {
     log.error('watcher tick threw at top level', errFields(e));

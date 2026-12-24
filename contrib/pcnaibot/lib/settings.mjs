@@ -3,16 +3,19 @@
 // in admin"). Stored in the bot's own kv table and changed only through the loopback admin API. A
 // missing or partial row falls back to the defaults below, so a fresh install needs no admin step.
 //
-//   Chat agent        chatModel, chatModelFallback ('' = none), chatPrompt ('' = the built-in
+//   Chat agent        chatModel (free for everybody), chatModelFallback ('' = none), userChatModels
+//                     (the paid ones a user may choose), chatPrompt ('' = the built-in
 //                     instructions), chatPerHour, chatDailyBudget, chatMaxChars, historyMax
-//   Pictures & video  pictureModel, videoModel, videoSeconds, videoResolution, videoEditModel,
-//                     margin (our price = OonaCode's x margin), cardTtlHours
+//   Pictures & video  pictureModel (until a user picks another), videoModel, videoSeconds,
+//                     videoResolution, videoEditModel, margin (our price = OonaCode's x margin, for
+//                     chat too), cardTtlHours
 //   Payments          starsEnabled, starsPackages [{usd, stars}], paySupportText
 //   Gifts & invites   giftEnabled, giftUsd, giftDailyCapUsd, invitesEnabled, inviteRewardUsd,
 //                     inviteMinTopupUsd
 
 import { kvGetJson, kvSetJson } from './db.mjs';
 import { MEDIA_MODELS } from './media.mjs';
+import { priceRow } from './chat-models.mjs';
 
 export const SETTINGS_KEY = 'studio:settings';
 
@@ -21,25 +24,31 @@ export const SETTINGS_KEY = 'studio:settings';
 export const DEFAULT_PAY_SUPPORT = 'Problems with a payment? Send a message here that starts with SUPPORT and say what happened and when — it goes to the people who run this bot. A Stars payment you have not spent can be refunded.';
 
 export const DEFAULT_SETTINGS = Object.freeze({
-  chatModel: 'mimo-v2.5',
+  // The free one. Every user has it until they pick another in 🧠 AI models.
+  chatModel: 'copilot-auto',
   // Answered by fallback models in priority order when the gateway says the turn DID NOT RUN
   // (PERMANENT / BACKOFF / NOT_BILLED). Never on UNKNOWN -- that bucket means the turn may
   // have run, and a second generation would pay for two turns on one user message.
   // '' / [] = no fallback: a failed primary fails the turn.
   chatModelFallback: '',
   chatModelFallbacks: [],
+  // Paid by the user, by use (owner, 2026-12-23: "good models to chose by users, all paid and copilot
+  // free"). Tested that day with a photo and a card. Not here: claude-fable-5-2 (its provider refused
+  // three times in one day).
+  userChatModels: ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-luna',
+    'grok-4.7', 'qwen4-max', 'deepseek-v4-pro', 'glm-5.4'],
   chatPrompt: '',
   chatPerHour: 120,
   chatDailyBudget: 5000,
-  chatMaxChars: 2000,
-  historyMax: 24,
-  pictureModel: 'wan2.7-image-pro',
-  videoModel: 'happyhorse-1.1',
+  chatMaxChars: 4096,
+  historyMax: 40,
+  pictureModel: 'grok-imagine-image-2.0',
+  videoModel: 'grok-imagine-video-1.5-lite',
   videoSeconds: 5,
   videoResolution: '720P',
-  // A real video-edit model, once OonaCode serves one. Empty: "change this video" makes a new
+  // Changes a clip itself, or adds seconds to it. Empty: "change this video" can only make a new
   // version from the same starting point.
-  videoEditModel: '',
+  videoEditModel: 'grok-imagine-video',
   margin: 3,
   cardTtlHours: 24,
   starsEnabled: true,
@@ -60,10 +69,19 @@ export const DEFAULT_SETTINGS = Object.freeze({
 });
 
 // `base` lets the process's own config supply a default (the margin lived in pcnaibot.conf before
-// it moved here); what the admin stored always wins.
+// it moved here); what the admin stored always wins -- except a picture or video model this version of the
+// bot does not have: with that row nobody could make anything, so the default one is used.
+const MEDIA_KIND = { pictureModel: 'image', videoModel: 'video', videoEditModel: 'video-edit' };
 export function getSettings(db, base = {}) {
   const stored = kvGetJson(db, SETTINGS_KEY);
-  return { ...DEFAULT_SETTINGS, ...base, ...(stored && typeof stored === 'object' ? stored : {}) };
+  const s = { ...DEFAULT_SETTINGS, ...base, ...(stored && typeof stored === 'object' ? stored : {}) };
+  for (const [key, kind] of Object.entries(MEDIA_KIND)) {
+    const off = key === 'videoEditModel' && s[key] === '';            // the admin's own choice
+    if (off || (Object.hasOwn(MEDIA_MODELS, s[key]) && MEDIA_MODELS[s[key]].kind === kind)) continue;
+    s[key] = DEFAULT_SETTINGS[key];
+    if (key === 'videoModel') { s.videoSeconds = DEFAULT_SETTINGS.videoSeconds; s.videoResolution = DEFAULT_SETTINGS.videoResolution; }
+  }
+  return s;
 }
 
 const int = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
@@ -85,8 +103,16 @@ export function orderedChatModels(s) {
   return out;
 }
 
+// The settings as ONE user has them: their own picture model instead of the admin's default, while it
+// is on sale. Everything that proposes, prices or repeats a picture reads `pictureModel` from here.
+export function settingsFor(user, offer, s) {
+  const mine = user?.picture_model;
+  return mine && offer[mine]?.info.kind === 'image' ? { ...s, pictureModel: mine } : s;
+}
+
 // Check a candidate against what can actually be served. `offer` is mediaOffer() of OonaCode's
-// live list; `chatChoices` the chat models the admin may pick. Returns a list of problems.
+// live list; `chatChoices` the chat models the admin may pick (ids or catalogue rows). Returns a list
+// of problems.
 export function settingsProblems(s, { offer, chatChoices }) {
   const bad = [];
   const ids = (Array.isArray(chatChoices) ? chatChoices : [])
@@ -100,6 +126,17 @@ export function settingsProblems(s, { offer, chatChoices }) {
     if (fb && !ids.includes(fb)) bad.push(`fallback chat model ${fb} is not one of ${ids.join(', ')}`);
   }
   if (orderedChatModels(s).length > 9) bad.push('at most 9 chat models (1 primary + 8 fallbacks) may be configured');
+  if (!Array.isArray(s.userChatModels) || s.userChatModels.length > 20) {
+    bad.push('the paid chat models must be a list of at most 20');
+  } else {
+    for (const id of s.userChatModels) {
+      if (!ids.includes(id)) bad.push(`paid chat model ${id} is not one of ${ids.join(', ')}`);
+      if (id === s.chatModel) bad.push(`${id} is the free model; it cannot be a paid one too`);
+      // Paid by use, so its price has to be known. A choice given as a bare id says nothing about it.
+      const row = (Array.isArray(chatChoices) ? chatChoices : []).find((c) => c?.id === id);
+      if (row && !priceRow(row)) bad.push(`paid chat model ${id} has no price at OonaCode`);
+    }
+  }
   if (typeof s.chatPrompt !== 'string' || s.chatPrompt.length > 20000) bad.push('the chat instructions must be text under 20,000 characters (empty = the built-in ones)');
   if (!int(s.chatPerHour, 1, 10000)) bad.push('chat messages per hour must be a whole number from 1 to 10,000');
   if (!int(s.chatDailyBudget, 0, 1000000)) bad.push('the daily free chat budget must be a whole number from 0 to 1,000,000');
@@ -118,7 +155,7 @@ export function settingsProblems(s, { offer, chatChoices }) {
     const min = Number(d?.min ?? 1), max = Number(d?.max ?? 15);
     if (!int(s.videoSeconds, min, max)) bad.push(`video length must be a whole number of seconds from ${min} to ${max}`);
   }
-  if (s.videoEditModel !== '') bad.push('no video-edit model is served yet; leave it empty');
+  if (s.videoEditModel !== '' && offer[s.videoEditModel]?.info.kind !== 'video-edit') bad.push(`video-edit model ${s.videoEditModel} is not on sale (empty = videos can only be made again)`);
   // Below 1 we would sell under cost; above 20 is almost certainly a typo (30 for 3.0).
   if (!(typeof s.margin === 'number' && Number.isFinite(s.margin) && s.margin >= 1 && s.margin <= 20)) bad.push('the margin must be a number from 1 to 20 (3 = three times OonaCode\'s price)');
   if (!int(s.cardTtlHours, 1, 720)) bad.push('a card must stay open 1 to 720 hours');
@@ -186,6 +223,9 @@ export function mergeSettingsInput(cur, input) {
     const fb = input.chatModelFallback.trim();
     next.chatModelFallback = fb;
     next.chatModelFallbacks = fb && fb !== next.chatModel ? [fb] : [];
+  }
+  if (Array.isArray(input.userChatModels)) {
+    next.userChatModels = [...new Set(input.userChatModels.map((x) => String(x ?? '').trim()).filter(Boolean))];
   }
   if (Array.isArray(input.starsPackages)) {
     next.starsPackages = input.starsPackages.map((p) => ({ usd: Number(p?.usd), stars: Number(p?.stars) }));

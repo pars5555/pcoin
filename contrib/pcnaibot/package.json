@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "PCoin AI bot -- a Telegram bot selling paid AI models for PCN",
+  "description": "PCoin AI -- a Telegram bot for chat, pictures and videos, paid in PCN, wPCN or Telegram Stars",
   "engines": {
     "node": ">=22"
   },

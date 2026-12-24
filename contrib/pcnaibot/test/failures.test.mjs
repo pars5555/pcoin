@@ -10,7 +10,7 @@ import { MediaError } from '../lib/media.mjs';
 import { quoteSpec, createProposal, beginJob, runImageJob, startVideoJob } from '../lib/jobs.mjs';
 import { MARGIN_E6, OFFER, freshDb, user, fakeTg, fakeMedia, imageSpec, videoSpec } from './fixtures.mjs';
 
-const NO_KEY = "no operator key can serve 'happyhorse-1.1-i2v' right now — try again later";
+const NO_KEY = "no operator key can serve 'grok-imagine-video-1.5-lite' right now — try again later";
 const begin = (db, spec) => {
   const p = createProposal(db, 7, spec, quoteSpec(OFFER[spec.model], spec, MARGIN_E6)).proposal;
   const b = beginJob(db, { chatId: 7, proposalId: p.id, offer: OFFER, marginE6: MARGIN_E6 });

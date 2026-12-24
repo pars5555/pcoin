@@ -160,7 +160,7 @@ test('an inviter who is gone voids the invite instead of paying nobody', () => {
 });
 
 test('the gift and invite amounts are bounded: a typo cannot hand out a fortune', () => {
-  const check = (over) => settingsProblems({ ...SETTINGS, ...over }, { offer: OFFER, chatChoices: ['mimo-v2.5'] });
+  const check = (over) => settingsProblems({ ...SETTINGS, ...over }, { offer: OFFER, chatChoices: [SETTINGS.chatModel, ...SETTINGS.userChatModels] });
   assert.deepEqual(check({}), [], 'the defaults are valid');
   assert.equal(SETTINGS.giftUsd, 3);
   assert.equal(SETTINGS.inviteRewardUsd, 2);

@@ -59,6 +59,16 @@ test('more coins at the same tx count is still touched', () => {
   assert.equal(t.touched, true);
 });
 
+test('a payment outside a block IS touched, although no total has moved', () => {
+  const prev = { txCount: 10, received: 50876149821 };
+  const e = entry();
+  e.balance.unconfirmed = { known: true, tx_count: 1, utxo_count: 1, receiving_sat: 500000000 };
+  assert.deepEqual(addressTouched(e, prev), { touched: true, reason: 'a payment outside a block', txCount: 10, received: 50876149821 });
+  // The explorer cannot see them now: the totals decide.
+  e.balance.unconfirmed = { known: false, tx_count: null };
+  assert.equal(addressTouched(e, prev).touched, false);
+});
+
 test('no previous observation means touched -- unknown is not "no"', () => {
   const t = addressTouched(entry(), null);
   assert.equal(t.touched, true);

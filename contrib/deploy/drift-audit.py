@@ -102,7 +102,8 @@ DEPLOYMENTS = {
     # @PcoinAiBot's BUILD CONTEXT: the bot and its watcher run from an image
     # built out of this directory, so a drift here ships on the next rebuild.
     "pcnaibot": ("contrib/pcnaibot", "/opt/pcnaibot", "~/.ssh/id_ed25519",
-                 ["*.mjs", "lib/*.mjs", "migrations/*.sql", "Dockerfile", "package.json", "package-lock.json"]),
+                 ["*.mjs", "lib/*.mjs", "lib/locales/*.mjs", "lib/vendor/*.mjs", "migrations/*.sql",
+                  "heartbeat-check.sh", "Dockerfile", "package.json", "package-lock.json"]),
     # What signs with the keeper's key. deploy.py is imported by the keeper and by
     # the watchers; bsctx.py is the rule that one payment is only ever paid once.
     "wpcn": ("contrib/wpcn", "/opt/wpcn", "~/.ssh/id_ed25519", ["deploy.py", "bsctx.py"]),

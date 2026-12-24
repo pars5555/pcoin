@@ -237,8 +237,9 @@ export function corroboratorIndependence({ apiUrl, publicUrl }, corroborateUrl) 
   return { independent: true };
 }
 
-// "Touched" is detected on lifetime.tx_count and lifetime.received_sat ONLY.
-// Both are monotonic for a rail that never spends.
+// "Touched" is detected on lifetime.tx_count and lifetime.received_sat, and on
+// a payment waiting outside a block (unconfirmed.tx_count). Both totals are
+// monotonic for a rail that never spends.
 //
 // DO NOT diff mature_sat or spendable_sat:
 //   * a COINBASE deposit lands in immature_sat, not mature_sat/spendable_sat --
@@ -286,6 +287,10 @@ export function addressTouched(entry, previous) {
   if (!previous) return { touched: true, reason: 'no previous observation', txCount, received };
   if (txCount !== previous.txCount || received !== previous.received) {
     return { touched: true, reason: 'lifetime moved', txCount, received };
+  }
+  // A payment outside a block moves neither: the user would hear of it only when it is in one.
+  if (entry.balance?.unconfirmed?.tx_count > 0) {
+    return { touched: true, reason: 'a payment outside a block', txCount, received };
   }
   return { touched: false, txCount, received };
 }

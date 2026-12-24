@@ -16,11 +16,12 @@
 //    confusing chat, so on an unknown outcome we ASK rather than silently
 //    re-answer.
 
-import { log, errFields } from './log.mjs';
+import { log } from './log.mjs';
 
 // Telegram counts text in UTF-16 CODE UNITS, after the markup is parsed.
 export const TEXT_LIMIT = 4096;
 export const CAPTION_LIMIT = 1024;
+// Where a text that needs more than one message is cut.
 const SPLIT_TARGET = 3500;
 
 export function escapeHtml(s) {
@@ -30,56 +31,93 @@ export function escapeHtml(s) {
     .replace(/>/g, '&gt;');
 }
 
-// Length as Telegram counts it: UTF-16 code units of the text with HTML tags
-// removed and entities resolved. Every emoji is TWO units.
-export function telegramLength(html) {
-  const withoutTags = String(html).replace(/<[^>]*>/g, '');
-  const resolved = withoutTags
+// The text a reader sees: without the markup.
+export function plainText(html) {
+  return String(html)
+    .replace(/<[^>]*>/g, '')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"')
     .replace(/&amp;/g, '&');
-  return resolved.length; // JS string length IS UTF-16 code units
 }
 
-// Split at paragraph or code-fence boundaries, never mid-entity.
-export function splitMessage(html, target = SPLIT_TARGET) {
+// Its length as Telegram counts it: UTF-16 code units, which is what JS counts too. Every emoji is TWO.
+export const telegramLength = (html) => plainText(html).length;
+
+// Split a long answer into messages that each stand on their own: a tag that is open at the cut is closed
+// there and opened again in the next part. (Until 2026-12-24 it was not, so Telegram refused every part of
+// a long code block and the answer arrived as plain text.)
+//
+// The cut goes after a blank line when that is past the middle, else at the end of a line, else after a
+// space, else where it must -- never inside a tag, an entity or an emoji.
+const PIECE = /<[^>]*>|&(?:lt|gt|quot|amp|#\d+|#x[\da-f]+);|[\s\S]/giu;
+
+export function splitMessage(html, target = telegramLength(html) <= TEXT_LIMIT ? TEXT_LIMIT : SPLIT_TARGET) {
   if (telegramLength(html) <= target) return [html];
 
   const parts = [];
-  let buf = '';
-  let inPre = false;
+  let open = [];              // the tags open now, outermost first: { name, tag }
+  let head = [];              // those already open where this part begins
+  let body = '';              // this part, without them
+  let len = 0;                // its length as Telegram counts it
+  let blank = true;           // is the line so far empty?
+  let cuts = {};              // the last good places to cut: { paragraph, line, space }
 
-  const flush = () => {
-    if (buf.trim() !== '') parts.push(buf.replace(/\n+$/, ''));
-    buf = '';
+  const here = () => ({ at: body.length, len, open: [...open] });
+  const add = (upTo, ends) => {
+    let part = head.map((t) => t.tag).join('') + body.slice(0, upTo).replace(/^\n+|\s+$/g, '')
+      + [...ends].reverse().map((t) => `</${t.name}>`).join('');
+    for (let before = null; before !== part;) { before = part; part = part.replace(/<([a-z][\w-]*)(?:\s[^>]*)?><\/\1>/gi, ''); }
+    if (plainText(part).trim() !== '') parts.push(part);
+  };
+  const cut = () => {
+    const { paragraph, line, space } = cuts;
+    const best = paragraph?.len > target / 2 ? paragraph : line?.len > target / 3 ? line : space ?? line ?? here();
+    add(best.at, best.open);
+    head = best.open;
+    body = body.slice(best.at);
+    len -= best.len;
+    const later = (c) => (c && c.at > best.at ? { ...c, at: c.at - best.at, len: c.len - best.len } : undefined);
+    cuts = { paragraph: later(paragraph), line: later(line), space: later(space) };
   };
 
-  for (const line of String(html).split('\n')) {
-    if (/<\/?pre>/.test(line)) inPre = !inPre;
-    const candidate = buf === '' ? line : `${buf}\n${line}`;
-    if (telegramLength(candidate) > target && buf !== '' && !inPre) {
-      flush();
-      buf = line;
-    } else {
-      buf = candidate;
+  for (const piece of String(html).match(PIECE) ?? []) {
+    if (piece.length > 1 && piece[0] === '<') {
+      const name = /^<\/?([a-z][\w-]*)/i.exec(piece)?.[1]?.toLowerCase();
+      if (name && piece[1] === '/') {
+        const i = open.findLastIndex((t) => t.name === name);
+        if (i >= 0) open = open.filter((_, k) => k !== i);
+      } else if (name) open = [...open, { name, tag: piece }];
+      body += piece;
+      continue;
     }
+    const n = piece[0] === '&' && piece.length > 1 ? 1 : piece.length;
+    while (len > 0 && len + n > target) cut();
+    body += piece;
+    len += n;
+    if (piece === '\n') {
+      cuts[blank ? 'paragraph' : 'line'] = here();
+      blank = true;
+    } else if (/\s/.test(piece)) cuts.space = here();
+    else blank = false;
   }
-  flush();
+  add(body.length, open);
+  return parts;
+}
 
-  // A single line longer than the target still has to go somewhere. Hard-split
-  // it, but only outside markup.
-  const out = [];
-  for (const p of parts) {
-    if (telegramLength(p) <= TEXT_LIMIT) { out.push(p); continue; }
-    let rest = p;
-    while (telegramLength(rest) > TEXT_LIMIT) {
-      out.push(rest.slice(0, TEXT_LIMIT - 20));
-      rest = rest.slice(TEXT_LIMIT - 20);
-    }
-    if (rest !== '') out.push(rest);
-  }
-  return out;
+// Tries once more: after "too many messages" when Telegram says (unless that is more than a minute), after trouble on
+// its side (5xx) or on the line in a moment. Then nobody knows whether it arrived; the same words twice do no harm, an
+// answer or a card that never comes does.
+const TROUBLE_MS = 2000;
+const LONGEST_WAIT_S = 60;
+export async function sendPatiently(tg, chatId, html, extra = {}) {
+  const res = await tg.sendMessage(chatId, html, extra);
+  let ms = null;
+  if (res.rateLimited) ms = Number.isFinite(res.retryAfter) && res.retryAfter <= LONGEST_WAIT_S ? (res.retryAfter + 1) * 1000 : null;
+  else if (res.unknown || Number(res.errorCode) >= 500) ms = TROUBLE_MS;
+  if (ms === null) return res;
+  await new Promise((r) => setTimeout(r, ms));
+  return tg.sendMessage(chatId, html, extra);
 }
 
 export class TelegramClient {
@@ -119,7 +157,7 @@ export class TelegramClient {
       }
       if (!body || typeof body !== 'object') {
         // We got a response we cannot read. UNKNOWN.
-        return { ok: false, unknown: true, description: `unreadable body (HTTP ${res.status})` };
+        return { ok: false, unknown: true, description: `unreadable body (HTTP ${res.status})`, errorCode: res.status };
       }
       if (body.ok !== true) {
         // Telegram answered and said no. That is a FACT, not an unknown.
@@ -148,7 +186,7 @@ export class TelegramClient {
 
     if (!res.unknown && /can't parse entities|unsupported start tag|can not parse/i.test(res.description || '')) {
       log.warn('telegram: entity parse failed, resending as plain text', { desc: res.description });
-      const plain = String(html).replace(/<[^>]*>/g, '');
+      const plain = plainText(html);
       return this.call('sendMessage', {
         chat_id: chatId,
         text: plain,
@@ -166,30 +204,11 @@ export class TelegramClient {
     const parts = splitMessage(html);
     const results = [];
     for (const p of parts) {
-      let res = await this.sendMessage(chatId, p, extra);
-      if (res.rateLimited && Number.isFinite(res.retryAfter)) {
-        await new Promise((r) => setTimeout(r, (res.retryAfter + 1) * 1000));
-        res = await this.sendMessage(chatId, p, extra);
-      }
+      const res = await sendPatiently(this, chatId, p, extra);
       results.push(res);
-      if (!res.ok) break;
+      if (!res.ok && !res.unknown) break;
     }
     return results;
-  }
-
-  // Telegram's typing indicator expires after 5s. Re-send every 4s for the life
-  // of the call: a 60s silent wait reads as a dead bot and produces a second
-  // message -- which, without the claim-before-work rule, is a second PAID turn.
-  typingKeepalive(chatId) {
-    let stopped = false;
-    const tick = async () => {
-      if (stopped) return;
-      try { await this.call('sendChatAction', { chat_id: chatId, action: 'typing' }, { timeoutMs: 8000 }); }
-      catch (e) { log.debug('typing failed', errFields(e)); }
-    };
-    tick();
-    const h = setInterval(tick, 4000);
-    return () => { stopped = true; clearInterval(h); };
   }
 
   // A photo with a caption. Telegram caps a CAPTION at 1024 characters where a

@@ -33,7 +33,7 @@ ExecStart=/usr/bin/docker run --rm --name pcnaibot \
     --network host \
     --read-only \
     --tmpfs /tmp:rw,noexec,nosuid,size=32m \
-    --memory 512m --memory-swap 512m \
+    --memory 1g --memory-swap 1g \
     --pids-limit 256 \
     --security-opt no-new-privileges \
     --cap-drop ALL \

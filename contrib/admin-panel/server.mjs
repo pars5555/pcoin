@@ -1190,9 +1190,9 @@ async function handle(req, res) {
     return send(res, 200, shell2('reserve-moves', 'Reserve moves', reserveMovesPage({ base: BASE, result })));
   }
 
-  // @PcoinAiBot, the picture & video studio: users and hand credits, and one sub-page each for the
-  // chat agent, pictures & video, and payments & Stars -- all through the bot's loopback admin API.
-  // Money (a credit, a Stars refund) takes the authenticator code, once.
+  // @PcoinAiBot, an AI chat that also makes and changes pictures and videos: users and hand credits, and one
+  // sub-page each for the chat agent, pictures & video, payments & Stars, and gifts & invites -- all through the
+  // bot's loopback admin API. Money (a credit, a refund, the Stars packages, the gifts) takes the authenticator code.
   if (sub === '/pcnaibot' || sub.startsWith('/pcnaibot/')) {
     const section = sub === '/pcnaibot' ? '' : sub.slice('/pcnaibot/'.length);
     const found = PCNAIBOT_SECTIONS.find(([slug]) => slug === section);

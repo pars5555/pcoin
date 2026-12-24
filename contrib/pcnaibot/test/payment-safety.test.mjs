@@ -17,7 +17,7 @@ import { reserve, InsufficientFunds } from '../lib/billing.mjs';
 import { openAccount, payInviteReward, usdToMicro, giftsToday } from '../lib/rewards.mjs';
 import { STATE, FINAL_STATES, CHECK_MAX_AGE_SEC, CHECKS_PER_CHAT, recordCheck, noteCheck, dueChecks } from '../lib/wpcn.mjs';
 import { creditThenClaim, PAYMENT_QUICK_TRIES, parkPayment, parkedCount, retryParked } from '../lib/updates.mjs';
-import { turnQueue } from '../lib/turns.mjs';
+import { turnQueue, limiter } from '../lib/turns.mjs';
 import { DEFAULT_SETTINGS } from '../lib/settings.mjs';
 import { freshDb, paidVideo } from './fixtures.mjs';
 
@@ -93,10 +93,12 @@ test('a full set of slots queues the next turn instead of holding the poll loop'
   const q = turnQueue(2);
   let releaseA;
   let releaseB;
-  q.track(new Promise((r) => { releaseA = r; }));   // a button's background work
+  let releaseC;
+  q.track(new Promise((r) => { releaseC = r; }));   // an answer being written, or a button's work: no slot
+  q.submit(() => new Promise((r) => { releaseA = r; }));
   q.submit(() => new Promise((r) => { releaseB = r; }));
   await new Promise((r) => setImmediate(r));
-  assert.equal(q.running.size, 2, 'both slots taken');
+  assert.equal(q.running.size, 3, 'both slots taken; all three are waited for by a shutdown');
 
   const started = [];
   const t0 = Date.now();
@@ -111,6 +113,7 @@ test('a full set of slots queues the next turn instead of holding the poll loop'
   assert.deepEqual(started, ['c', 'd'], 'in arrival order, as slots free up');
   assert.equal(q.waiting.length, 0);
   releaseB();
+  releaseC();
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(q.running.size, 0);
 
@@ -118,6 +121,26 @@ test('a full set of slots queues the next turn instead of holding the poll loop'
   q.submit(async () => { throw new Error('boom'); });
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(q.running.size, 0);
+});
+
+test('answers have a ceiling of their own: at most so many at once, in the order they came', async () => {
+  const writing = limiter(2);
+  const go = [];
+  const began = [];
+  const one = (n) => writing(() => { began.push(n); return new Promise((r) => { go[n] = r; }); });
+  const all = [1, 2, 3, 4].map(one);
+  const soon = () => new Promise((r) => setTimeout(r, 5));
+  await soon();
+  assert.deepEqual(began, [1, 2]);
+  go[2]('two');
+  assert.equal(await all[1], 'two', 'what it returns comes back');
+  await soon();
+  assert.deepEqual(began, [1, 2, 3]);
+  await assert.rejects(Promise.all([writing(async () => { throw new Error('boom'); }), go[1](), go[3]()]), /boom/);
+  await soon();
+  assert.deepEqual(began, [1, 2, 3, 4]);
+  go[4]();
+  assert.equal(await writing(async () => 'free again'), 'free again', 'one that throws gives its place back too');
 });
 
 // ---- Stars: refunds ----------------------------------------------------------------------------

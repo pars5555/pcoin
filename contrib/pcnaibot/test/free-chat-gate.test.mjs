@@ -1,5 +1,7 @@
 // The free chat's limits against the gateway's rate-limit header, and who the daily budget is for.
 //
+// Since 2026-12-23 a user may also choose a paid model; its answers are not ours to limit (last test).
+//
 // Pinned (found 2026-12-22): the client read the header as Number(headers.get(...)), and
 // Number(null) is 0 -- so ONE reply without it (a proxy's error page while the gateway restarts)
 // read as "no calls left", below the floor of 30. Every chat was then refused, a refused chat makes
@@ -143,4 +145,17 @@ test('within the budget a gift-only account chats like everybody else', () => {
   const db = freshDb({ chats: [] });
   openAccount(db, { chatId: 100, model: 'studio', giftMicro: usdToMicro(3) });
   assert.equal(chatGate(db, 100, { perHour: 99, dailyBudget: 5, balanceMicro: 3_000_000 }).ok, true);
+});
+
+test('an answer the user pays for is not limited and not counted -- only the gateway\'s own limit stops it', () => {
+  const db = freshDb({ chats: [7, 8] });
+  const paid = (over = {}) => chatGate(db, 7, { perHour: 2, dailyBudget: 1, balanceMicro: 1, rateRemaining: 500, rlFloor: FLOOR, paid: true, ...over });
+  for (let i = 0; i < 5; i++) assert.deepEqual(paid(), { ok: true });
+  assert.match(paid({ rateRemaining: 3 }).refuse, /busy/);
+
+  // Those five used up nothing: both free messages of this hour and the one of the day are still there.
+  const free = (chatId) => chatGate(db, chatId, { perHour: 2, dailyBudget: 1, balanceMicro: 0 });
+  assert.equal(free(7).ok, true);
+  assert.equal(free(8).why, 'resting');
+  assert.deepEqual(paid(), { ok: true }, 'and a paid model still answers when the free one rests');
 });

@@ -1,313 +1,169 @@
 # /etc/pcoin/pcnaibot.conf -- mode 0640 root:pcnaibot
 #
-# 0640, NOT 0600 root:root: the process runs as `pcnaibot` and reads this file
-# ITSELF, rather than having systemd inject it through EnvironmentFile=. That is
-# deliberate. This bot accepts arbitrary text from strangers and makes outbound
-# calls with `Authorization: Bearer`; putting three credentials in its
-# `process.env` means one `console.error(err)` on a fetch rejection, one crash
-# dump or one /proc/self/environ read leaks them. This project has had five
-# credentials leak into transcripts already.
+# What the two processes, the bot and the watcher, need to run. Models, prices, limits, Stars packages and
+# gifts are not here: the owner sets those on admin.pc.am -> PcoinAiBot.
 #
-# Do NOT add any of this to /etc/pcoin/alert.conf -- that file is sourced by
-# scripts that post publicly.
+# 0640, NOT 0600 root:root: the processes run as `pcnaibot` and read this file THEMSELVES, rather than having
+# systemd inject it through EnvironmentFile=. That is deliberate. An environment is easily printed together
+# with something else, and the bot talks to strangers all day.
 #
-# Format: KEY=value, one per line. # starts a comment. Values are NOT shell-
-# expanded and are not quoted-stripped beyond one matching pair of quotes.
+# Do NOT add any of this to the config of the alert scripts: some of those post publicly.
+#
+# Format: KEY=value, one per line. Values are NOT shell-expanded; one matching pair of quotes around a value
+# is removed. A line that starts with # is a comment. A # AFTER a value is part of that value, so a comment
+# always needs a line of its own.
+#
+# A line that is missing counts as it stands here, unless its comment says otherwise. TELEGRAM_TOKEN,
+# OONACODE_KEY and DB_PATH must be there.
 
 # ---- secrets -------------------------------------------------------------
-# Telegram bot token from BotFather for @PcoinAiBot.
+# A value that still begins with REPLACE counts as missing.
+#
+# Telegram bot token from BotFather for @PcoinAiBot. The watcher needs it too: it tells people that their
+# deposit has arrived.
 TELEGRAM_TOKEN=REPLACE - BotFather token, shape 1234567890:AA...
 
 # OonaCode gateway API key. Sent as `x-api-key`.
 OONACODE_KEY=REPLACE - OonaCode API key
 
-# wpcn-pay project bearer. Leave as REPLACE while WPCN_ENABLED=0 (D3).
-WPCN_PAY_TOKEN=REPLACE - only when D3a is resolved and verified
+# This service's own bearer token at the wPCN verifier (contrib/wpcn-pay). wPCN needs it and WPCN_ENABLED.
+WPCN_PAY_TOKEN=REPLACE - bearer token of the wPCN verifier
 
 # ---- identity ------------------------------------------------------------
+# What this rail is called in WATCHER_LOG.
 RAIL_NAME=pcnaibot
-BOT_USERNAME=PcoinAiBot
 
 # ---- storage -------------------------------------------------------------
+# The bot keeps a folder `results` beside the database, for pictures that have no address of their own.
+#
+# The deposit addresses are in the database too. ONLY (index, address) pairs ever reach the server, imported
+# by hand -- never the account xpub, never a child private key. Derived offline at m/84'/9444'/0'.
 DB_PATH=/var/lib/pcnaibot/pcnaibot.db
-# The derived (index, address) pool. ONLY this list is on the server -- never the
-# account xpub, never a child private key. Derived offline at m/84'/9444'/0'.
-ADDRESS_POOL_FILE=/var/lib/pcnaibot/pcnaibot-pool-1000-2999.txt
+# The watcher's heartbeat and the bot's. heartbeat-check.sh reads both (WATCH_HB, BOT_HB) and the deposit
+# monitor the first: a path changed here has to be changed there as well.
 HEARTBEAT_FILE=/var/lib/pcnaibot/heartbeat.json
+BOT_HEARTBEAT_FILE=/var/lib/pcnaibot/bot-heartbeat.json
+# A real file, not the journal: the deposit monitor reads it.
 WATCHER_LOG=/var/log/pcnaibot/watcher.log
 
 # ---- money ---------------------------------------------------------------
-# Margin applied to the `oonacode` provider's own RETAIL inputPricePerM /
-# outputPricePerM in /api/registry. NOT to any vendor list price and NOT to the
-# SDK bundle's numbers -- those are `cost`, and the gap is 1.2x. See D2.
+# Margin applied to OonaCode's own RETAIL prices in /v1/models: pictures, videos and the paid chat models. NOT
+# to any vendor list price. Only the default: what the admin sets on admin.pc.am -> PcoinAiBot wins.
 MARGIN=3.0
+# Confirmations before a PCN deposit is credited, and before a freshly mined one is.
 MIN_CONF=3
 MIN_CONF_COINBASE=100
-# Consensus floor: below 2800 difficulty was frozen under the legacy retarget,
-# so those blocks stay cheap to rewrite forever.
+# Consensus floor: below 2800 difficulty was frozen under the legacy retarget, so those blocks stay cheap to
+# rewrite forever.
 MIN_BLOCK_HEIGHT=2800
+# In whole PCN. A smaller deposit is kept for the user and added to their next one.
 MIN_DEPOSIT_PCN=1
+# The minimum that the deposit screen suggests.
 PUBLISHED_MIN_USD=5
-# One-off grant on /start, in its own column, never fungible with paid balance.
-#
-# SET TO 0 AND OFF. It was designed to be spendable only on models whose registry
-# price is 0 -- but those models are free to the customer anyway, so the grant
-# had nothing to buy, was never actually spent by any code path, and /start was
-# promising a benefit that did not exist. If a real trial credit is wanted later
-# it should be spendable on PAID models, which is a different feature with a
-# different abuse profile (a fungible $0.10 is one expensive turn, and Telegram
-# accounts are free).
-GRANT_MICRO_USD=0
+# PCN deposits credited in 30 days, per user and for everybody. The deposit screen shows a user what is left. A
+# deposit that goes over a cap is credited all the same, and flagged: the coins are ours by then.
 CAP_30D_USD_PER_USER=2000
 CAP_30D_USD_GLOBAL=20000
-# Deposits at or above this USD value need a second, independent source.
+# Deposits at or above this USD value need a second, independent source: EXPLORER_CORROBORATE_URL.
 CORROBORATE_ABOVE_USD=250
 
 # ---- rate oracle ---------------------------------------------------------
 PRICE_URL=https://price.pc.am
-# Three independent clocks, three independent bounds. Reusing one bound for two
-# of them means tightening one destroys the other.
-RATE_MAX_STATE_AGE_S=900
+# How old, in seconds, a rate may be. price.pc.am sends one age, `ageSeconds`, and RATE_MAX_LADDER_AGE_S is its
+# limit. The other two belong to the longer answer that it used to send, and are checked where an answer still
+# has those fields.
 RATE_MAX_LADDER_AGE_S=900
+RATE_MAX_STATE_AGE_S=900
 RATE_MAX_POOL_AGE_S=900
+# How long the last good rate may be used while price.pc.am cannot be reached.
 RATE_CACHE_MAX_AGE_S=21600
+# A rate this many times higher or lower than the last accepted one is refused.
 RATE_MAX_JUMP_FACTOR=10
 
 # ---- explorer ------------------------------------------------------------
 # The PUBLIC explorer: the link a user is shown. Never a loopback address.
 EXPLORER_URL=https://explorer.pc.am
-# Where the watcher's API READS go. Unset = EXPLORER_URL. On 178.105.3.51, the
-# host that IS explorer.pc.am, set it to the local explorer: the containers run
-# --network host, so this skips Cloudflare and the rate-limit bucket that every
-# process on the box shares when it reads the public name. http(s) only; any
-# other value stops the watcher at startup.
+# Where the watcher's API READS go. Unset = EXPLORER_URL. On the host that IS explorer.pc.am, set it to the
+# local explorer: the containers run --network host, so this skips Cloudflare and the rate-limit bucket that
+# every process on the box shares when it reads the public name. http(s) only; any other value stops the
+# watcher at startup.
 #EXPLORER_API_URL=http://127.0.0.1:8080
-# D11: must be a DIFFERENT HOST from both explorer URLs' hosts and the OonaCode
-# gateway's host, or one outage is two failures. explorer2.pc.am is
-# 178.105.178.27 and is recorded in servers.md as "corroboration source only".
-# Compared by HOSTNAME, never by string: HTTPS://, :443, //api and a trailing
-# dot all slip past a string compare and make the oracle corroborate itself.
+# The second source for large deposits. It must be a DIFFERENT HOST from the two above, or one outage is two
+# failures; one on the same host is not used. Unset = there is none, and a large deposit waits for a person.
 EXPLORER_CORROBORATE_URL=https://explorer2.pc.am
-# Per-tick HTTP request budget. Reads through the public name are limited to
-# 20/s, burst 60, per client address -- and every process on this host that
-# uses the public name is ONE client (the host's own address).
+# Per-tick HTTP request budget. Reads through the public name are limited to 20/s, burst 60, per client
+# address -- and every process on this host that uses the public name is ONE client (the host's own address).
 EXPLORER_REQ_BUDGET=40
-WATCH_POLL_SECONDS=60
 
 # ---- provider ------------------------------------------------------------
-# The DIRECT ORIGIN. The apex oonacode.oonak.ai is Cloudflare-proxied and cuts at
-# ~100s with an HTML 524 while the gateway keeps generating; `api.` is Apache on
-# the origin with `timeout=660`. openapi.json's `servers` names the apex, which is
-# what an SDK default picks. Pin it here; never let a client library choose.
+# The DIRECT ORIGIN. The apex oonacode.oonak.ai is Cloudflare-proxied and cuts at ~100s with an HTML 524 while
+# the gateway keeps generating; `api.` is Apache on the origin with `timeout=660`. openapi.json's `servers`
+# names the apex, which is what an SDK default picks. Pin it here; never let a client library choose.
 OONACODE_BASE=https://api.oonacode.oonak.ai
-OONACODE_REGISTRY_URL=https://api.oonacode.oonak.ai/api/registry
-# PROBE-VERIFIED 2026-09-11 with a real API key. Every id here was confirmed
-# callable AND confirmed to honour max_tokens. Three exclusions are load-bearing:
-#   * claude-opus-5 / claude-sonnet-5 / claude-haiku-4-5 are SUBSCRIPTION-ONLY
-#     and refuse an API key, even though /v1/models lists all three as reachable.
-#     The build brief's D9 named claude-sonnet-5; it cannot work.
-#   * the six TIERED models (grok-4.6/4.5/4.3/build-0.1, qwen3.7-plus,
-#     qwen3.6-flash) publish the HIGH tier, so a flat per-M price over-charges
-#     an ordinary chat turn 2-4.8x.
-#   * qwen3.7-max IGNORES max_tokens -- 9,085 output tokens against a cap of 32,
-#     a 284x overrun, while still reporting stop_reason "max_tokens".
-# The startup probe re-checks all of this and refuses to sell anything failing it.
-MODEL_ALLOWLIST=mimo-v2.5,mimo-v2.6-flash,glm-5.3-flash,gpt-5-mini,qwen3.8-flash,deepseek-v4-flash,deepseek-v4.1-flash,gpt-5,glm-5.3,qwen3.8-max,deepseek-v4-pro
-
-# WHAT THE CUSTOMER PAYS, which is a different question from what a model costs
-# us. Two pool models are priced 0/0 because the vendor gives that tier away;
-# that is a fact about our cost, not about what the service is worth.
-#
-# PRICE_MIRROR bills a zero-cost model at the LIVE registry price of a named
-# sibling. Deriving it from the feed rather than writing a number here is the
-# point: a hardcoded rate is how 3dmodels credited a batch at one fifteenth of
-# value, and a mirrored price follows the vendor automatically.
-#
-# EMPTY now. It existed for mimo-v2.5:free, which the AGENT API refuses --
-# /v1/models lists it, an agent run answers "unknown model". Every model we sell
-# now has a real price of its own.
-PRICE_MIRROR=
-#
-# The models that are free TO THE CUSTOMER. An ALLOW-LIST, so a model is
-# billable unless it is named here -- the safe direction, because the failure
-# mode of the opposite default is giving work away silently.
-#
-# EMPTY: every model is billed. nvidia/nemotron-3-super-120b-a12b was the one
-# free entry and was removed on request.
-FREE_TO_USER=
-DEFAULT_MODEL=mimo-v2.5
-# Our own cap, not the gateway's. Protects the shared box that also runs seed 4,
-# checker.pc.am and the CRM -- see 4.1.
-MAX_CONCURRENT_UPSTREAM=4
-UPSTREAM_IDLE_TIMEOUT_MS=120000
+# Chat calls to the gateway at once; unset = 4. Our own cap, not the gateway's: one paid answer can hold a
+# place for minutes, so it must not be far below MAX_CONCURRENT_TURNS. Pictures, videos and voice messages are
+# not counted here.
+MAX_CONCURRENT_UPSTREAM=12
+# How long to wait for an answer. It comes in one piece, so nothing arrives until it is finished, and a long
+# one from a strong model takes minutes.
+UPSTREAM_IDLE_TIMEOUT_MS=240000
 UPSTREAM_CONNECT_TIMEOUT_MS=10000
+# Money held for an answer or a picture whose end was never seen goes back to the user after this long. A video
+# that is still being made keeps its hold.
 RESERVATION_AGE_OUT_MINUTES=60
-HOUSE_INPUT_TOKEN_CAP=16000
-FREE_TURNS_PER_HOUR=10
+# When the gateway says that fewer calls than this are left, the chat answers "busy" for a minute.
 RATELIMIT_REMAINING_FLOOR=30
-# OonaCode's media model list is read when someone uses the bot (a message or a tap) and the kept
-# one is older than MEDIA_FRESH_SECONDS -- never on a timer (2026-10-01). A slow read never holds a
-# tap up longer than MEDIA_FRESH_WAIT_MS; the kept list is used meanwhile. (REGISTRY_REFRESH_SECONDS
-# is no longer read.)
+# OonaCode's model list (chat, picture and video, with prices) is read when someone uses the bot (a message or
+# a tap) and the kept one is older than MEDIA_FRESH_SECONDS -- never on a timer. A slow read never holds a tap
+# up longer than MEDIA_FRESH_WAIT_MS; the kept list is used meanwhile. A list older than
+# REGISTRY_MAX_AGE_SECONDS sells nothing: a price nobody knows is not charged.
 MEDIA_FRESH_SECONDS=300
 MEDIA_FRESH_WAIT_MS=4000
 REGISTRY_MAX_AGE_SECONDS=21600
 
+# Short-lived links by which the video service fetches a clip that a user wants changed or made longer, when
+# the clip is too big to send with the request and no longer at the service (lib/clip-links.mjs).
+# CLIP_LINK_BASE is the public https address, CLIP_LINK_PORT the port on 127.0.0.1 that our web server passes
+# it on to. The address is made of random names, holds one clip for at most 20 minutes, and lists nothing.
+# Either one unset = off: such a clip is refused before anything is charged, everything else works.
+CLIP_LINK_BASE=
+CLIP_LINK_PORT=
+
 # ---- surface -------------------------------------------------------------
-# EMPTY until the 0.5 launch gate is complete and evidenced. Comma-separated
-# chat ids. Empty string = the bot answers nobody.
-ALLOWLIST_CHAT_IDS=
-ADMIN_CHAT_IDS=
-# 1 = answer EVERYBODY, and ALLOWLIST_CHAT_IDS no longer gates. Opened 2026-09-24.
+# 1 = answer EVERYBODY. 0 = only the chat ids in the two lists below, and with both of them empty, nobody.
 OPEN_TO_ALL=0
-# admin.pc.am's "PcoinAiBot users" page (list users, credit a balance) calls a
-# listener on 127.0.0.1:ADMIN_API_PORT with this bearer token. The same token
-# goes in /opt/pcoin-admin/upstream.json as "pcnaibot": {"url","token"}. Unset
-# or shorter than 32 characters = the listener does not start.
+# Comma-separated chat ids.
+ALLOWLIST_CHAT_IDS=
+# The people who run the bot. They get the alerts and the messages that begin with SUPPORT, and have /stats.
+ADMIN_CHAT_IDS=
+# The bot's pages on admin.pc.am call a listener on 127.0.0.1:ADMIN_API_PORT with this bearer token. The same
+# token goes into the panel's upstream.json as "pcnaibot": {"url","token"}. Unset or shorter than 32
+# characters = the listener does not start.
 ADMIN_API_TOKEN=
 ADMIN_API_PORT=8797
-# wPCN. ENABLED as of 2026-09-11: the shared verifier now credits from
-# serviceRate (not the ladder `price`) AND bonusPercent is 0, so wPCN credits at
-# exact parity with PCN. That closes the arbitrage in both halves --
-#   this morning, bonus on the ladder price : +9.50% to wrap-and-pay
-#   after the rate fix, bonus still 10%     : +4.50%
-#   now                                     : -5.00%, i.e. wrapping to pay
-#                                             costs the wrap desk's own fee
-# Not reduced but INVERTED, which is right: there was never a reason anyone
-# should wrap in order to pay. The bot re-reads bonusPercent from /health on
-# every deposit screen and says whatever is true, and the credit path logs
-# loudly if it is ever non-zero again.
+# wPCN top-ups; unset = off. The shared verifier says where to pay, and credits one wPCN as one PCN.
 WPCN_ENABLED=1
 WPCN_PAY_URL=https://wpcnpay.pc.am
+# 0 = the watcher credits no PCN deposit. An `enabled` row in the database (table `kv`) wins over this line.
 ENABLED=1
 
-# ---- the HTTP API (users calling their balance from outside Telegram) -----
-# Loopback ONLY. It is fronted by the host's existing Caddy, which already
-# terminates TLS -- so this opens no port and needs no ufw change, exactly like
-# the bot's long polling.
-# The public URL Caddy maps to the above. Shown to users by /api. Leave unset to
-# disable key issuance entirely.
-# Per-key admission control, independent of money: a free-model call quotes $0,
-# so a balance check would admit it unconditionally.
-# Flat token allowance added to the counted/estimated input before quoting.
-# count_tokens under-counts by a per-model constant (measured: +5 on
-# glm-5.3-flash, +48 on mimo-v2.5:free), so without this the reservation is not
-# a ceiling and a settle can overrun onto the customer's balance.
-INPUT_SAFETY_TOKENS=128
-
-# ---- streaming -----------------------------------------------------------
-# Stream answers live into Telegram via sendMessageDraft (Bot API 9.3), with a
-# stop button (can_stop, Bot API 10.3).
-#
-# This is not cosmetic. `message_start` carries the EXACT input token count
-# BEFORE any output is generated, which is the only mechanism that STOPS a
-# mid-answer overrun instead of discovering it on the bill -- and a settle that
-# overruns is billed IN FULL and never clamped.
-#
-# Set to 0 to fall back to the non-streamed path (correct, just not live).
-STREAMING=1
-# Log level: debug makes a tick explain itself without a code change.
+# ---- running -------------------------------------------------------------
+# The watcher's log. debug makes a tick explain itself without a code change.
 LOG_LEVEL=info
-# Turns handled at once. The poll loop never awaits a turn -- if it did, a long
-# stream would block getUpdates and the stop button could never be delivered in
-# time. Per-user serialisation is separate (the busy_at lock).
-MAX_CONCURRENT_TURNS=8
+# Messages read at once, and as many answers written at once: two ceilings, so that a slow answer never holds
+# up a button, a screen or a payment. Unset = 8. Each chat's own messages stay in order.
+MAX_CONCURRENT_TURNS=24
 
-# ---- stop control + diagnostics ------------------------------------------
-# An inline Stop button on a real message, because a DRAFT CANNOT CARRY A
-# KEYBOARD (sendMessageDraft takes no reply_markup). It appears only after a
-# turn has run this long, so a fast answer never grows an extra bubble.
-# Telegram's own can_stop button rides on the draft and whether a client renders
-# it is outside our control, so this does not depend on it. /stop does the same
-# thing and always works.
-STOP_BUTTON_AFTER_MS=4000
-
-# DIAGNOSTIC ONLY -- appended to every text chunk received from the provider so
-# the delivered answer shows where the SSE frame boundaries fell. It is inserted
-# into what the customer READS, so leave it empty in normal operation. It is
-# added after the provider's token counts are taken and so can never affect
-# what anybody is billed.
-DEBUG_CHUNK_MARKER=
-
-# ---- answer length -------------------------------------------------------
-# max_tokens for a turn, capped further by the model's own limit.
+# ---- rebate on PCN deposits ----------------------------------------------
+# A part of what somebody pays in PCN, added to their balance as well. The watcher pays it; the bot's balance
+# and top-up screens name it only while it pays.
 #
-# This was hardcoded at 2048, which is about ONE MINUTE of output (mimo writes
-# ~741 tokens in 21s) -- so a long answer was arithmetically impossible however
-# well the streaming worked.
+# OFF unless BOTH REBATE_PPM and REBATE_FROM are set. Deposits credited from REBATE_FROM on qualify, so
+# switching it on never owes anything for earlier ones.
 #
-# max_tokens is the ONLY thing bounding the reservation, so raising it raises
-# what must be on the balance before a turn starts: at gpt-5's $36/1M output,
-# 8192 tokens reserves ~$0.29 up front. The settle returns whatever is unused.
-MAX_OUTPUT_TOKENS=8192
-# A reasoning model given less than this spends the whole allowance thinking and
-# returns nothing, billed in full. Measured at max_tokens=40: four of ten models
-# returned an empty answer.
-MIN_OUTPUT_TOKENS=1024
-# What to assume when the registry declares NO maxOutputTokens -- true for six
-# of the ten models we sell. Math.min() takes the smaller of this and the
-# configured cap, so a low value here silently becomes the REAL ceiling.
-# Probed 2026-09-11: all ten sellable models accept 32000.
-UNDECLARED_OUTPUT_CAP=32000
-
-# Allow a reservation to take the balance NEGATIVE.
-#
-# Off by default: a turn is refused unless the balance covers the worst case,
-# because max_tokens is the only thing bounding it. At a 32,000-token ceiling
-# that worst case is ~$1.15 on gpt-5, which locks out anyone holding less even
-# though a typical answer costs a fraction of a cent.
-#
-# ON, the balance must still be POSITIVE to start a turn -- so exposure is
-# bounded at one turn's ceiling per user, not unbounded. Telegram accounts are
-# free, so removing that second guard too would be an open tab for anybody.
-ALLOW_OVERDRAFT=1
-
-# ---- agentic mode --------------------------------------------------------
-# The agent API keeps the conversation, a workspace and a transcript on
-# OonaCode's side, addressed by a session id. Measured 2026-09-13: input tokens
-# across three runs in one session went 2374 -> 2393 -> 2415, so the history is
-# genuinely held there and is no longer re-sent.
-#
-# Two things to know before turning this on:
-#
-#  * IT COSTS 20-50x MORE PER SHORT TURN. The agent carries its own system
-#    prompt before the user's message: 2,374-13,260 input tokens for "say ok"
-#    against 14 on the plain API. That overhead is charged per run, and it
-#    varied 5x between sessions for identical requests, unexplained.
-#  * THE SANDBOX IS FLAKY. `agent_sandbox_failed` hit 5 of ~11 runs when
-#    measured, and a session whose run failed that way can stay poisoned
-#    forever -- so a failure REPLACES the session rather than retrying into it.
-#
-# It is opt-in per chat (/agent), not a global switch.
-AGENT_ENABLED=1
-# A SEPARATE KEY. A /v1/messages key is refused by the agent API with a clear
-# 403, and an agent key is refused by /v1/messages. Both are needed.
-OONACODE_AGENT_KEY=REPLACE - an OonaCode key of kind "agent"
-# Agentic steps one message may take. Reaching it is a SUCCESSFUL run that
-# stopped early, not a failure.
-# 30 is OonaCode's per-run maximum. 12 cut a logo off mid-fix (2026-09-24).
-AGENT_MAX_TURNS=30
-# Reasoning effort per model, sent on each run. Only gpt-5 and gpt-5-mini take one (probed
-# 2026-09-25); any other model listed here would be refused with a 400. low = much faster.
-AGENT_EFFORT=gpt-5-mini:low,gpt-5:low
-# The reservation ceiling for one run, in CREDITS (1000 credits = $1). There is
-# no max_tokens to derive a worst case from here, so it is declared; max_turns
-# is what actually bounds the run. Measured: a trivial run costs 1.1-2.7.
-AGENT_MAX_CREDITS_PER_RUN=400
-# How often to read OonaCode's session events (GET /v1/agent/events) and tell each chat when its
-# files were deleted after an idle hour or the chat ended after an idle day (lib/lifecycle.mjs).
-# Polled rather than pushed: a webhook would need a public door into this process.
-AGENT_EVENTS_POLL_SECONDS=60
-
-# ---------------------------------------------------------------------------
-# P3, the "10% back on PCN spent here" rebate.
-#
-# OFF unless BOTH REBATE_PPM and REBATE_FROM are set: ppm is the rate, and
-# REBATE_FROM is the unix time from which a credited deposit qualifies, so
-# switching it on can never retroactively owe everybody who ever paid.
-#
-# These used to be read from the environment only, which the unit does not
-# pass -- so the switch was unreachable and the advertised rebate paid nothing.
-# REBATE_PPM=100000        # 100000 ppm = 10%
-# REBATE_CAP_SAT=5000000000  # 50 PCN of rebate per person per calendar month
-# REBATE_FROM=0            # unix seconds; 0 means never
+# The part, in millionths: 100000 = 10%.
+#REBATE_PPM=100000
+# The most for one person in a calendar month, in units of 0.00000001 PCN: 5000000000 = 50 PCN, also when unset.
+#REBATE_CAP_SAT=5000000000
+# Unix time in seconds; 0 = never.
+#REBATE_FROM=0

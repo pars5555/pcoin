@@ -7,9 +7,9 @@
 // `started_at` (unix seconds) lets that script tell "no books check has completed since the bot
 // started, hours ago" from "the bot only just started" -- without it a check that never completes
 // reads 'pending' (or null) for ever and nothing alerts.
-// `failed_orders` (lib/failures.mjs) and `chat` are alerted on by the same script: a bot that polls
-// happily while every video fails, or while no chat model answers, is not a healthy one either.
-export function botHeartbeat({ processed, offset, inFlight, waiting, making, starsParked, starsBooks = null, failedOrders = null, chat = null, startedAt = null, stopping = false }) {
+// `failed_orders` (lib/failures.mjs), `chat` and `speech` (lib/voice.mjs) are alerted on by the same script: a bot
+// that polls happily while every video fails, or while no chat model answers, is not a healthy one either.
+export function botHeartbeat({ processed, offset, inFlight, waiting, making, starsParked, starsBooks = null, failedOrders = null, chat = null, speech = null, startedAt = null, stopping = false }) {
   const parked = Number(starsParked) || 0;
   return {
     ok: parked === 0,
@@ -22,6 +22,7 @@ export function botHeartbeat({ processed, offset, inFlight, waiting, making, sta
     stars_books: starsBooks,
     failed_orders: failedOrders,
     chat,
+    speech,
     started_at: startedAt,
     stopping,
     last_error: parked ? `${parked} Stars payment(s) parked, not credited` : null,

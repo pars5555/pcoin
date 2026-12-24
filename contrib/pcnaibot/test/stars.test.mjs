@@ -15,7 +15,7 @@ import {
 } from '../lib/stars.mjs';
 import { DEFAULT_SETTINGS, settingsProblems, mergeSettingsInput } from '../lib/settings.mjs';
 import { systemPrompt, buildRequest, DEFAULT_CHAT_PROMPT } from '../lib/studio.mjs';
-import { freshDb, fakeTg, user, OFFER, MARGIN_E6 } from './fixtures.mjs';
+import { freshDb, user, OFFER, MARGIN_E6 } from './fixtures.mjs';
 
 const S = { ...DEFAULT_SETTINGS };
 const tgWith = (answers = {}) => {
@@ -158,12 +158,13 @@ test('Telegram\'s books: received, matured past the 21-day hold, next unlock', a
 });
 
 test('settings: every section validated; a form becomes typed settings; reset returns to the built-in instructions', () => {
-  const ok = settingsProblems(DEFAULT_SETTINGS, { offer: OFFER, chatChoices: ['mimo-v2.5'] });
+  const chatChoices = [DEFAULT_SETTINGS.chatModel, ...DEFAULT_SETTINGS.userChatModels];
+  const ok = settingsProblems(DEFAULT_SETTINGS, { offer: OFFER, chatChoices });
   assert.deepEqual(ok, []);
   const bad = settingsProblems({ ...DEFAULT_SETTINGS, chatPerHour: 0, chatMaxChars: 5, historyMax: 1, margin: 0.5, cardTtlHours: 0,
-    starsPackages: [{ usd: 0.1, stars: 5 }, { usd: 5, stars: 1.5 }], paySupportText: ' ' }, { offer: OFFER, chatChoices: ['mimo-v2.5'] });
+    starsPackages: [{ usd: 0.1, stars: 5 }, { usd: 5, stars: 1.5 }], paySupportText: ' ' }, { offer: OFFER, chatChoices });
   assert.equal(bad.length, 8, bad.join(' | '));
-  assert.match(settingsProblems({ ...DEFAULT_SETTINGS, starsPackages: [] }, { offer: OFFER, chatChoices: ['mimo-v2.5'] }).join(), /no package/);
+  assert.match(settingsProblems({ ...DEFAULT_SETTINGS, starsPackages: [] }, { offer: OFFER, chatChoices }).join(), /no package/);
 
   const m = mergeSettingsInput(DEFAULT_SETTINGS, { chatPerHour: '60', margin: '2.5', starsEnabled: 'on', starsPackages: [{ usd: '1', stars: '50' }], junk: 'x' });
   assert.equal(m.chatPerHour, 60);

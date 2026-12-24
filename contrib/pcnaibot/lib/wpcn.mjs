@@ -1,4 +1,4 @@
-// wPCN top-ups, modelled directly on checker_pc_am's WpcnService.php.
+// wPCN top-ups.
 //
 // THE TWO PATHS ARE ARITHMETICALLY IDENTICAL, ON PURPOSE.
 //
@@ -9,8 +9,8 @@
 //
 // Parity in VALUE is the verifier's job. Parity in ARITHMETIC is this file's:
 // both paths floor to a sub-unit and CARRY the remainder, so flooring each
-// payment independently does not eat a fraction every time. checker does the
-// same, and the only difference is where the carry lives, forced by the asset:
+// payment independently does not eat a fraction every time. The only
+// difference is where the carry lives, forced by the asset:
 //
 //     PCN  -> pcn_addresses.remainder_nano_usd   (a deposit HAS an address)
 //     wPCN -> users.wpcn_remainder_nano_usd      (a BEP-20 transfer has none)

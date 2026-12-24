@@ -12,7 +12,7 @@ import { readdirSync } from 'node:fs';
 const TAG = /<\/?(b|i|code|a)\b[^>]*>/g;
 const VAR = /\{(\w+)\}/g;
 // Things the bot matches literally or the user must type exactly: they may not be translated.
-const LITERALS = [/\/(invite|help|topup|paysupport|language|start)\b/g, /\bSUPPORT\b/g, /#\{?\w+\}?/g, /\b0x\b/g, /\bPCN\b/g, /\bwPCN\b/g];
+const LITERALS = [/\/(invite|help|topup|paysupport|language|start|models|chats|new|picture|video|balance)\b/g, /\bSUPPORT\b/g, /#\{?\w+\}?/g, /\b0x\b/g, /\bPCN\b/g, /\bwPCN\b/g];
 
 const sorted = (a) => [...a].sort();
 const all = (re, s) => [...String(s).matchAll(re)].map((m) => m[0]);
@@ -36,6 +36,8 @@ export function compareLocale(en, other) {
     if (k.startsWith('kb.') && [...o].length > 32) bad.push(`${k}: a menu button is at most 32 characters (${[...o].length})`);
     if (k.startsWith('btn.') && [...o].length > 40) bad.push(`${k}: a button is at most 40 characters (${[...o].length})`);
     if (k.startsWith('toast.') && [...o].length > 190) bad.push(`${k}: a pop-up is at most 190 characters`);
+    if (k === 'profile.about' && o.length > 120) bad.push(`${k}: at most 120 characters (${o.length})`);
+    if (k === 'profile.description' && o.length > 512) bad.push(`${k}: at most 512 characters (${o.length})`);
     if (k.startsWith('cmd.') && ([...o].length < 3 || [...o].length > 256)) bad.push(`${k}: a command description is 3 to 256 characters`);
     if (k.startsWith('pc.') && /[<>]/.test(o)) bad.push(`${k}: payment errors are plain text`);
   }

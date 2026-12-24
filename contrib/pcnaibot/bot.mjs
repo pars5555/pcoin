@@ -1,10 +1,12 @@
 #!/usr/bin/env node
-// The Telegram-facing process: a picture & video studio since 2026-09-26.
+// The Telegram-facing process: an AI assistant that also makes pictures and videos.
 //
-// A free chat agent (lib/studio.mjs) talks with the user and proposes ONE picture or video as a
-// card with its price; the user's ✅ on that card is the only thing that moves money
-// (lib/jobs.mjs); the builder makes it (lib/media.mjs). The chat, picture and video models are
-// the admin's choice (lib/settings.mjs, admin.pc.am → PcoinAiBot), never the user's.
+// The user talks to a chat model of their choice (🧠 AI models): one is free, the others are paid by
+// use (runChat; the arithmetic is lib/chat-models.mjs). What they say is written down first (lib/voice.mjs),
+// and messages that belong together get one answer (lib/gather.mjs). Whoever answers (lib/studio.mjs) can propose ONE
+// picture or video as a card with its price, and the user's ✅ on that card is the only thing that pays
+// for it (lib/jobs.mjs); the builder makes it (lib/media.mjs). Every chat is saved (lib/chats.mjs). What
+// is on offer, and the margin, are the admin's choice (lib/settings.mjs, admin.pc.am → PcoinAiBot).
 //
 // It never touches the explorer and never reads the rate oracle for crediting -- that is the
 // watcher's job, in its own process. It does read the rate to RENDER the deposit screen, because
@@ -15,46 +17,61 @@
 // outbound HTTPS only, no firewall change at all. It also survives a Caddy reload, a cert renewal
 // and an IP change.
 
+import { createHash } from 'node:crypto';
+import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+
 import { loadConfig } from './lib/config.mjs';
 import { log, errFields, installCrashHandlers, chatTag } from './lib/log.mjs';
 import { openDb, assertSchema, pendingMigrations, kvGetJson, kvSetJson } from './lib/db.mjs';
 import { nowSec } from './lib/time.mjs';
-import { TelegramClient, escapeHtml, splitMessage } from './lib/telegram.mjs';
+import { TelegramClient, escapeHtml, plainText, splitMessage } from './lib/telegram.mjs';
 import { readRate } from './lib/rate.mjs';
 import { allocateAddress, poolStats, PoolEmpty } from './lib/pool.mjs';
 import { creditedUsdLast30Days, REBATE, configureRebate } from './lib/deposits.mjs';
 import { rebatePromo } from './lib/promo.mjs';
 import { microUsdToString, trimZeros, usdToPcnString, satsToPcnString, parseScaled } from './lib/money.mjs';
 import { OonaCodeClient } from './lib/oonacode.mjs';
-import { release, ageOutReservations } from './lib/billing.mjs';
+import { reserve, settle, release, ageOutReservations, InsufficientFunds } from './lib/billing.mjs';
 import { WpcnService, WPCN_CONTRACT, isTxHash, STATE as WSTATE, NEEDS_PERSON, FINAL_STATES, recordCheck, noteCheck, dueChecks, giveUpChecks } from './lib/wpcn.mjs';
 import { tagText, tagExample, tagOfChat, tagsUsed } from './lib/wpcn-tags.mjs';
 import { alertReviews, settleReviews, reviewsWaiting } from './lib/wpcn-review.mjs';
 import { startAdminApi } from './lib/admin-api.mjs';
 import QRCode from 'qrcode';
-import { MEDIA_MODELS, MediaClient, mediaOffer, priceFor, usdToMicro, moneyLabel, videoDurations } from './lib/media.mjs';
-import { getSettings, saveSettings, settingsProblems, mediaChoices, mergeSettingsInput, orderedChatModels, DEFAULT_SETTINGS, DEFAULT_PAY_SUPPORT } from './lib/settings.mjs';
+import { MEDIA_MODELS, MediaClient, mediaOffer, priceFor, usdToMicro, moneyLabel, priceLabel, videoDurations, maxInputs, mp4Seconds, clipModes, wholeSeconds } from './lib/media.mjs';
+import { getSettings, saveSettings, settingsProblems, mediaChoices, mergeSettingsInput, orderedChatModels, settingsFor, DEFAULT_SETTINGS, DEFAULT_PAY_SUPPORT } from './lib/settings.mjs';
 import {
   quoteSpec, createProposal, sendCard, setCardStatus, cancelProposal, expireCards, beginJob, refusalText,
   runImageJob, startVideoJob, pollVideos, redeliverSweep, sendOriginal, recoverAfterRestart,
-  runningReservationIds, againSpec,
+  runningReservationIds, againSpec, sniffMime, sweepResults,
 } from './lib/jobs.mjs';
-import { chatTurn, chatGate, noteFor, appendHistory, testChatModel, priceLines, buildRequest, DEFAULT_CHAT_PROMPT } from './lib/studio.mjs';
+import { clipLinks } from './lib/clip-links.mjs';
+import {
+  extractChatModels, paidChoices, freeModelName, modelName, seesPictures, answerBudget, usageMicro, typicalMicro, smallMoney,
+  MAX_ANSWER_TOKENS, FREE_ANSWER_TOKENS,
+} from './lib/chat-models.mjs';
+import { currentChat, appendHistory, loadHistory, noteFor, newChat, listChats, openChat, deleteChat, quoted } from './lib/chats.mjs';
+import {
+  chatTurn, chatGate, testChatModel, priceLines, priceFacts, buildRequest, picturesToSee, validateProposal, ownItem, idsIn, DEFAULT_CHAT_PROMPT,
+} from './lib/studio.mjs';
+import { recordingOf, listen, speechHealth, VOICE_MAX_MINUTES, VOICE_MAX_MB } from './lib/voice.mjs';
+import { EXAMPLES, GO_ON } from './lib/examples.mjs';
+import { gatherer } from './lib/gather.mjs';
 import {
   packages as starsPackages, packageButtonText, sendStarsInvoice, checkPreCheckout, creditStarsPayment,
   expireInvoices, refundStarsPayment, starsReport, RefundRefused, notifyStarsPaid, unnotifiedPayments,
 } from './lib/stars.mjs';
 import { readStarTransactions, compareStarsBooks, nextBooksState } from './lib/stars-books.mjs';
-import { mdToHtml } from './lib/markdown.mjs';
+import { mdToHtml, longCode } from './lib/markdown.mjs';
 import { DraftStream } from './lib/drafts.mjs';
 import { takePaymentUpdate, parkedCount, parkedChargeIds, retryParked } from './lib/updates.mjs';
-import { turnQueue } from './lib/turns.mjs';
+import { turnQueue, limiter } from './lib/turns.mjs';
 import { claimMessage, startTurn, finishTurn, recoverTurns } from './lib/inbox.mjs';
 import { gracefulStop, installShutdown, DRAIN_TIMEOUT_MS } from './lib/shutdown.mjs';
 import { botHeartbeat } from './lib/heartbeat.mjs';
 import { failedOrders } from './lib/failures.mjs';
-import { t, langOf, LANGS, LANG_CODES, detectLang, detectLangFromText, isLang, everyLabel, whenLabel } from './lib/i18n.mjs';
-import { openAccount, parseInvite, inviteLink, inviteStats, payInviteReward, giftsToday, usdToMicro as dollarsToMicro } from './lib/rewards.mjs';
+import { t, langOf, LANGS, LANG_CODES, detectLang, learnLang, isLang, everyLabel, whenLabel } from './lib/i18n.mjs';
+import { openAccount, parseInvite, inviteLink, inviteStats, payInviteReward, giftsToday, giftLeft, usdToMicro as dollarsToMicro } from './lib/rewards.mjs';
 
 const cfg = loadConfig();
 installCrashHandlers();
@@ -76,20 +93,41 @@ function promoLine(L) {
 
 // What the chat agent may say about THIS bot, built from the live settings each turn. Before this
 // its instructions forbade every question that was not a picture or a video, so "how do I top up?"
-// or "what is the 10% back?" got "I only make pictures and videos".
-function botFacts(s) {
+// or "what is the 10% back?" got "I only make pictures and videos". `s` are the user's own settings
+// (settingsFor); the buttons are named as they stand on this user's screen. Sent with every message, and on a
+// paid model the user pays for it: keep it short.
+function botFacts(s, L = 'en') {
+  const catalog = chatCatalog();
+  const offer = currentOffer();
+  const m = marginE6();
+  const b = buttonNames(L);
+  const paid = paidChoices(catalog, s).map((p) => `${p.name} about ${smallMoney(typicalMicro(p.price, m))}`);
+  const drawers = mediaChoices(offer, 'image').map((id) => MEDIA_MODELS[id].name);
+  const on = priceFacts(offer, s, m);
+  const examples = [on.picture ? b.picture : null, on.video ? b.video : null].filter(Boolean).join(' or ');
+  const under = [offer[s.videoModel]?.i2v ? `${b.animate} under a picture` : null, on.change ? `${b.longer} under a video` : null, `${b.again} and ${b.original} under both (24 hours)`];
   const facts = [
-    'Commands: /balance shows the balance and recent activity; /topup adds money; /invite gives a personal invite link; /help explains everything.',
+    `Buttons under the text field: ${QUICK_ROWS.flat().map((k) => t(L, `kb.${k}`)).join(' | ')}. The same as commands: /picture /video /new /chats /models /balance /topup /help. `
+      + 'And /invite gives a personal invite link, /language changes the language of the menus.',
+    `A picture or video begins when the user writes or says what they want, sends a photo to be changed${examples ? `, or taps an example under ${examples}` : ''}. `
+      + `Buttons under a finished one: ${under.filter(Boolean).join(', ')}.`,
+    `Voice messages of up to ${VOICE_MAX_MINUTES} minutes are written down free of charge and answered like text. A long piece of code arrives as a file. PDF and other files cannot be opened.`,
+    `Who answers in the chat: ${freeModelName(catalog, s)} is free.`
+      + (paid.length ? ` Under ${b.models} or /models the user can choose a stronger model, paid by use. What a typical message costs: ${paid.join(', ')}. A long text or a long chat costs more, and every paid answer shows its price.` : ''),
+    drawers.length ? `Who makes the pictures: ${drawers.join(', ')} — the user chooses under /models too; now it is ${MEDIA_MODELS[s.pictureModel]?.name ?? s.pictureModel}.` : null,
+    `Every chat is saved. ${b.chats} goes back to one of the last ${CHATS_SHOWN}, ${b.newchat} starts another. Pictures and videos keep their numbers in every chat.`,
     `Top up with ${[s.starsEnabled ? 'Telegram Stars (credited at once)' : null, 'PCN (credited after '
-      + MIN_CONF + ' confirmations, about 30 minutes)', WPCN_ENABLED ? "wPCN on BNB Smart Chain (about a minute; the amount must end in the user's own code, shown on the wPCN screen of /topup)" : null]
-      .filter(Boolean).join(', ')}. Everything is charged only when the user presses ✅ on a card.`,
-  ];
+      + MIN_CONF + ' confirmations, about 30 minutes; freshly mined coins after 100)', WPCN_ENABLED ? "wPCN on BNB Smart Chain (about a minute; the amount must end in the user's own code, shown on the wPCN screen of /topup)" : null]
+      .filter(Boolean).join(', ')}.`,
+    'What costs money: a picture or a video, only when the user presses ✅ on its card; and each answer of a paid chat model. Answers of the free model cost nothing, and an answer that does not come is not charged.',
+  ].filter(Boolean);
   const promo = promoLine('en');
   if (promo) facts.push(promo.replace(/<[^>]+>/g, '').replace(/^\W+/u, ''));
   if (s.giftEnabled && Number(s.giftUsd) > 0) facts.push(`A NEW account gets a one-time welcome gift of $${Number(s.giftUsd)} (while the day's gift budget lasts).`);
   if (s.invitesEnabled && Number(s.inviteRewardUsd) > 0) {
-    facts.push(`Invites: share the /invite link. When an invited NEW user tops up at least $${Number(s.inviteMinTopupUsd)} `
-      + `and their first video is delivered, the inviter gets $${Number(s.inviteRewardUsd)} on their balance.`);
+    facts.push(`Invites: share the /invite link. ${Number(s.inviteMinTopupUsd) > 0
+      ? `When an invited NEW user tops up at least $${Number(s.inviteMinTopupUsd)} and after that a video of theirs is delivered (one made before the top-up does not count)`
+      : "When an invited NEW user's first video is delivered"}, the inviter gets $${Number(s.inviteRewardUsd)} on their balance.`);
   }
   facts.push('Anything about a payment problem: send a message starting with SUPPORT and it goes to the people who run the bot.');
   return facts;
@@ -111,7 +149,8 @@ const oona = new OonaCodeClient(
   cfg.strOr('OONACODE_BASE', 'https://api.oonacode.oonak.ai'),
   cfg.str('OONACODE_KEY'),
   {
-    idleTimeoutMs: cfg.int('UPSTREAM_IDLE_TIMEOUT_MS', 120000),
+    // Nothing arrives until the whole answer is written, and a strong model's long one takes minutes.
+    idleTimeoutMs: cfg.int('UPSTREAM_IDLE_TIMEOUT_MS', 240000),
     connectTimeoutMs: cfg.int('UPSTREAM_CONNECT_TIMEOUT_MS', 10000),
     maxConcurrent: cfg.int('MAX_CONCURRENT_UPSTREAM', 4),
   }
@@ -124,8 +163,6 @@ const media = new MediaClient(cfg.strOr('OONACODE_BASE', 'https://api.oonacode.o
 const SETTINGS_BASE = { margin: cfg.num('MARGIN', 3.0) };
 const settings = () => getSettings(db, SETTINGS_BASE);
 const marginE6 = () => parseScaled(String(settings().margin), 6);
-// The chat models the admin may choose from.
-const CHAT_MODEL_CHOICES = cfg.list('MODEL_ALLOWLIST');
 const ALLOWED_CHATS = new Set(cfg.intList('ALLOWLIST_CHAT_IDS'));
 const ADMIN_CHATS = new Set(cfg.intList('ADMIN_CHAT_IDS'));
 // OPEN_TO_ALL=1 answers everybody; ALLOWLIST_CHAT_IDS then no longer gates.
@@ -148,8 +185,9 @@ const wpcn = new WpcnService(db, {
   enabled: WPCN_ENABLED && !!cfg.strOr('WPCN_PAY_TOKEN', null),
 });
 
-// A global ceiling on work being handled at once. Not about money -- about not letting a burst of
-// users open an unbounded number of upstream calls against a gateway that shares a box.
+// A global ceiling on work being handled at once: this many messages are read at a time, and as many answers
+// written (enqueueChat). Not about money -- about not letting a burst of users open an unbounded number of
+// upstream calls against a gateway that shares a box, nor fill our memory with their photos.
 const MAX_CONCURRENT_TURNS = cfg.int('MAX_CONCURRENT_TURNS', 8);
 // Messages queued for a slot. Only a flood reaches it; then the loop holds as it used to.
 const MAX_WAITING_TURNS = 500;
@@ -158,6 +196,19 @@ const MAX_WAITING_TURNS = 500;
 const turns = turnQueue(MAX_CONCURRENT_TURNS);
 const inFlightTurns = turns.running;
 const track = (p) => turns.track(p);
+// Pictures that came without an address of their own are kept here for a day (lib/jobs.mjs). null = the
+// folder cannot be made: they are then sent once, from memory.
+const RESULTS_DIR = (() => {
+  const dir = join(dirname(DB_PATH), 'results');
+  try { mkdirSync(dir, { recursive: true, mode: 0o700 }); return dir; } catch (e) {
+    log.error('the folder for results could not be made; original files of our own picture model are not kept', errFields(e));
+    return null;
+  }
+})();
+// Short-lived links by which the video service fetches a clip that is too big to send (lib/clip-links.mjs).
+const CLIP_LINK_BASE = cfg.strOr('CLIP_LINK_BASE', null);
+const CLIP_LINK_PORT = cfg.int('CLIP_LINK_PORT', 0);
+const links = CLIP_LINK_BASE && CLIP_LINK_PORT ? clipLinks({ base: CLIP_LINK_BASE, port: CLIP_LINK_PORT }) : null;
 // Set by a shutdown signal (lib/shutdown.mjs): the poll loop takes no more updates. Every timer is
 // kept here so the shutdown can stop them all.
 let stopping = false;
@@ -179,70 +230,46 @@ function draftIdFor(updateId) {
 // What is on sale: OonaCode's live list of media models. A failed read keeps the last good one;
 // one older than REGISTRY_MAX_AGE sells nothing -- an unknown price does not bill.
 // ---------------------------------------------------------------------------
-// Extract EVERY chat/text model returned by OonaCode /v1/models using OonaCode's own modality
-// field only (no manual model-name filtering).
-function extractChatModels(all) {
-  const out = [];
-  const seen = new Set();
-  for (const m of (Array.isArray(all) ? all : [])) {
-    if (!m || typeof m.id !== 'string') continue;
-    const id = m.id.trim();
-    if (!id || seen.has(id)) continue;
-    const mod = String(m.modality || '').trim().toLowerCase();
-    if (mod !== 'chat' && mod !== 'text') continue;
-    seen.add(id);
-    const row = {
-      id,
-      label: String(m.display_name || m.name || id).trim() || id,
-      available: m.available !== false,
-      modality: mod,
-    };
-    if (m.pricing && typeof m.pricing === 'object'
-        && (m.pricing.input_per_mtok !== undefined || m.pricing.output_per_mtok !== undefined)) {
-      row.pricing = {
-        input_per_mtok: m.pricing.input_per_mtok ?? null,
-        output_per_mtok: m.pricing.output_per_mtok ?? null,
-      };
-    }
-    out.push(row);
-  }
-  return out;
+// The chat models come in the same list and are kept beside them, prices included: a paid answer is
+// charged from this. Two keys, so the media half keeps the shape it had.
+function keepListing(all) {
+  if (!all.length) throw new Error('an empty model list');
+  kvSetJson(db, 'media:listing', { at: nowSec(), entries: all.filter((m) => m.modality === 'image' || m.modality === 'video') });
+  kvSetJson(db, 'chat:models', { at: nowSec(), models: extractChatModels(all) });
 }
+const keptChat = () => {
+  const c = kvGetJson(db, 'chat:models');
+  return Array.isArray(c?.models) ? c : { at: 0, models: [] };
+};
+// The chat models with a price that still counts. Too old = none: an unknown price does not bill.
+const chatCatalog = () => { const c = keptChat(); return nowSec() - c.at > REGISTRY_MAX_AGE ? [] : c.models; };
 
-let lastLiveChatCatalog = { models: [], fetchedAt: null };
-
+// For the admin pages: the chat models now, and where the list came from.
 async function fetchLiveChatModels({ fresh = true } = {}) {
-  if (!fresh && lastLiveChatCatalog.models.length) {
-    return { ok: true, source: 'cached', fetchedAt: lastLiveChatCatalog.fetchedAt, error: null, models: lastLiveChatCatalog.models };
-  }
-  try {
-    const all = await media.listModels();
-    const entries = all.filter((m) => m.modality === 'image' || m.modality === 'video');
-    if (entries.length) kvSetJson(db, 'media:listing', { at: nowSec(), entries });
-    const models = extractChatModels(all);
-    const fetchedAt = new Date().toISOString();
-    lastLiveChatCatalog = { models, fetchedAt };
-    return { ok: true, source: 'live', fetchedAt, error: null, models };
-  } catch (e) {
-    const err = String(e?.message ?? e).slice(0, 200);
-    log.warn('could not fetch live OonaCode /v1/models for admin', errFields(e));
-    if (lastLiveChatCatalog.models.length) {
-      return { ok: false, source: 'cached', fetchedAt: lastLiveChatCatalog.fetchedAt, error: err, models: lastLiveChatCatalog.models };
+  let error = null;
+  let live = false;
+  if (fresh || !keptChat().models.length) {
+    try {
+      keepListing(await media.listModels());
+      live = true;
+    } catch (e) {
+      error = String(e?.message ?? e).slice(0, 200);
+      log.warn('could not fetch live OonaCode /v1/models for admin', errFields(e));
     }
-    return { ok: false, source: 'none', fetchedAt: null, error: err, models: [] };
   }
+  const { at, models } = keptChat();
+  return {
+    ok: error === null, source: live ? 'live' : models.length ? 'cached' : 'none',
+    fetchedAt: at ? new Date(at * 1000).toISOString() : null, error, models,
+  };
 }
 
 async function refreshMedia() {
   try {
-    const all = await media.listModels();
-    const entries = all.filter((m) => m.modality === 'image' || m.modality === 'video');
-    kvSetJson(db, 'media:listing', { at: nowSec(), entries });
-    const chat = extractChatModels(all);
-    if (chat.length) lastLiveChatCatalog = { models: chat, fetchedAt: new Date().toISOString() };
-    log.info('media models refreshed', { offered: Object.keys(mediaOffer(entries)).join(',') || '(none)', chat: chat.length });
+    keepListing(await media.listModels());
+    log.info('models refreshed', { media: Object.keys(currentOffer()).join(',') || '(none)', chat: keptChat().models.length });
   } catch (e) {
-    log.warn('could not list media models; keeping the previous list', errFields(e));
+    log.warn('could not list the models; keeping the previous list', errFields(e));
   }
 }
 function currentOffer() {
@@ -260,10 +287,14 @@ function currentOffer() {
 const MEDIA_FRESH = cfg.int('MEDIA_FRESH_SECONDS', 300);
 const MEDIA_FRESH_WAIT_MS = cfg.int('MEDIA_FRESH_WAIT_MS', 4000);
 let mediaInFlight = null;
+let mediaWaitedFor = null;
 async function mediaFreshEnough() {
   const l = kvGetJson(db, 'media:listing');
-  if (l && nowSec() - l.at <= MEDIA_FRESH) return;
+  if (l && nowSec() - l.at <= MEDIA_FRESH && kvGetJson(db, 'chat:models')) return;
   mediaInFlight ??= refreshMedia().finally(() => { mediaInFlight = null; });
+  // One message waits for it. Each photo of an album waiting anew would arrive too late for the others.
+  if (mediaWaitedFor === mediaInFlight) return;
+  mediaWaitedFor = mediaInFlight;
   let timer;
   const waited = new Promise((resolve) => { timer = setTimeout(resolve, MEDIA_FRESH_WAIT_MS); });
   try {
@@ -316,7 +347,9 @@ async function checkChatModel() {
 let chatRecheck = null;
 
 const note = noteFor(db);
-const jobDeps = (draft = null) => ({ db, tg, media, marginE6: marginE6(), note, draft, onDelivered: afterDelivery, alert: alertAdmins });
+const jobDeps = () => ({
+  db, tg, media, marginE6: marginE6(), note, onDelivered: afterDelivery, alert: alertAdmins, resultsDir: RESULTS_DIR, clipLinks: links, resultRows: nextRows,
+});
 
 // Tell the admins what a person must know. True once it reached one of them, or may have: whoever
 // has to be told exactly once writes that down, and asks again while this says false.
@@ -405,26 +438,21 @@ const dollars = (usd) => (Number.isInteger(Number(usd)) ? `$${Number(usd)}` : `$
 // THE MENU: a keyboard that stays under the composer. Telegram sends a tapped button's text as a
 // message, so `quickAction` turns those texts back into screens before anything reaches the agent
 // -- in ANY language, because a keyboard drawn before a language change stays on screen.
-const QUICK_KEYS = ['balance', 'topup', 'invite', 'language', 'clear', 'help'];
+const QUICK_ROWS = [['picture', 'video'], ['clear', 'chats'], ['models', 'balance'], ['topup', 'help']];
+// The last two were on the keyboard until 2026-12-24, and one that was drawn before still is on its screen.
+const QUICK_KEYS = [...QUICK_ROWS.flat(), 'invite', 'language'];
 const QUICK_BY_LABEL = new Map(QUICK_KEYS.flatMap((k) => [...everyLabel(`kb.${k}`)].map((label) => [label, k])));
 // The four labels of the keyboard before 2026-09-26 (English only).
 for (const [label, k] of [['💳 Balance', 'balance'], ['➕ Top up', 'topup'], ['🆕 New chat', 'clear'], ['❓ How it works', 'help']]) QUICK_BY_LABEL.set(label, k);
-function quickKeyboard(L) {
-  const b = (k) => ({ text: t(L, `kb.${k}`) });
-  return {
-    keyboard: [
-      [b('balance'), b('topup')],
-      [b('invite'), b('language')],
-      [b('clear'), b('help')],
-    ],
-    resize_keyboard: true,
-    is_persistent: true,
-  };
-}
+const quickKeyboard = (L) => ({
+  keyboard: QUICK_ROWS.map((row) => row.map((k) => ({ text: t(L, `kb.${k}`) }))),
+  resize_keyboard: true,
+  is_persistent: true,
+});
 function quickAction(text) {
   // The keyboard before 2026-09-26 had a "🧠 Model: …" button, and it stays on users' screens until
-  // replaced. It opens the start screen, which sends the new keyboard.
-  if (/^(🧠|🎨|🎬) Model:/u.test(text)) return 'start';
+  // replaced. It chose the model then, and does again.
+  if (/^(🧠|🎨|🎬) Model:/u.test(text)) return 'models';
   return QUICK_BY_LABEL.get(text) ?? null;
 }
 const backKeyboard = (L) => ({ inline_keyboard: [[{ text: t(L, 'btn.menu'), callback_data: 'nav:start' }]] });
@@ -435,60 +463,67 @@ const balanceLabel = (micro) => `$${escapeHtml(trimZeros(microUsdToString(micro,
 const buttonNames = (L) => ({
   make: t(L, 'btn.make'), cancel: t(L, 'btn.cancel'), again: t(L, 'btn.again'), original: t(L, 'btn.original'),
   topup: t(L, 'kb.topup'), help: t(L, 'kb.help'), newchat: t(L, 'kb.clear'), language: t(L, 'kb.language'),
+  models: t(L, 'kb.models'), chats: t(L, 'kb.chats'), picture: t(L, 'kb.picture'), video: t(L, 'kb.video'),
+  animate: t(L, 'btn.animate'), longer: t(L, 'btn.longer'),
 });
-const pricesNow = (L) => escapeHtml(priceLines(currentOffer(), settings(), marginE6(), L).join(t(L, 'price.sep')));
+// `s` are the user's own settings (settingsFor): the prices are those of the model that draws for them.
+const pricesNow = (L, s) => escapeHtml(priceLines(currentOffer(), s, marginE6(), L).join(t(L, 'price.sep')));
+// The model that changes clips, while it is on sale: its limits, else null.
+const clipEditor = (s, offer = currentOffer()) => (offer[s.videoEditModel]?.info.kind === 'video-edit' ? offer[s.videoEditModel].info : null);
 
-// What a user reads first (/start) and in full (/help): what the bot makes, how to change a photo
-// or a picture it made, what video can and cannot do yet, and how paying works. Prices, video length
-// and resolution are read live, so the text stays true when the admin changes them. `fresh` is the
+// What a user reads first (/start) and in full (/help): what the bot answers and makes, who answers and
+// what that costs, how to change a photo, a picture or a clip, and how paying works. Prices, models,
+// video length and resolution are read live, so the text stays true when the admin changes them. `fresh` is the
 // account just opened by this very message: its gift and invite are said once, here.
 function startScreen(u, fresh = null) {
   const L = langOfUser(u);
-  const s = settings();
+  const offer = currentOffer();
+  const s = settingsFor(u, offer, settings());
+  const catalog = chatCatalog();
   const names = buttonNames(L);
+  const { picture, video } = priceFacts(offer, s, marginE6());
   const lines = [t(L, 'start.title')];
   if (fresh?.giftMicro > 0n) lines.push('', t(L, 'start.gift', { amount: dollars(Number(fresh.giftMicro) / 1e6) }));
+  if (fresh?.capped) lines.push('', t(L, 'start.gift_none'));
   if (fresh?.invite === 'recorded') lines.push(t(L, 'start.invited'));
-  lines.push(
-    '',
-    t(L, 'start.can_title'),
-    t(L, 'start.can_picture'),
-    t(L, 'start.can_edit_photo'),
-    t(L, 'start.can_edit_mine'),
-    t(L, 'start.can_video'),
-    t(L, 'start.can_animate'),
-    t(L, 'start.can_edit_video'),
-    '',
-    t(L, 'start.how_title'),
-    t(L, 'start.how_1'),
-    t(L, 'start.how_2'),
-    t(L, 'start.how_3', names),
-    '',
-    t(L, 'start.now', { prices: pricesNow(L) }),
-  );
-  if (s.invitesEnabled && s.inviteRewardUsd > 0) lines.push('', t(L, 'start.invite', { reward: dollars(s.inviteRewardUsd) }));
+  lines.push('', t(L, 'start.chat'), t(L, 'start.pictures'), t(L, 'start.videos'));
+  if (paidChoices(catalog, s).length) lines.push(t(L, 'start.models', { free: escapeHtml(freeModelName(catalog, s)), ...names }));
+  // {picture} and {video} are prices here, not the two buttons.
+  lines.push('', picture && video
+    ? t(L, 'start.prices', { ...names, picture: picture.price, seconds: video.seconds, video: video.price })
+    : t(L, 'start.now', { prices: pricesNow(L, s) }));
+  if (invitesRun(s)) lines.push('', t(L, 'start.invite', { reward: dollars(s.inviteRewardUsd) }));
   lines.push('', t(L, 'start.balance', { balance: balanceLabel(u.balance_micro_usd), ...names }));
   return lines.join('\n');
 }
 
-function helpScreen(L) {
-  const s = settings();
+function helpScreen(u) {
+  const L = langOfUser(u);
+  const s = settingsFor(u, currentOffer(), settings());
   const names = buttonNames(L);
-  const lines = [
-    t(L, 'help.title'),
+  const catalog = chatCatalog();
+  const editor = clipEditor(s);
+  const lines = [t(L, 'help.title'), '', t(L, 'help.chat_title'), t(L, 'help.chat_1')];
+  if (paidChoices(catalog, s).length) lines.push(t(L, 'help.chat_2', { free: escapeHtml(freeModelName(catalog, s)), ...names }));
+  lines.push(
+    t(L, 'help.chat_3', { n: CHATS_SHOWN, ...names }), t(L, 'help.chat_4'),
     '',
-    t(L, 'help.pic_title'), t(L, 'help.pic_1'), t(L, 'help.pic_2'), t(L, 'help.pic_3', names),
+    t(L, 'help.pic_title'), t(L, 'help.pic_1', names), t(L, 'help.pic_2'), t(L, 'help.pic_3', names), t(L, 'help.pic_4', names),
     '',
     t(L, 'help.edit_title'), t(L, 'help.edit_1'), t(L, 'help.edit_2'), t(L, 'help.edit_3'),
     '',
     t(L, 'help.vid_title'),
     t(L, 'help.vid_1', { seconds: escapeHtml(String(s.videoSeconds)), res: escapeHtml(s.videoResolution) }),
-    t(L, 'help.vid_2'), t(L, 'help.vid_3'), t(L, 'help.vid_4'),
+    t(L, 'help.vid_2', names),
+  );
+  if (editor) lines.push(t(L, 'help.vid_3', { edit: editor.editMaxSeconds, extend: editor.extendMaxSeconds, ...names }));
+  lines.push(
+    t(L, 'help.vid_4'),
     '',
     t(L, 'help.pay_title'), t(L, 'help.pay_1', names), t(L, 'help.pay_2'), t(L, 'help.pay_3'), t(L, 'help.pay_4', names),
     '',
     t(L, 'help.top_title'),
-  ];
+  );
   if (starsPackages(s).length) lines.push(t(L, 'help.top_stars'));
   lines.push(t(L, 'help.top_pcn', { conf: MIN_CONF }));
   if (WPCN_ENABLED) lines.push(t(L, 'help.top_wpcn'));
@@ -499,19 +534,41 @@ function helpScreen(L) {
   }
   lines.push(
     '',
-    t(L, 'help.know_title'), t(L, 'help.know_1'), t(L, 'help.know_2', names), t(L, 'help.know_3', names), t(L, 'help.know_4'),
+    t(L, 'help.know_title'), t(L, 'help.know_2', names), t(L, 'help.know_3', names), t(L, 'help.know_4'),
     '',
-    t(L, 'start.now', { prices: pricesNow(L) }),
+    t(L, 'start.now', { prices: pricesNow(L, s) }),
     '',
     `<i>${t(L, 'terms.studio')}</i>`,
   );
   return lines.join('\n');
 }
 
+// 🎨 Picture and 🎬 Video: what to write, what it costs, and examples to tap -- for somebody who does not know
+// what to ask for. null while that kind is not on sale.
+function makeScreen(u, kind) {
+  const L = langOfUser(u);
+  const offer = currentOffer();
+  const s = settingsFor(u, offer, settings());
+  if (!priceFacts(offer, s, marginE6())[kind]) return null;
+  const [picture, ...video] = priceLines(offer, s, marginE6(), L);
+  const prices = escapeHtml((kind === 'picture' ? [picture] : video).join(t(L, 'price.sep')));
+  const ask = kind === 'picture' ? t(L, 'make.picture_ask') : t(L, 'make.video_ask');
+  const how = kind === 'picture' ? t(L, 'make.picture_how') : t(L, 'make.video_how');
+  const examples = Object.keys(EXAMPLES).filter((k) => (EXAMPLES[k].kind === 'video') === (kind === 'video'));
+  return {
+    asked: `${plainText(ask)} ${plainText(how)}`,
+    html: [ask, '', how, '', t(L, 'make.pay', { prices, ...buttonNames(L) }), '', t(L, 'make.examples')].join('\n'),
+    keyboard: { inline_keyboard: examples.map((k) => [{ text: t(L, `ex.${k}`), callback_data: `ex:${k}` }]) },
+  };
+}
+
 // 🤝 Invite friends: the user's own link, what it pays, and how it has gone.
+const invitesRun = (s) => s.invitesEnabled && s.inviteRewardUsd > 0 && !!BOT_USERNAME;
+// Its button, for the screens about money.
+const inviteRow = (L) => (invitesRun(settings()) ? [[{ text: t(L, 'kb.invite'), callback_data: 'nav:invite' }]] : []);
 function inviteScreen(chatId, L) {
   const s = settings();
-  if (!s.invitesEnabled || !(s.inviteRewardUsd > 0) || !BOT_USERNAME) {
+  if (!invitesRun(s)) {
     return { html: t(L, 'invite.off'), keyboard: backKeyboard(L) };
   }
   const link = inviteLink(BOT_USERNAME, chatId);
@@ -533,7 +590,7 @@ function inviteScreen(chatId, L) {
     '',
     t(L, 'invite.fine'),
   ].join('\n');
-  const shareText = s.giftEnabled && s.giftUsd > 0 ? t(L, 'invite.share_text', { gift: dollars(s.giftUsd) }) : t(L, 'invite.share_text_nogift');
+  const shareText = giftLeft(db, s) ? t(L, 'invite.share_text', { gift: dollars(s.giftUsd) }) : t(L, 'invite.share_text_nogift');
   const share = `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(shareText)}`;
   return {
     html,
@@ -541,28 +598,213 @@ function inviteScreen(chatId, L) {
   };
 }
 
-// 🌐 Language: every language, the current one ticked, two to a row.
-function languageKeyboard(L) {
+const inPairs = (buttons) => {
   const rows = [];
-  for (let i = 0; i < LANG_CODES.length; i += 2) {
-    rows.push(LANG_CODES.slice(i, i + 2).map((c) => ({ text: `${c === L ? '✓ ' : ''}${LANGS[c].flag} ${LANGS[c].name}`, callback_data: `lang:${c}` })));
+  for (let i = 0; i < buttons.length; i += 2) rows.push(buttons.slice(i, i + 2));
+  return rows;
+};
+const ticked = (on, name) => `${on ? '✓ ' : ''}${name}`;
+
+// 🌐 Language: every language, the current one ticked, two to a row. `first`: the question a new user is asked.
+const languageKeyboard = (L, first = false) => ({
+  inline_keyboard: inPairs(LANG_CODES.map((c) => ({ text: ticked(c === L, `${LANGS[c].flag} ${LANGS[c].name}`), callback_data: `lang:${c}${first ? ':new' : ''}` }))),
+});
+
+// ---- 🧠 AI models: who answers, and who draws ----
+
+// The paid models on the menu now. Telegram refuses a whole keyboard over one button whose data is
+// longer than 64 bytes, so a model with such a name is not on it.
+const menuModels = (s, catalog) => paidChoices(catalog, s).filter((p) => Buffer.byteLength(`mc:${p.id}`) <= 64);
+const pickOf = (u, s, catalog) => (u.chat_model ? menuModels(s, catalog).find((p) => p.id === u.chat_model) ?? null : null);
+const balanceNow = (chatId) => db.prepare('SELECT balance_micro_usd b FROM users WHERE chat_id = ?').get(chatId)?.b ?? 0;
+
+// Everything the agent is given about a user and what is on sale (lib/studio.mjs buildRequest).
+function agentDeps(chatId, { s, offer, catalog, lang }) {
+  return {
+    db, oona, settings: s, offer, catalog, marginE6: marginE6(), balanceMicro: BigInt(balanceNow(chatId)),
+    botFacts: botFacts(s, lang), lang, langName: LANGS[lang].name,
+  };
+}
+
+// Would the balance pay for an answer of this model in the chat the user is in? The same request and the
+// same sum as a real turn, so the screen never says otherwise than the next message.
+function canPay(u, pick, ctx) {
+  const deps = agentDeps(u.chat_id, ctx);
+  const { body } = buildRequest(deps, { chatId: u.chat_id, historyId: currentChat(db, u.chat_id), userContent: '?', models: [pick.id], maxTokens: MAX_ANSWER_TOKENS });
+  return answerBudget({ body, price: pick.price, marginE6: deps.marginE6, balanceMicro: deps.balanceMicro }) !== null;
+}
+
+function modelsScreen(u) {
+  const L = langOfUser(u);
+  const offer = currentOffer();
+  const catalog = chatCatalog();
+  const s = settingsFor(u, offer, settings());
+  const m = marginE6();
+  const pick = pickOf(u, s, catalog);
+  const free = freeModelName(catalog, s);
+  const noPhotos = (name, sees) => (sees ? name : `${name} · ${t(L, 'models.no_photos')}`);
+  const paid = menuModels(s, catalog);
+  // Nothing is said about the photos of a free model that is not in the list now.
+  const freeSees = seesPictures(catalog, s.chatModel) || !catalog.some((x) => x.id === s.chatModel);
+  const lines = [
+    t(L, 'models.title'), t(L, 'models.now', { name: escapeHtml(pick?.name ?? free) }), '',
+    noPhotos(t(L, 'models.free', { name: escapeHtml(free) }), freeSees),
+    ...paid.map((p) => noPhotos(t(L, 'models.paid', { name: escapeHtml(p.name), price: escapeHtml(smallMoney(typicalMicro(p.price, m))) }), p.vision)),
+  ];
+  if (paid.length) lines.push('', t(L, 'models.note'));
+  if (pick && !canPay(u, pick, { s, offer, catalog, lang: L })) {
+    lines.push('', t(L, 'models.low', { balance: balanceLabel(balanceNow(u.chat_id)), free: escapeHtml(free) }));
   }
-  return { inline_keyboard: rows };
+  const buttons = [
+    { text: ticked(!pick, free), callback_data: `mc:${s.chatModel}` },
+    ...paid.map((p) => ({ text: ticked(p.id === pick?.id, p.name), callback_data: `mc:${p.id}` })),
+  ];
+  return {
+    html: lines.join('\n'),
+    keyboard: {
+      inline_keyboard: [
+        ...inPairs(buttons),
+        [{ text: t(L, 'btn.pick_picture'), callback_data: 'nav:models_pic' }],
+        [{ text: t(L, 'btn.menu'), callback_data: 'nav:start' }],
+      ],
+    },
+  };
+}
+
+// What is said about each picture model besides its price.
+const PICTURE_NOTES = { 'grok-imagine-image-2.0': 'pic.grok', 'qwen-image-3.0-pro': 'pic.qwen', 'oonacode-qwen': 'pic.own' };
+
+function pictureModelsScreen(u) {
+  const L = langOfUser(u);
+  const offer = currentOffer();
+  const m = marginE6();
+  const mine = settingsFor(u, offer, settings()).pictureModel;
+  const price = (id, inputs) => priceLabel(usdToMicro(priceFor(offer[id], { kind: 'image', inputs }).usd, m));
+  const rows = [];
+  const buttons = [];
+  for (const id of mediaChoices(offer, 'image')) {
+    const name = MEDIA_MODELS[id].name;
+    const n = maxInputs(offer[id]);
+    try {
+      const vars = { name: escapeHtml(name), price: price(id, 0), note: n > 1 && PICTURE_NOTES[id] ? t(L, PICTURE_NOTES[id], { n }) : '' };
+      rows.push((n > 0 ? t(L, 'pic.row', { ...vars, edit: price(id, 1) }) : t(L, 'pic.row_make', vars)).trimEnd());
+      buttons.push({ text: ticked(id === mine, name), callback_data: `mp:${id}` });
+    } catch (e) { log.warn('a picture model without a price is not shown', { model: id, ...errFields(e) }); }
+  }
+  return {
+    html: [t(L, 'pic.title'), '', ...(rows.length ? rows : [t(L, 'price.picture_off')])].join('\n'),
+    keyboard: {
+      inline_keyboard: [
+        ...inPairs(buttons),
+        [{ text: t(L, 'btn.pick_chat'), callback_data: 'nav:models' }],
+        [{ text: t(L, 'btn.menu'), callback_data: 'nav:start' }],
+      ],
+    },
+  };
+}
+
+// A tap on a model. Only what is offered at this moment is taken: the button may be a month old.
+// Returns the pop-up's text; the screen it was tapped on is drawn again in place.
+function chooseModel(chatId, kind, id, messageId, L) {
+  const u = ensureUser(chatId);
+  const offer = currentOffer();
+  const catalog = chatCatalog();
+  const s = settings();
+  if (kind === 'chat') {
+    const free = id === s.chatModel;
+    const pick = menuModels(s, catalog).find((p) => p.id === id);
+    if (!free && !pick) return t(L, 'toast.model_gone');
+    // The free one is "nothing chosen", so a user keeps the free model when the admin changes it.
+    db.prepare('UPDATE users SET chat_model = ? WHERE chat_id = ?').run(free ? null : id, chatId);
+    log.info('chat model chosen', { chat: chatTag(chatId), model: id });
+    track(drawScreen(chatId, modelsScreen(ensureUser(chatId)), messageId, { resend: false }).catch((e) => log.warn('the models screen was not redrawn', errFields(e))));
+    return t(L, 'toast.model_set', { model: pick?.name ?? freeModelName(catalog, s) });
+  }
+  if (offer[id]?.info.kind !== 'image') return t(L, 'toast.model_gone');
+  db.prepare('UPDATE users SET picture_model = ? WHERE chat_id = ?').run(id, u.chat_id);
+  log.info('picture model chosen', { chat: chatTag(chatId), model: id });
+  track(drawScreen(chatId, pictureModelsScreen(ensureUser(chatId)), messageId, { resend: false }).catch((e) => log.warn('the models screen was not redrawn', errFields(e))));
+  return t(L, 'toast.picture_set', { model: MEDIA_MODELS[id].name });
+}
+
+// ---- 💬 My chats ----
+
+// How many chats the screen shows, newest first. /help names the same number.
+const CHATS_SHOWN = 8;
+
+function dayLabel(L, sec) {
+  try {
+    return new Intl.DateTimeFormat(LANGS[L].locale, { day: 'numeric', month: 'short', timeZone: 'UTC' }).format(new Date(sec * 1000));
+  } catch { return new Date(sec * 1000).toISOString().slice(5, 10); }
+}
+
+function chatsScreen(chatId, L, { deleting = false } = {}) {
+  const chats = listChats(db, chatId, CHATS_SHOWN);
+  const button = (c) => ({ text: ticked(c.current, `${c.title} · ${dayLabel(L, c.updatedAt)}`), callback_data: `${deleting ? 'cd' : 'ch'}:${c.id}` });
+  const rows = chats.map((c) => [button(c)]);
+  if (deleting && chats.length) {
+    return { html: t(L, 'chats.delete_title'), keyboard: { inline_keyboard: [...rows, [{ text: t(L, 'btn.back'), callback_data: 'nav:chats' }]] } };
+  }
+  if (chats.length) rows.push([{ text: t(L, 'kb.clear'), callback_data: 'nav:clear' }, { text: t(L, 'btn.delete_chat'), callback_data: 'nav:chats_del' }]);
+  rows.push([{ text: t(L, 'btn.menu'), callback_data: 'nav:start' }]);
+  return { html: [t(L, 'chats.title'), '', t(L, chats.length ? 'chats.how' : 'chats.none')].join('\n'), keyboard: { inline_keyboard: rows } };
+}
+
+// A piece of a saved chat as a person reads it: without the bot's own records, without Markdown signs,
+// cut to length, escaped.
+const RECORD_LINE = /^[ \t]*\((?:The (?:user|card|picture|video)\b|Card P\d|Picture #\d|Video #\d|No card\b|no reply)[^\n]*\)[ \t]*$/gm;
+function excerpt(text, max) {
+  const plain = plainText(mdToHtml(String(text ?? '').replace(RECORD_LINE, '').trim())).replace(/\n{3,}/g, '\n\n').trim();
+  const chars = [...plain];
+  return escapeHtml(chars.length > max ? `${chars.slice(0, max - 1).join('').trimEnd()}…` : plain);
+}
+
+function openedScreen(chat, L) {
+  const lines = [t(L, 'chats.opened', { title: escapeHtml(chat.title ?? '') })];
+  for (const m of chat.last) {
+    const text = excerpt(m.content, m.role === 'user' ? 300 : 500);
+    if (text) lines.push('', m.role === 'user' ? t(L, 'chats.you', { text }) : t(L, 'chats.me', { text }));
+  }
+  return lines.join('\n');
+}
+
+// A tap on a saved chat: go back to it, or delete it. Returns the pop-up's text.
+function tapChat(chatId, id, { remove, messageId, L }) {
+  if (remove) {
+    const gone = deleteChat(db, chatId, id);
+    if (gone) log.info('chat deleted by its user', { chat: chatTag(chatId), id });
+    track(drawScreen(chatId, chatsScreen(chatId, L, { deleting: true }), messageId, { resend: false }).catch((e) => log.warn('the chats screen was not redrawn', errFields(e))));
+    return t(L, gone ? 'toast.chat_deleted' : 'toast.chat_gone');
+  }
+  const chat = openChat(db, chatId, id);
+  if (!chat) return t(L, 'toast.chat_gone');
+  track(tg.sendMessage(chatId, openedScreen(chat, L), { reply_markup: quickKeyboard(L) }).catch((e) => log.warn('the opened chat was not shown', errFields(e))));
+  return '';
 }
 
 // The "/" menu, in one language; admins also see /stats.
 function commandsFor(L, admin = false) {
-  const list = ['start', 'balance', 'topup', 'invite', 'language', 'clear', 'help', 'paysupport']
+  const list = ['start', 'picture', 'video', 'new', 'chats', 'models', 'balance', 'topup', 'invite', 'language', 'help', 'paysupport']
     .map((c) => ({ command: c, description: t(L, `cmd.${c}`) }));
   return admin ? [...list, { command: 'stats', description: 'Admin: rail and studio status' }] : list;
 }
 
-// A new language: saved, said in that language, and the keyboard and "/" menu redrawn in it.
-async function setLanguage(chatId, code) {
-  if (!isLang(code)) return;
-  db.prepare('UPDATE users SET lang = ? WHERE chat_id = ?').run(code, chatId);
+// A new language: saved as the user's own choice, which no message changes any more, said in that language,
+// and the keyboard and "/" menu redrawn in it. `first`: the answer to the question a new user is asked under
+// their first screen -- they get that screen again, now in a language they read.
+async function setLanguage(chatId, code, { first = false } = {}) {
+  const was = langOf(db, chatId);
+  db.prepare('UPDATE users SET lang = ?, lang_picked = 1 WHERE chat_id = ?').run(code, chatId);
   log.info('language changed', { chat: chatTag(chatId), lang: code });
-  await tg.sendMessage(chatId, t(code, 'lang.changed', { flag: LANGS[code].flag, name: LANGS[code].name }), { reply_markup: quickKeyboard(code) });
+  if (first && was !== code) {
+    const u = ensureUser(chatId);
+    const isNew = nowSec() - u.created_at < 3600;
+    const gift = isNew ? db.prepare('SELECT delta_micro_usd d FROM ledger WHERE idem_key = ?').get(`welcome:${chatId}`)?.d : 0;
+    const invited = isNew && db.prepare('SELECT 1 FROM referrals WHERE referred_chat_id = ?').get(chatId);
+    await sendScreen(chatId, startScreen(u, { giftMicro: BigInt(gift ?? 0), invite: invited ? 'recorded' : null }), quickKeyboard(code));
+  } else {
+    await tg.sendMessage(chatId, t(code, 'lang.changed', { flag: LANGS[code].flag, name: LANGS[code].name }), { reply_markup: quickKeyboard(code) });
+  }
   const r = await tg.setMyCommands(commandsFor(code, ADMIN_CHATS.has(chatId)), { type: 'chat', chat_id: chatId });
   if (!r.ok) log.warn('setMyCommands (chat language) failed', { desc: r.description });
 }
@@ -858,19 +1100,56 @@ async function sendScreen(chatId, html, keyboard) {
   }
 }
 
+// A screen a user moves about in (models, chats): drawn over the message its button was on, or sent when
+// there is none. `resend`: when that message can no longer be changed, send the screen instead -- not
+// after a choice, which the pop-up has already confirmed.
+async function drawScreen(chatId, { html, keyboard }, messageId = null, { resend = true } = {}) {
+  if (messageId !== null) {
+    const r = await tg.call('editMessageText', {
+      chat_id: chatId, message_id: messageId, text: html, parse_mode: 'HTML', link_preview_options: { is_disabled: true }, reply_markup: keyboard,
+    });
+    if (r.ok || r.unknown || !resend || /not modified/i.test(r.description ?? '')) return;
+  }
+  await sendScreen(chatId, html, keyboard);
+}
+
 // What each menu button (and its typed alias) shows. `null` from a handler means it sent its own
 // messages. Shared by the slash commands and the inline buttons so the two can never drift.
-// `fresh` is set when this very message opened the account (lib/rewards.mjs openAccount).
-async function showScreen(chatId, u, which, fresh = null) {
+// `fresh` is set when this very message opened the account (lib/rewards.mjs openAccount); `messageId`
+// is the message whose button was tapped.
+async function showScreen(chatId, u, which, fresh = null, messageId = null) {
   const L = langOfUser(u);
   switch (which) {
     case 'start':
       await sendScreen(chatId, startScreen(u, fresh), quickKeyboard(L));
       // A new user is asked their language once -- it was guessed from Telegram's.
-      if (fresh?.created) await tg.sendMessage(chatId, t(L, 'lang.choose'), { reply_markup: languageKeyboard(L) });
+      if (fresh?.created) await tg.sendMessage(chatId, t(L, 'lang.choose'), { reply_markup: languageKeyboard(L, true) });
       return null;
     case 'help':
-      await sendScreen(chatId, helpScreen(L), backKeyboard(L));
+      await sendScreen(chatId, helpScreen(u), {
+        inline_keyboard: [[{ text: t(L, 'kb.language'), callback_data: 'nav:language' }], [{ text: t(L, 'btn.menu'), callback_data: 'nav:start' }]],
+      });
+      return null;
+    case 'picture':
+    case 'video': {
+      const screen = makeScreen(u, which);
+      if (!screen) { await tg.sendMessage(chatId, t(L, 'again.unavailable')); return null; }
+      // The question belongs into the chat, or "a cat on a table" would mean nothing there. Once, however often it is tapped.
+      const pressed = `(The user pressed ${which === 'picture' ? '🎨 Picture' : '🎬 Video'}.)`;
+      keepInOrder(chatId, currentChat(db, chatId), (last) => (last?.endsWith(screen.asked) ? []
+        : [{ role: 'user', content: pressed }, { role: 'assistant', content: screen.asked }]));
+      await sendScreen(chatId, screen.html, screen.keyboard);
+      return null;
+    }
+    case 'models':
+      await drawScreen(chatId, modelsScreen(u), messageId);
+      return null;
+    case 'models_pic':
+      await drawScreen(chatId, pictureModelsScreen(u), messageId);
+      return null;
+    case 'chats':
+    case 'chats_del':
+      await drawScreen(chatId, chatsScreen(chatId, L, { deleting: which === 'chats_del' }), messageId);
       return null;
     case 'invite': {
       const s = inviteScreen(chatId, L);
@@ -882,7 +1161,7 @@ async function showScreen(chatId, u, which, fresh = null) {
       return null;
     case 'balance':
       await sendScreen(chatId, balanceScreen(u), {
-        inline_keyboard: [[{ text: t(L, 'btn.topup'), callback_data: 'nav:topup' }, { text: t(L, 'btn.menu'), callback_data: 'nav:start' }]],
+        inline_keyboard: [[{ text: t(L, 'btn.topup'), callback_data: 'nav:topup' }], ...inviteRow(L), [{ text: t(L, 'btn.menu'), callback_data: 'nav:start' }]],
       });
       return null;
     case 'topup': {
@@ -891,7 +1170,7 @@ async function showScreen(chatId, u, which, fresh = null) {
       const rows = pk.map((p) => [{ text: packageButtonText(p), callback_data: `st:${p.index}` }]);
       rows.push([{ text: t(L, 'btn.pcn'), callback_data: 'nav:topup_pcn' }]);
       if (WPCN_ENABLED) rows.push([{ text: t(L, 'btn.wpcn'), callback_data: 'nav:topup_wpcn' }]);
-      rows.push([{ text: t(L, 'btn.menu'), callback_data: 'nav:start' }]);
+      rows.push(...inviteRow(L), [{ text: t(L, 'btn.menu'), callback_data: 'nav:start' }]);
       await tg.sendMessage(chatId, [
         t(L, 'topup.title', { balance: balanceLabel(u.balance_micro_usd) }),
         '',
@@ -931,13 +1210,16 @@ async function showScreen(chatId, u, which, fresh = null) {
       return null;
     }
     case 'clear': {
-      db.prepare('DELETE FROM conversations WHERE chat_id = ?').run(chatId);
+      const was = db.prepare('SELECT current_chat c FROM users WHERE chat_id = ?').get(chatId)?.c ?? null;
+      const now = newChat(db, chatId, nowSec(), { inUse: (id) => openTurns.has(id) });
       const open = db.prepare("SELECT id FROM proposals WHERE chat_id = ? AND state = 'open'").all(chatId);
       for (const p of open) {
         cancelProposal(db, chatId, p.id);
         await setCardStatus(jobDeps(), p.id, 'card.st.new_chat');
       }
-      await sendScreen(chatId, t(L, 'clear.done'), backKeyboard(L));
+      // The same one: nothing had been said in it yet, so there is nothing to go back to.
+      const empty = was === null || was === now;
+      await sendScreen(chatId, empty ? t(L, 'clear.empty') : t(L, 'clear.done', buttonNames(L)), backKeyboard(L));
       return null;
     }
     default:
@@ -946,7 +1228,8 @@ async function showScreen(chatId, u, which, fresh = null) {
 }
 
 // A ledger row as a person reads it: WHAT it was and WHEN, not the row's kind tag. A studio charge
-// is noted "media <model> P<card> …"; older rows name the chat model ("agent <model> …",
+// is noted "media <model> P<card> …" and a paid chat answer "chat <model> in=…" (its days are added up in
+// balanceScreen); older rows name the chat model ("agent <model> …",
 // "stream <model> …", "<model> in=…").
 function ledgerLabel(l, L) {
   if (l.kind === 'ai_turn') {
@@ -973,10 +1256,22 @@ function ledgerLabel(l, L) {
   return t(L, 'led.adjust');
 }
 
+// A ledger row that is one paid chat answer (settled in paidTurn).
+const PAID_CHAT = "(kind = 'ai_turn' AND COALESCE(note, '') LIKE 'chat %')";
+const paidChatSince = (since) => db.prepare(`SELECT COUNT(*) n, COALESCE(-SUM(delta_micro_usd), 0) micro FROM ledger WHERE ${PAID_CHAT} AND created_at >= ?`).get(since);
+
 function balanceScreen(u) {
   const L = langOfUser(u);
-  // A grant row moves nothing and no longer means anything; it is not shown.
-  const led = db.prepare("SELECT * FROM ledger WHERE chat_id=? AND kind <> 'grant' ORDER BY id DESC LIMIT 10").all(u.chat_id);
+  // A grant row moves nothing and no longer means anything; it is not shown. Paid chat answers are many
+  // and small, so a day of them is one line.
+  const led = db.prepare(
+    `SELECT kind, idem_key, note, delta_micro_usd, created_at, NULL AS answers, id AS last FROM ledger
+      WHERE chat_id = ? AND kind <> 'grant' AND NOT ${PAID_CHAT}
+     UNION ALL
+     SELECT 'ai_turn', NULL, NULL, SUM(delta_micro_usd), MAX(created_at), COUNT(*), MAX(id) FROM ledger
+      WHERE chat_id = ? AND ${PAID_CHAT} GROUP BY created_at / 86400
+     ORDER BY last DESC LIMIT 10`
+  ).all(u.chat_id, u.chat_id);
   const lines = [t(L, 'bal.balance', { balance: balanceLabel(u.balance_micro_usd) })];
   if (u.reserved_micro_usd > 0) lines.push(t(L, 'bal.reserved', { amount: `$${escapeHtml(microUsdToString(u.reserved_micro_usd, 4))}` }));
   if (u.balance_micro_usd < 0) lines.push('', t(L, 'bal.negative'));
@@ -985,6 +1280,10 @@ function balanceScreen(u) {
   if (led.length) {
     lines.push('', t(L, 'bal.recent'));
     for (const l of led) {
+      if (l.answers !== null) {
+        lines.push(`· ${escapeHtml(dayLabel(L, l.created_at))} · ${t(L, 'led.chat', { n: l.answers })} −${escapeHtml(smallMoney(-l.delta_micro_usd))}`);
+        continue;
+      }
       const sign = l.delta_micro_usd >= 0 ? '+' : '−';
       lines.push(`· ${escapeHtml(whenLabel(L, l.created_at))} · ${ledgerLabel(l, L)} ${sign}$${escapeHtml(microUsdToString(Math.abs(l.delta_micro_usd), 4))}`);
     }
@@ -996,20 +1295,30 @@ function balanceScreen(u) {
 // The studio: what the user sends, and the buttons on cards and results.
 // ---------------------------------------------------------------------------
 
-// What a picture model can take: a photo, an image sent as a file, a still sticker. Anything else
-// (a voice note, a PDF, a clip) is answered for free and never reaches the agent.
-function collectPictures(msg) {
+// What a picture model can take: a photo, or an image sent as a file. A clip is clipOf's, a recording
+// lib/voice.mjs's, and any other file is answered for free and never reaches the agent. A still sticker counts
+// only when somebody replies to it ("make this a poster"): sent by itself it is a smile, not a picture to work on.
+function collectPictures(msg, { stickers = false } = {}) {
   const out = [];
   if (Array.isArray(msg.photo) && msg.photo.length) {
     const biggest = msg.photo[msg.photo.length - 1];
     if (biggest?.file_id) out.push(biggest.file_id);
   }
   if (msg.document?.file_id && /^image\/(png|jpe?g|webp)$/.test(msg.document.mime_type ?? '')) out.push(msg.document.file_id);
-  if (msg.sticker?.file_id && !msg.sticker.is_animated && !msg.sticker.is_video) out.push(msg.sticker.file_id);
+  if (stickers && msg.sticker?.file_id && !msg.sticker.is_animated && !msg.sticker.is_video) out.push(msg.sticker.file_id);
   return out;
 }
-const carriesOtherMedia = (msg) => !!(msg.video || msg.animation || msg.audio || msg.voice || msg.video_note
-  || (msg.document && !/^image\/(png|jpe?g|webp)$/.test(msg.document.mime_type ?? '')));
+// A clip: a video, a GIF (Telegram sends those as MP4, with a `document` beside them), a round one, or a
+// video sent as a file.
+function clipOf(msg) {
+  const v = msg.video ?? msg.animation ?? msg.video_note ?? (/^video\//.test(msg.document?.mime_type ?? '') ? msg.document : null);
+  return v?.file_id ? { fileId: v.file_id, bytes: Number(v.file_size) || 0 } : null;
+}
+// Sent on purpose, but nothing we can open. A sticker is the smile it stands for; a service message, such as a
+// pinned one, is none of these.
+const OTHER_CONTENT = ['document', 'sticker', 'poll', 'contact', 'location', 'venue', 'dice', 'story', 'paid_media'];
+const cannotOpen = (m) => !collectPictures(m).length && !clipOf(m) && !recordingOf(m) && OTHER_CONTENT.some((k) => m[k] && !(k === 'sticker' && m.sticker.emoji));
+const numbers = (ids) => ids.map((id) => `#${id}`).join(', ');
 
 // A picture the user sent becomes item #N, so the agent can point at it.
 function registerUpload(chatId, fileId, messageId) {
@@ -1029,7 +1338,7 @@ function itemFromReply(chatId, msg) {
   if (!r || r.chat?.id !== chatId) return null;
   const hit = db.prepare('SELECT id FROM items WHERE chat_id = ? AND tg_message_id = ?').get(chatId, r.message_id);
   if (hit) return hit.id;
-  const pics = collectPictures(r);
+  const pics = collectPictures(r, { stickers: true });
   if (!pics.length) return null;
   const kind = r.from?.is_bot ? 'image' : 'upload';
   const ins = db.prepare(
@@ -1039,54 +1348,516 @@ function itemFromReply(chatId, msg) {
   return ins.changes === 1 ? Number(ins.lastInsertRowid) : null;
 }
 
-// One conversation at a time per chat, in order; a picture being drawn does not block talking.
+// Or it points at words that name items ("#3 is ready", a card that changes #3): those are what it is about.
+function itemsNamedIn(chatId, msg) {
+  const r = msg.reply_to_message;
+  if (!r || r.chat?.id !== chatId) return [];
+  return [...new Set(idsIn(msg.quote?.text ?? r.text ?? r.caption ?? ''))].filter((id) => ownItem(db, chatId, id)).slice(0, 4);
+}
+
+// Sent on from somebody else. What people forward from a chat of their own they wrote themselves.
+const somebodyElses = (m) => !!m.forward_origin && !(m.from && m.forward_origin.sender_user?.id === m.from.id);
+
+// What recordings said, for a reply to one. Only in memory: what a user deletes is to be gone.
+const heard = new Map();
+const HEARD_KEPT = 500;
+
+// The words a message replies to, as a note for the model: "Why?" means nothing without them. The part the user
+// marked, or the whole message, in one line and cut -- without the line on model and price under our answers. Of a
+// message in another chat Telegram gives only what was marked. A file has no words: ours is code out of an answer
+// (sendCode), theirs nobody has read.
+const QUOTED_MAX = 500;
+const inOneLine = (text) => {
+  const chars = [...text.replace(/\s+/g, ' ').trim()];
+  return chars.length > QUOTED_MAX ? `${chars.slice(0, QUOTED_MAX - 1).join('').trimEnd()}…` : chars.join('');
+};
+function quotedText(chatId, msg) {
+  const r = msg.reply_to_message?.chat?.id === chatId ? msg.reply_to_message : null;
+  const what = r && recordingOf(r) ? 'recording' : 'message';
+  const raw = msg.quote?.text ?? (what === 'recording' ? heard.get(`${chatId}:${r.message_id}`) : null) ?? r?.text ?? r?.caption ?? '';
+  const said = inOneLine(String(raw).replace(/\n[^\n]* · <?\$\d+(?:\.\d+)?\s*$/, ''));
+  const file = !r || !cannotOpen(r) ? null
+    : r.from?.is_bot ? `(The user is replying to the file "${String(r.document?.file_name ?? 'code').replace(/[\s"]+/g, ' ').slice(0, 80)}": code from an earlier answer of yours.)`
+      : '(The user is replying to something that cannot be opened here, such as a file. You have not seen it.)';
+  if (!said) return file ?? (what === 'recording' ? '(The user is replying to an earlier recording of theirs.)' : null);
+  const whose = !r ? 'a message in another chat' : somebodyElses(r) ? `a ${what} they forwarded, which is somebody else's` : r.from?.is_bot ? `your ${what}` : `their own ${what}`;
+  return `${file ? `${file}\n` : ''}(The user is replying to ${whose}: "${said}")`;
+}
+
+// A clip the user sent becomes item #N too. It is downloaded for its exact length: that is what changing
+// it costs, and Telegram's own `duration` is only what the sender's app claims. Returns { id, seconds },
+// or { problem }: 'bad' = not a clip we can work with, 'lost' = it could not be fetched now.
+const CLIP_MAX_MB = 20;                             // Telegram's limit for what a bot may download
+const CLIP_LONGEST = MEDIA_MODELS['grok-imagine-video'].extendMaxSeconds;
+async function registerClip(chatId, clip, messageId) {
+  const known = db.prepare("SELECT id, seconds FROM items WHERE chat_id = ? AND tg_message_id = ? AND kind = 'video'").get(chatId, messageId);
+  if (known) return known;
+  const maxBytes = CLIP_MAX_MB * 1024 * 1024;
+  if (clip.bytes > maxBytes) return { problem: 'bad' };
+  const dl = await tg.downloadFile(clip.fileId, { maxBytes });
+  if (!dl.ok) {
+    log.warn('a clip a user sent could not be downloaded', { chat: chatTag(chatId), why: dl.reason });
+    return { problem: /over the|too big/i.test(dl.reason ?? '') ? 'bad' : 'lost' };
+  }
+  const seconds = mp4Seconds(dl.buffer);
+  if (seconds === null || seconds > CLIP_LONGEST + 0.1) return { problem: 'bad' };
+  const now = nowSec();
+  // No job and no proposal: that is what makes it the user's own clip, never one of ours.
+  const r = db.prepare(
+    `INSERT INTO items (chat_id, kind, tg_file_id, tg_message_id, seconds, delivered_at, created_at)
+     VALUES (?, 'video', ?, ?, ?, ?, ?)
+     ON CONFLICT (chat_id, tg_message_id) WHERE tg_message_id IS NOT NULL DO NOTHING`
+  ).run(chatId, clip.fileId, messageId, seconds, now, now);
+  return r.changes === 1 ? { id: Number(r.lastInsertRowid), seconds } : { problem: 'lost' };
+}
+
+// What else can be done with an item, as rows of buttons under it (lib/jobs.mjs puts them under a result too).
+function nextRows(it) {
+  const L = langOf(db, it.chat_id);
+  const s = settings();
+  const offer = currentOffer();
+  if (it.kind !== 'video') return offer[s.videoModel]?.i2v ? [[{ text: t(L, 'btn.animate'), callback_data: `an:${it.id}` }]] : [];
+  return clipModes(offer[s.videoEditModel], it.seconds).extend ? [[{ text: t(L, 'btn.longer'), callback_data: `lo:${it.id}` }]] : [];
+}
+const withRows = (rows) => (rows.length ? { reply_markup: { inline_keyboard: rows } } : {});
+
+// Photos or a clip without a word: kept, and the user is told what can be done with them. No model is asked.
+async function gotPhotos(chatId, ids) {
+  await tg.sendMessage(chatId, t(langOf(db, chatId), 'msg.got_photo', { ids: numbers(ids) }), withRows(ids.length === 1 ? nextRows(ownItem(db, chatId, ids[0])) : []));
+}
+async function gotClip(chatId, clip) {
+  const L = langOf(db, chatId);
+  const editor = currentOffer()[settings().videoEditModel];
+  const vars = { id: `#${clip.id}`, seconds: wholeSeconds(clip.seconds), max: MEDIA_MODELS['grok-imagine-video'].editMaxSeconds };
+  await tg.sendMessage(chatId, !editor || clipModes(editor, clip.seconds).edit ? t(L, 'msg.got_video', vars) : t(L, 'msg.got_video_long', vars),
+    withRows(nextRows(ownItem(db, chatId, clip.id))));
+}
+
+// A recording, written down (lib/voice.mjs): what was understood is shown as a reply to it, so that a wrong word
+// is seen at once. null = it could not be, and the user knows why.
+async function hear(chatId, p) {
+  const r = await listen({ db, tg, media }, chatId, p.recording);
+  const L = langOf(db, chatId);
+  const html = !r.problem ? `🎤 <i>${escapeHtml(r.text)}</i>`
+    : r.problem === 'long' ? t(L, 'voice.long', { min: VOICE_MAX_MINUTES, mb: VOICE_MAX_MB })
+      : r.problem === 'limit' ? t(L, 'voice.limit') : r.problem === 'nothing' ? t(L, 'voice.nothing') : t(L, 'voice.lost');
+  await tg.sendLong(chatId, html, { reply_parameters: { message_id: p.msg.message_id, allow_sending_without_reply: true } });
+  if (r.problem) return null;
+  heard.set(`${chatId}:${p.msg.message_id}`, r.text);
+  if (heard.size > HEARD_KEPT) heard.delete(heard.keys().next().value);
+  return r.text;
+}
+
+// The messages that belong together (lib/gather.mjs), in their place in the chat's queue, as ONE question to the
+// model: what they bring by number, what somebody else wrote or said quoted, and the user's own words last. A
+// clip's and a recording's download can take a while, and the user's next words are about them. `again`: the album
+// these came with has had its answer already.
+const WISHED = {
+  picture: '(The user wrote this with /picture: they want a picture; call propose for it.)',
+  video: '(The user wrote this with /video: they want a video; call propose for it.)',
+};
+// Something in it cannot be opened. If there is anything else to look at -- somebody's post, a photo beside it -- the
+// model is asked and knows what it has not seen. The user's words alone would be answered as if it had been opened:
+// they are told, and no model is asked.
+const CLOSED = {
+  clip: { told: 'msg.video_off', note: '(The user sent a video that could not be opened: you have not seen it.)' },
+  file: { told: 'msg.photos_only', note: '(The user sent something that cannot be opened here, such as a file. You have not seen it.)' },
+};
+const UNHEARD = '(The user sent a recording that could not be written down: you have not heard it.)';
+const CLIP_UNSEEN = '(The user is replying to a video that could not be opened: you have not seen it.)';
+// When no model is asked, the chat still knows of it and of the words that came with it: "What does it say?" may come
+// next. The first thing in a chat has to be the user's own line (`last` is missing), or it is not sent to a model.
+const unopenedRecord = (notes, words) => (last) => [{
+  role: last === undefined ? 'user' : 'assistant',
+  content: [...notes, ...(words.trim() ? [`(The user wrote this with it: "${inOneLine(words)}")`] : [])].join('\n'),
+}];
+async function answerParts(chatId, historyId, parts, again = false) {
+  const notes = new Set();
+  const unseen = new Set();            // what could not be opened, for the model
+  const replyTo = [];
+  const photos = parts.flatMap((p) => p.ids);
+  const clips = [];
+  const theirs = [];
+  const typed = parts.filter((p) => p.text && !p.forwarded).map((p) => p.text);
+  const spoken = [];
+  let unopened = null;                 // what to say about the first thing that could not be opened; '': that was said
+  // From all of it together: the end of a long text alone would pass for the language they speak.
+  if (typed.length) learnLanguage(ensureUser(chatId), parts[0].msg, typed.join('\n'));
+  // Nothing goes to the model: the chat still knows what was sent.
+  const keep = () => {
+    if (unseen.size) writeDown(chatId, historyId, unopenedRecord([...unseen], typed.join('\n')));
+    for (const c of clips) note(chatId, `(The user sent video #${c.id}, ${wholeSeconds(c.seconds)} s, without a caption.)`, historyId);
+    if (photos.length) note(chatId, `(The user sent photo${photos.length > 1 ? 's' : ''} ${numbers(photos)} without a caption.)`, historyId);
+  };
+
+  for (const p of parts) {
+    for (const n of p.notes) notes.add(n);
+    replyTo.push(...p.replyTo);
+    if (p.closed) {
+      unseen.add(CLOSED[p.closed].note);
+      unopened ??= again ? '' : t(langOf(db, chatId), CLOSED[p.closed].told);
+    }
+    if (p.clipReplied) {
+      const c = await registerClip(chatId, p.clipReplied, p.msg.reply_to_message.message_id);
+      if (c.id) { notes.add(`(The user is replying to #${c.id}, a video of ${wholeSeconds(c.seconds)} s.)`); replyTo.push(c.id); }
+      else notes.add(CLIP_UNSEEN);
+    }
+    if (p.clip) {
+      const c = await registerClip(chatId, p.clip, p.msg.message_id);
+      if (!c.problem) clips.push(c);
+      else {
+        const L = langOf(db, chatId);
+        unseen.add(CLOSED.clip.note);
+        unopened ??= c.problem === 'bad' ? t(L, 'msg.video_bad', { max: CLIP_LONGEST, mb: CLIP_MAX_MB }) : t(L, 'msg.error');
+      }
+    }
+    if (p.recording) {
+      const words = await hear(chatId, p);
+      if (words === null) { notes.add(UNHEARD); unopened ??= ''; }
+      else if (p.recording.spoken && !(p.forwarded && somebodyElses(p.msg))) spoken.push(words);
+      else theirs.push('(The user sent a recording, written down by a speech recogniser:)', quoted(words));
+    }
+    if (p.text && p.forwarded) {
+      theirs.push(somebodyElses(p.msg) ? '(The user forwarded this message; somebody else wrote it:)' : '(The user forwarded this message, which they wrote themselves:)', quoted(p.text));
+    }
+  }
+
+  const wish = parts.find((p) => p.wish)?.wish ?? null;
+  const own = [...typed, ...spoken];
+  if (spoken.length) learnLanguage(ensureUser(chatId), parts[0].msg, own.join('\n'));
+  const blind = unopened !== null && !photos.length && !clips.length && !theirs.length;
+  if (blind || (!own.length && !theirs.length && !wish)) {
+    keep();
+    for (const c of clips) await gotClip(chatId, c);
+    if (photos.length) await gotPhotos(chatId, photos);
+    if (unopened) await tg.sendMessage(chatId, unopened);
+    return;
+  }
+  if (unopened && !parts.some((p) => p.forwarded && p.text)) await tg.sendMessage(chatId, unopened);
+  const maxChars = settings().chatMaxChars;
+  const chars = (forwarded) => parts.reduce((n, p) => n + (p.forwarded === forwarded ? p.text.length : 0), 0);
+  if (chars(false) > maxChars * Math.min(4, Math.max(1, typed.length)) || chars(true) > maxChars * 4) {
+    keep();
+    await tg.sendMessage(chatId, t(langOf(db, chatId), 'msg.too_long', { n: maxChars }));
+    return;
+  }
+
+  const content = [
+    ...notes, ...unseen,
+    ...(photos.length ? [`(The user sent ${photos.length > 1 ? 'photos' : 'a photo'}: ${numbers(photos)}.)`] : []),
+    ...clips.map((c) => `(The user sent a video: #${c.id}, ${wholeSeconds(c.seconds)} s.)`),
+    ...(wish ? [WISHED[wish]] : []),
+    ...(parts.some((p) => p.sticker) ? ['(The user sent a sticker.)'] : []),
+    ...theirs,
+    ...(theirs.length && own.length ? [''] : []),
+    ...typed,
+    ...(spoken.length ? ['(The user spoke this; a speech recogniser wrote it down, so a word may be wrong.)', ...spoken] : []),
+  ].join('\n');
+  await runChat(chatId, parts[0].msg.__update_id, content, {
+    // A clip is named like a photo is, so that no older photo is taken for what this is about (picturesToSee).
+    text: own.join('\n'), uploaded: [...photos, ...clips.map((c) => c.id)], replyTo, historyId,
+    // A smile is answered, but nobody pays a strong model for it.
+    free: parts.every((p) => p.sticker),
+  });
+}
+
+// One conversation at a time per chat, in order; a picture being drawn does not block talking. `historyId` is
+// the saved chat the message was written in: it is in use until the answer is there, or /new would take it for
+// an empty one and use it again (lib/chats.mjs newChat). Returns a promise that always resolves, or null:
+// three are waiting already.
 const chatQueues = new Map();
-function enqueueChat(chatId, fn) {
+const openTurns = new Map();          // saved chat -> answers waiting or being written in it
+const writing = limiter(MAX_CONCURRENT_TURNS);
+function enqueueChat(chatId, historyId, fn) {
   const q = chatQueues.get(chatId) ?? { tail: Promise.resolve(), depth: 0 };
   if (q.depth >= 3) return null;
   q.depth++;
-  q.tail = q.tail.then(fn).catch((e) => log.error('chat turn threw', errFields(e))).finally(() => {
+  openTurns.set(historyId, (openTurns.get(historyId) ?? 0) + 1);
+  q.tail = q.tail.then(() => writing(fn)).catch(async (e) => {
+    log.error('chat turn threw', errFields(e));
+    try { await tg.sendMessage(chatId, t(langOf(db, chatId), 'msg.error')); } catch { /* best effort */ }
+  }).finally(() => {
     q.depth--;
     if (q.depth === 0) chatQueues.delete(chatId);
+    const left = openTurns.get(historyId) - 1;
+    if (left > 0) openTurns.set(historyId, left); else openTurns.delete(historyId);
   });
   chatQueues.set(chatId, q);
   return q.tail;
 }
 
-// Albums arrive as several messages; the caption-less ones get one short answer between them.
-const answeredAlbums = new Map();
-
-async function sendAgentText(chatId, text, fallback, L = langOf(db, chatId)) {
-  const html = text ? mdToHtml(text) : fallback;
-  if (html) await tg.sendLong(chatId, html, { reply_markup: quickKeyboard(L) });
+// What the chat is told goes in after the answer being written now: that one is kept together with the message it
+// answers. `entries`, or a function of the chat's last line that makes them.
+function keepInOrder(chatId, historyId, entries) {
+  const q = chatQueues.get(chatId);
+  if (!q) { writeDown(chatId, historyId, entries); return; }
+  track(q.tail.then(() => writeDown(chatId, historyId, entries)).catch((e) => log.error('the chat was not told', errFields(e))));
+}
+function writeDown(chatId, historyId, entries) {
+  const list = typeof entries === 'function' ? entries(loadHistory(db, chatId, 1000, historyId).at(-1)?.content) : entries;
+  if (list.length) appendHistory(db, chatId, list, historyId);
 }
 
-// One free chat turn: the agent talks, and may propose a card.
-async function runChat(chatId, updateId, userContent) {
+// Puts a message with those it belongs to, or gives it its own place in the chat's queue. Returns { later }, the
+// answer to all of them; a text to send instead; or null. `fresh`: the account this message opened -- its first
+// screen goes out before the answer, from the queue, so that the rest of an album does not overtake it.
+const gathering = gatherer();
+function take(chatId, historyId, part, fresh) {
+  const joined = gathering.join(chatId, historyId, part);
+  if (joined) return joined.later && { later: joined.later };             // null: refused, and told so once
+  if (part.album && !part.text && !part.wish && !part.clip && !part.recording && answeredAlbums.has(part.album)) {
+    // Came long after the others, which have had their answer.
+    if (part.ids.length) keepInOrder(chatId, historyId, [{ role: 'assistant', content: `(The user sent photo ${numbers(part.ids)} without a caption.)` }]);
+    return null;
+  }
+  const g = gathering.begin(chatId, historyId, part);
+  // The first screen speaks the language of the first words.
+  if (fresh && part.text && !part.forwarded) learnLanguage(ensureUser(chatId), part.msg, part.text);
+  g.later = enqueueChat(chatId, historyId, async () => {
+    if (fresh) await showScreen(chatId, ensureUser(chatId), 'start', fresh);
+    const parts = await gathering.all(chatId, g);
+    const [again] = parts.map((p) => albumAnswered(p.msg));
+    await answerParts(chatId, historyId, parts, again);
+  });
+  if (g.later) return { later: g.later };
+  return albumAnswered(part.msg) ? null : t(langOf(db, chatId), 'msg.busy');
+}
+
+// Albums that have had their answer: what comes late is not told the same again.
+const answeredAlbums = new Map();
+// Has this message's album had its answer? Says yes from the second message on.
+function albumAnswered(msg) {
+  if (!msg.media_group_id) return false;
+  if (answeredAlbums.has(msg.media_group_id)) return true;
+  answeredAlbums.set(msg.media_group_id, nowSec());
+  for (const [k, at] of answeredAlbums) if (nowSec() - at > 600) answeredAlbums.delete(k);
+  return false;
+}
+
+// ---- a chat turn --------------------------------------------------------------------------------
+//
+// WHO ANSWERS: the model the user chose, if they can pay for it now; otherwise the free one, with a line
+// under the answer that says so. WHO PAYS: the free model is the house's. For a paid one the worst case is
+// reserved before the call and what was really used is taken after the answer went out (lib/chat-models.mjs);
+// no answer that reached the user, no charge. The model says nothing about money that is believed.
+
+// The pictures this message is about, as the model takes them: Telegram's copy, which it keeps for good.
+// Returns { pictures, lost }: one that cannot be read (over the limit, or not to be had now) is named in
+// `lost`, so that the model asks for it again and not for its number.
+const SEEN_PICTURE_MAX_BYTES = 4 * 1024 * 1024;
+async function readPictures(chatId, rows) {
+  const pictures = [];
+  const lost = [];
+  for (const it of rows) {
+    const dl = it.tg_file_id ? await tg.downloadFile(it.tg_file_id, { maxBytes: SEEN_PICTURE_MAX_BYTES }) : { ok: false, reason: 'no copy at Telegram' };
+    const mediaType = dl.ok ? sniffMime(dl.buffer) : null;
+    if (mediaType) { pictures.push({ id: it.id, mediaType, data: dl.buffer.toString('base64') }); continue; }
+    lost.push(it.id);
+    log.info('a picture is not shown to the chat model', { chat: chatTag(chatId), item: it.id, why: dl.ok ? 'not a PNG, JPEG or WebP' : dl.reason });
+  }
+  return { pictures, lost };
+}
+
+// While the language is our guess, the user's own words say more about it than Telegram's setting did
+// (lib/i18n.mjs learnLang). Returns the one to go on in. A language the user picked stays. `text` is what they wrote
+// or said themselves, never what they forwarded.
+function learnLanguage(u, msg, text) {
+  const now = langOfUser(u);
+  if (u.lang_picked === 1) return now;
+  const lang = learnLang(text, { menus: now, home: detectLang(msg.from?.language_code) });
+  if (!lang) return now;
+  db.prepare('UPDATE users SET lang = ? WHERE chat_id = ? AND lang_picked = 0').run(lang, u.chat_id);
+  log.info('language learned from a message', { chat: chatTag(u.chat_id), lang });
+  return lang;
+}
+
+// "… is writing" while the model works. A draft lives about 30 s, so it is pushed again and again until
+// the returned function stops it -- which waits for the last push, or it could land under the answer.
+const WRITING_EVERY_MS = 10000;
+function showWriting({ chatId, updateId, L }, name = null) {
+  const draft = new DraftStream(tg, chatId, draftIdFor(updateId), { canStop: false });
+  const started = Date.now();
+  let last = Promise.resolve();
+  const push = () => {
+    const s = Math.round((Date.now() - started) / 1000);
+    last = draft.push(name ? t(L, 'chat.writing', { model: escapeHtml(name), s }) : '<i>✍️ …</i>').catch(() => undefined);
+  };
+  push();
+  const h = setInterval(push, WRITING_EVERY_MS);
+  return async () => { clearInterval(h); await last; };
+}
+
+// Everything a turn needs, whichever model answers it. `seen`: { text, uploaded, replyTo, historyId, free } -- the
+// user's own words, the item numbers this message is about, and the saved chat it was written in: the answer
+// belongs there, also when the user has opened another one while it waited. `free`: the free model answers this,
+// whatever the user chose, and there is nothing to say about that.
+async function runChat(chatId, updateId, userContent, seen = {}) {
   const u = ensureUser(chatId);
   const L = langOfUser(u);
-  const s = settings();
-  const gate = chatGate(db, chatId, {
-    perHour: s.chatPerHour, dailyBudget: s.chatDailyBudget, balanceMicro: u.balance_micro_usd,
-    rateRemaining: oona.rateLimitRemaining, rlFloor: RL_FLOOR, lang: L,
-  });
-  if (gate.refuse) { await tg.sendMessage(chatId, gate.refuse); return; }
-
-  const m = marginE6();
   const offer = currentOffer();
-  const draft = new DraftStream(tg, chatId, draftIdFor(updateId), { canStop: false });
-  await draft.push('<i>✍️ …</i>').catch(() => undefined);
+  const catalog = chatCatalog();
+  const s = settingsFor(u, offer, settings());
+  const historyId = seen.historyId ?? currentChat(db, chatId);
+  const about = { historyId, uploaded: seen.uploaded ?? [], replyTo: seen.replyTo ?? null, text: seen.text ?? '' };
 
-  let r;
+  const free = freeModelName(catalog, s);
+  let pick = null;
+  let foot = null;
+  let down = null;                     // the name of the chosen model, when that did not respond just now
+  let gone = false;
+  if (!seen.free && u.chat_model && u.chat_model !== s.chatModel) {
+    pick = pickOf(u, s, catalog);
+    const model = escapeHtml(modelName(catalog.find((m) => m.id === u.chat_model) ?? { id: u.chat_model }));
+    if (!(s.userChatModels ?? []).includes(u.chat_model)) {
+      gone = true;
+      foot = t(L, 'chat.foot_gone', { free: escapeHtml(free), model });
+    } else if (!pick) {
+      foot = t(L, 'chat.foot_down', { free: escapeHtml(free), model });
+      down = model;
+    } else if (!pick.vision && seesPictures(catalog, s.chatModel) && picturesToSee(db, chatId, { ...about, recent: false }).length) {
+      // About a photo, which this model cannot look at and the free one can: nobody pays for "I cannot see it".
+      foot = t(L, 'chat.foot_blind', { free: escapeHtml(free), model });
+      pick = null;
+    }
+  }
+
+  const turn = { chatId, updateId, userContent, historyId, L, lang: L, s, offer, catalog, free, pictures: [], lost: [] };
+  const models = [...(pick ? [pick.id] : []), ...orderedChatModels(s)];
+  if (models.some((id) => seesPictures(catalog, id))) Object.assign(turn, await readPictures(chatId, picturesToSee(db, chatId, about)));
+  // The picture this is about could not be opened (a file of many megabytes): nobody pays to be told that.
+  if (turn.lost.some((id) => about.uploaded.includes(id) || about.replyTo?.includes(id))) pick = null;
+  if (pick) {
+    const r = await paidTurn(turn, pick);
+    if (r.done) return;
+    foot = r.foot;
+    down = r.down ?? null;
+  }
+  const told = await freeTurn(turn, foot, down);
+  if (gone && told) db.prepare('UPDATE users SET chat_model = NULL WHERE chat_id = ? AND chat_model = ?').run(chatId, u.chat_model);
+}
+
+const askOf = ({ chatId, userContent, historyId, pictures, lost }) => ({ chatId, userContent, historyId, pictures, lost });
+const gateOf = (turn, paid) => chatGate(db, turn.chatId, {
+  perHour: turn.s.chatPerHour, dailyBudget: turn.s.chatDailyBudget, balanceMicro: balanceNow(turn.chatId),
+  rateRemaining: oona.rateLimitRemaining, rlFloor: RL_FLOOR, lang: turn.L, paid,
+});
+
+// "No answer, no charge" is the house's loss, so it has an end: after this many in a day a model rests for that user.
+const UNPAID_PER_DAY = 5;
+const unpaidKey = () => `chat:unpaid:${new Date().toISOString().slice(0, 10)}`;
+const unpaidToday = (chatId, model) => kvGetJson(db, unpaidKey())?.[`${chatId}:${model}`] ?? 0;
+const countUnpaid = (chatId, model) => kvSetJson(db, unpaidKey(), { ...kvGetJson(db, unpaidKey()), [`${chatId}:${model}`]: unpaidToday(chatId, model) + 1 });
+
+// The chosen model answers and the user pays for it. Returns { done: true }, or { foot, down }: it could not
+// answer, and why -- the free model does then. EVERY way out closes the reservation: settled after the
+// answer went out, given back otherwise.
+async function paidTurn(turn, pick) {
+  const { chatId, updateId, L, historyId, userContent } = turn;
+  const gate = gateOf(turn, true);
+  if (gate.refuse) { await tg.sendMessage(chatId, gate.refuse); return { done: true }; }
+
+  const names = { free: escapeHtml(turn.free), model: escapeHtml(pick.name) };
+  const low = { foot: t(L, 'chat.foot_low', names) };
+  // From reading the balance to the reservation nothing waits, so nothing can change in between.
+  const deps = agentDeps(chatId, turn);
+  const ctx = { ...askOf(turn), models: [pick.id], maxTokens: MAX_ANSWER_TOKENS };
+  const request = buildRequest(deps, ctx);
+  const budget = answerBudget({ body: request.body, price: pick.price, marginE6: deps.marginE6, balanceMicro: deps.balanceMicro });
+  if (!budget) return low;
+  // Answers cut short by a low balance are counted apart from the others: after a top-up they say nothing any more.
+  const short = budget.maxTokens < MAX_ANSWER_TOKENS;
+  const tally = short ? `${pick.id}:short` : pick.id;
+  if (unpaidToday(chatId, tally) >= UNPAID_PER_DAY) return short ? low : { foot: t(L, 'chat.foot_rest', names) };
+  let held;
+  try {
+    held = reserve(db, { chatId, updateId, model: pick.id, microUsd: budget.microUsd });
+  } catch (e) {
+    if (e instanceof InsufficientFunds) return low;
+    throw e;
+  }
+  if (held.duplicate) {
+    log.warn('this message already has a reservation; not answered twice', { chat: chatTag(chatId), update: updateId });
+    return { done: true };
+  }
+
+  let open = true;
+  const giveBack = (why) => { if (open) { release(db, held.reservationId, why); open = false; } };
   const started = Date.now();
   try {
-    const spoken = detectLangFromText(userContent);
-    if (spoken && spoken !== L) {
-      db.prepare('UPDATE users SET lang = ? WHERE chat_id = ?').run(spoken, chatId);
-      log.info('language learned from a message', { chat: chatTag(chatId), lang: spoken });
+    request.body.max_tokens = budget.maxTokens;
+    const stopWriting = showWriting(turn, pick.name);
+    let r;
+    try {
+      r = await chatTurn(deps, { ...ctx, maxTokens: budget.maxTokens, request });
+    } catch (e) {
+      // Only a bucket that says so means "it did not run". Without one it may have, and asking another
+      // model would answer the same message twice.
+      const ran = !e?.bucket || e.bucket === 'unknown';
+      giveBack(ran ? 'the answer was lost' : 'the model did not run');
+      log.warn('paid chat turn failed', { chat: chatTag(chatId), model: pick.id, ms: Date.now() - started, ran, ...errFields(e) });
+      if (!ran) return { foot: t(L, 'chat.foot_down', names), down: names.model };
+      appendHistory(db, chatId, [{ role: 'user', content: userContent }], historyId);
+      await tg.sendMessage(chatId, t(L, 'chat.paid_lost', { model: names.model }));
+      return { done: true };
+    } finally {
+      await stopWriting();
     }
-    const langNow = spoken || L;
-    r = await chatTurn({ db, oona, settings: s, offer, marginE6: m, balanceMicro: BigInt(u.balance_micro_usd), botFacts: botFacts(s), lang: langNow, langName: LANGS[langNow].name }, { chatId, userContent });
+
+    // The balance paid for a short answer only, and the model did not get to the end of its thinking.
+    if (r.failed === 'max_tokens' && short) {
+      giveBack('the balance paid for too short an answer');
+      countUnpaid(chatId, tally);
+      return low;
+    }
+
+    // No answer, no charge: a cut-off or empty turn, a proposal that was not accepted, and a card that cannot be
+    // priced are ours to pay.
+    const card = priceCard(turn, r);
+    const answered = !r.failed && !(r.spec && !card);
+    let cost = answered ? usageMicro(r.usage, pick.price, deps.marginE6) : null;
+    if (answered && cost === null) log.error('a paid answer without a readable usage; not charged', { chat: chatTag(chatId), model: pick.id, usage: JSON.stringify(r.usage ?? null).slice(0, 200) });
+    if (cost !== null && cost > budget.microUsd) {
+      log.error('a paid answer cost more than was reserved; charged only the reservation', { chat: chatTag(chatId), model: pick.id, cost: String(cost), reserved: String(budget.microUsd) });
+      cost = budget.microUsd;
+    }
+    // Not to be charged: given back before anything else can go wrong.
+    if (cost === null) giveBack(r.failed ? `no answer (${r.failed})` : 'an answer that is not charged');
+    if (r.failed) countUnpaid(chatId, tally);
+    const foot = cost === null ? null : t(L, 'chat.foot', { model: names.model, price: escapeHtml(smallMoney(cost)) });
+    // What will be left: a card under this answer shows it, and the reservation is still held.
+    const left = cost === null ? null : BigInt(balanceNow(chatId)) + budget.microUsd - cost;
+    const sent = await deliverAnswer(turn, r, card, foot, left);
+    if (cost !== null && sent) {
+      const n = (v) => Number(v ?? 0);
+      const written = n(r.usage.cache_creation_input_tokens);
+      settle(db, held.reservationId, cost, {
+        note: `chat ${pick.id} in=${n(r.usage.input_tokens)} out=${n(r.usage.output_tokens)} cached=${n(r.usage.cache_read_input_tokens)}${written > 0 ? ` written=${written}` : ''}`,
+      });
+      open = false;
+    } else if (cost !== null) countUnpaid(chatId, tally);
+    log.info('chat turn', { chat: chatTag(chatId), model: pick.id, ms: Date.now() - started, card: !!r.spec, failed: r.failed ?? null, micro: open || cost === null ? 0 : Number(cost), sent });
+    return { done: true };
+  } finally {
+    giveBack('the answer could not be sent');
+  }
+}
+
+// The free model answers, on the house. `foot` says why it is not the chosen one; `down` is the name of that one when
+// it did not respond just now. Returns whether the free model did answer.
+async function freeTurn(turn, foot, down) {
+  const { chatId, L, s } = turn;
+  const gate = gateOf(turn, false);
+  if (gate.refuse) {
+    // Their own model is worth another try, whatever the limits of the free one are; "again" needs the question.
+    if (down) appendHistory(db, chatId, [{ role: 'user', content: turn.userContent }], turn.historyId);
+    await tg.sendMessage(chatId, down ? t(L, 'chat.paid_lost', { model: down }) : gate.refuse);
+    return false;
+  }
+  const started = Date.now();
+  const stopWriting = showWriting(turn);
+  let r;
+  try {
+    r = await chatTurn(agentDeps(chatId, turn), { ...askOf(turn), models: orderedChatModels(s), maxTokens: FREE_ANSWER_TOKENS });
   } catch (e) {
     log.warn('chat turn failed', { chat: chatTag(chatId), model: s.chatModel, ...errFields(e) });
     // Every configured model was tried. Look now, not at tomorrow's check, so that somebody is told.
@@ -1094,49 +1865,112 @@ async function runChat(chatId, updateId, userContent) {
       chatHealth = { ...chatHealth, at: nowSec() };
       checkChatModel().catch((err) => log.error('chat model check failed', errFields(err)));
     }
+    await stopWriting();
+    // "Try again" needs the question. One the service refuses for good would only spoil the messages after it.
+    if (e?.bucket !== 'permanent') appendHistory(db, chatId, [{ role: 'user', content: turn.userContent }], turn.historyId);
     await tg.sendMessage(chatId, t(L, 'chat.unavailable'));
-    return;
+    return false;
+  } finally {
+    await stopWriting();
   }
   log.info('chat turn', { chat: chatTag(chatId), model: r.model ?? s.chatModel, ms: Date.now() - started, card: !!r.spec, failed: r.failed ?? null });
+  await deliverAnswer(turn, r, priceCard(turn, r), foot);
+  return true;
+}
 
-  if (r.failed === 'max_tokens') {
-    await tg.sendMessage(chatId, t(L, 'chat.lost_thread'));
-    appendHistory(db, chatId, [{ role: 'user', content: userContent }]);
-    return;
+// The price of the card the model proposed, or null (nothing proposed, or it cannot be priced now).
+function priceCard({ chatId, offer }, r) {
+  if (!r.spec) return null;
+  try { return quoteSpec(offer[r.spec.model], r.spec, marginE6()); } catch (e) {
+    log.warn('a proposal could not be priced', { chat: chatTag(chatId), ...errFields(e) });
+    return null;
   }
+}
 
-  let cardNote = null;
-  if (r.spec) {
-    let quote = null;
-    try { quote = quoteSpec(offer[r.spec.model], r.spec, m); } catch (e) { log.warn('a proposal could not be priced', { chat: chatTag(chatId), ...errFields(e) }); }
-    if (quote) {
-      const created = createProposal(db, chatId, r.spec, quote, { ttlSec: s.cardTtlHours * 3600 });
-      if (r.text) await sendAgentText(chatId, r.text, null, L);
-      await sendCard(jobDeps(), created);
-      const p = created.proposal;
-      cardNote = `(Card P${p.id} shown: ${p.kind === 'video' ? `video ${p.seconds} s` : 'picture'}, ${p.shape} — "${p.summary}" — ${moneyLabel(p.price_micro)}; waiting for the user's ✅.)`;
-    } else {
-      await sendAgentText(chatId, r.text, t(L, 'chat.unpriced'), L);
-      cardNote = '(The card could not be priced, so none was shown.)';
-    }
+// As far as can be known: an unclear send counts as sent, a definite refusal does not.
+const arrived = (x) => !!x && (x.ok === true || x.unknown === true);
+
+// Send what the model said, then its card, and write both into the chat. `foot` goes under the text and
+// never into the history: the model would copy it. `balanceMicro`: what the card shows as the balance, when
+// that is not what the database says yet. Returns whether ALL of the answer reached the user.
+async function deliverAnswer(turn, r, quote, foot, balanceMicro = null) {
+  const { chatId, userContent, historyId, s } = turn;
+  const L = langOf(db, chatId);                     // now: it may have been changed while the answer was written
+  const feet = [r.limit ? t(L, r.limit.key, { n: r.limit.max }) : null, ...r.less.map((key) => t(L, key)),
+    r.noCard ? t(L, 'chat.nocard') : null, r.cut && r.text ? t(L, 'chat.foot_cut') : null, foot].filter(Boolean).join('\n');
+  const say = async (html, under = feet, extra = {}) => {
+    const body = [html, under].filter(Boolean).join('\n\n');
+    if (!body) return false;
+    return (await tg.sendLong(chatId, body, { reply_markup: quickKeyboard(L), ...extra })).every(arrived);
+  };
+
+  let sent;
+  let said = r.text || null;
+  let record = null;
+  if (r.failed === 'max_tokens') {
+    sent = await say(t(L, 'chat.lost_thread'));
+    appendHistory(db, chatId, [{ role: 'user', content: userContent }], historyId);
+    return sent;
+  }
+  if (r.spec && quote) {
+    const created = createProposal(db, chatId, r.spec, quote, { ttlSec: s.cardTtlHours * 3600 });
+    // Without words of the model's own, what goes under them stands on the card: one message, not two.
+    if (said) await say(mdToHtml(said));
+    sent = arrived(await sendCard(jobDeps(), created, { balanceMicro, foot: said ? null : feet || null }));
+    const p = created.proposal;
+    const what = p.mode === 'edit' ? 'a change of a video' : p.mode === 'extend' ? `${p.seconds} s more of a video` : p.kind === 'video' ? `video ${p.seconds} s, ${p.shape}` : `picture, ${p.shape}`;
+    record = sent ? `(Card P${p.id} shown: ${what} — "${p.summary}" — ${priceLabel(p.price_micro)}; waiting for the user's ✅.)` : '(No card was shown.)';
+    if (r.more.length) record += `\n(No card was shown for: ${r.more.map((x) => `"${x}"`).join(', ')}.)`;
+    // The words above promise a card that Telegram did not take.
+    if (!sent) await say(t(L, 'chat.nocard'), '');
+  } else if (r.spec) {
+    // Its text speaks of a card that will not come, so only the plain fact is sent.
+    sent = await say(t(L, 'chat.unpriced'));
+    said = null;
+    record = '(The card could not be priced, so none was shown.)';
+  } else if (r.failed === 'invalid' && (r.noCard || r.aboutCard)) {
+    // So does this one's: what it proposed was not accepted.
+    sent = await say(t(L, 'chat.invalid'), foot);
+    said = null;
+    record = '(No card was shown.)';
   } else {
-    // claimedCard: the model told the user to press a button on a card it never created (seen
-    // live 2026-10-06, three times in one chat). Sending that text would repeat the lie, so the
-    // user gets an honest line instead and can simply resend.
-    await sendAgentText(chatId, r.claimedCard ? null : r.text,
-      r.claimedCard ? t(L, 'chat.nocard') : r.failed === 'invalid' ? t(L, 'chat.invalid') : t(L, 'chat.ask'), L);
+    // A long piece of code is no use in a message: it comes as a file, after the text.
+    const { md, files } = said && !r.cut ? longCode(said) : { md: said, files: [] };
+    // Words about the card on the user's screen go out as a reply to it: that is where the button is.
+    const at = r.aboutCard?.message_id ? { reply_parameters: { message_id: r.aboutCard.message_id, allow_sending_without_reply: true } } : {};
+    // What it proposed with these words was not accepted: the user would wait for it.
+    const failed = r.failed === 'invalid' ? t(L, 'chat.invalid') : null;
+    sent = await say([md ? mdToHtml(md) : null, failed].filter(Boolean).join('\n\n') || t(L, 'chat.ask'), feet, at);
+    for (const f of files) sent = await sendCode(chatId, f) && sent;
+    if (!sent) await tg.sendMessage(chatId, t(L, 'chat.paid_lost', { model: escapeHtml(modelName(turn.catalog.find((m) => m.id === r.model) ?? { id: r.model ?? s.chatModel })) }));
+    // Kept, or the model believes its own words.
+    if (r.noCard || failed) record = '(No card was shown.)';
   }
   appendHistory(db, chatId, [
     { role: 'user', content: userContent },
-    { role: 'assistant', content: [r.text, cardNote].filter(Boolean).join('\n\n') || '(no reply)' },
-  ]);
+    { role: 'assistant', content: [said, record].filter(Boolean).join('\n\n') || '(no reply)' },
+  ], historyId);
+  return sent;
 }
+
+// Code as a file; as text when Telegram will not take the file. Returns whether it arrived.
+async function sendCode(chatId, { name, code }) {
+  const r = await tg.sendDocument(chatId, Buffer.from(code, 'utf8'), { filename: name, contentType: 'text/plain; charset=utf-8' });
+  if (arrived(r)) return true;
+  log.warn('a file with code was refused; sent as text', { chat: chatTag(chatId), bytes: code.length, desc: r.description });
+  return (await tg.sendLong(chatId, `<pre>${escapeHtml(code)}</pre>`)).every(arrived);
+}
+
+// What may be made now: changing clips is one more thing the admin can switch off, also for a card that is
+// open already.
+const sellable = (offer, s) => (s.videoEditModel === ''
+  ? Object.fromEntries(Object.entries(offer).filter(([, o]) => o.info.kind !== 'video-edit')) : offer);
 
 // ✅ on a card: everything up to the reservation is synchronous (lib/jobs.mjs beginJob), then the
 // job runs in the background.
 function confirmCard(chatId, updateId, proposalId) {
   const L = langOf(db, chatId);
-  const b = beginJob(db, { chatId, proposalId, offer: currentOffer(), marginE6: marginE6() });
+  const b = beginJob(db, { chatId, proposalId, offer: sellable(currentOffer(), settings()), marginE6: marginE6() });
   if (b.ok) {
     note(chatId, `(The user pressed ✅ on card P${proposalId}; it is being made.)`);
     const work = b.proposal.kind === 'image'
@@ -1162,20 +1996,76 @@ function confirmCard(chatId, updateId, proposalId) {
   return b.short ? t(L, 'toast.short') : b.refused === 'started' || b.refused === 'raced' ? t(L, 'toast.already') : t(L, 'toast.not_made');
 }
 
-async function againCard(chatId, itemId) {
-  const L = langOf(db, chatId);
-  const s = settings();
-  const spec = againSpec(db, { chatId, itemId, settings: s });
-  if (!spec) { await tg.sendMessage(chatId, t(L, 'again.cannot')); return; }
-  const offer = currentOffer();
+// ---- cards made by a button, without a chat model ----
+
+// `why` is what the chat is told: "The user pressed Again on #12".
+async function cardByCode(chatId, spec, { offer, s, why }) {
   let quote;
   try { quote = quoteSpec(offer[spec.model], spec, marginE6()); } catch {
-    await tg.sendMessage(chatId, t(L, 'again.unavailable'));
+    await tg.sendMessage(chatId, t(langOf(db, chatId), 'again.unavailable'));
     return;
   }
   const created = createProposal(db, chatId, spec, quote, { ttlSec: s.cardTtlHours * 3600 });
-  await sendCard(jobDeps(), created);
-  note(chatId, `(The user pressed Again on #${itemId}; card P${created.proposal.id} shown, ${moneyLabel(created.proposal.price_micro)}.)`);
+  if (!arrived(await sendCard(jobDeps(), created))) {
+    await tg.sendMessage(chatId, t(langOf(db, chatId), 'again.unavailable'));
+    return;
+  }
+  note(chatId, `(${why}; card P${created.proposal.id} shown, ${priceLabel(created.proposal.price_micro)}.)`);
+}
+// What the user can have now: their own settings, and what is on sale.
+function onSaleFor(chatId) {
+  const offer = currentOffer();
+  const s = settingsFor(ensureUser(chatId), offer, settings());
+  return { s, offer: sellable(offer, s) };
+}
+
+async function againCard(chatId, itemId) {
+  const L = langOf(db, chatId);
+  const { s, offer } = onSaleFor(chatId);
+  const spec = againSpec(db, { chatId, itemId, settings: s, offer });
+  if (!spec) {
+    const changed = db.prepare('SELECT p.mode FROM items i JOIN proposals p ON p.id = i.proposal_id WHERE i.id = ? AND i.chat_id = ?').get(itemId, chatId)?.mode;
+    await tg.sendMessage(chatId, t(L, changed && s.videoEditModel === '' ? 'msg.video_off' : 'again.cannot'));
+    return;
+  }
+  await cardByCode(chatId, spec, { offer, s, why: `The user pressed Again on #${itemId}` });
+}
+
+// An example under 🎨 Picture or 🎬 Video. On the card stands what the button said, without its emoji.
+async function exampleCard(chatId, key) {
+  const L = langOf(db, chatId);
+  const { s, offer } = onSaleFor(chatId);
+  const summary = t(L, `ex.${key}`).replace(/^\P{L}+/u, '');
+  const { spec, error } = validateProposal(db, chatId, { ...EXAMPLES[key], summary }, { offer, settings: s });
+  if (error) { await tg.sendMessage(chatId, t(L, 'again.unavailable')); return; }
+  await cardByCode(chatId, spec, { offer, s, why: `The user tapped the example "${summary}"` });
+}
+
+// ⏩ Make it longer: the usual number of seconds more, going on in the words the clip was made from.
+async function longerCard(chatId, itemId) {
+  const L = langOf(db, chatId);
+  const it = ownItem(db, chatId, itemId);
+  if (it?.kind !== 'video') { await tg.sendMessage(chatId, t(L, 'orig.unavailable')); return; }
+  const { s, offer } = onSaleFor(chatId);
+  const made = it.proposal_id ? db.prepare('SELECT prompt FROM proposals WHERE id = ?').get(it.proposal_id)?.prompt ?? '' : '';
+  const { spec, error } = validateProposal(db, chatId, {
+    kind: 'video', mode: 'extend', sources: [it.id], shape: 'same', summary: t(L, 'longer.summary'), prompt: `${[...made].slice(0, 3500).join('')}\n${GO_ON}`.trim(),
+  }, { offer, settings: s });
+  if (error) { await tg.sendMessage(chatId, t(L, 'again.unavailable')); return; }
+  await cardByCode(chatId, spec, { offer, s, why: `The user pressed ⏩ Make it longer under #${it.id}` });
+}
+
+// 🎬 Bring it to life: the free model looks at the picture and proposes movement that suits it. Nobody pays for
+// that, whatever model they chose.
+async function animateItem(chatId, updateId, itemId) {
+  const L = langOf(db, chatId);
+  const it = ownItem(db, chatId, itemId);
+  if (!it || it.kind === 'video') { await tg.sendMessage(chatId, t(L, 'orig.unavailable')); return; }
+  const historyId = currentChat(db, chatId);
+  const wish = `(The user pressed 🎬 Bring it to life under #${it.id}: call propose for a video that starts from it, with movement that suits what it shows. Ask nothing.)`;
+  const queued = enqueueChat(chatId, historyId, () => runChat(chatId, updateId, wish, { replyTo: [it.id], historyId, free: true }));
+  if (!queued) { await tg.sendMessage(chatId, t(L, 'msg.busy')); return; }
+  await queued;
 }
 
 // ---------------------------------------------------------------------------
@@ -1221,18 +2111,25 @@ function handleStarsPaid(chatId, sp, from = null) {
 
 // One chat message, from its durable claim (lib/inbox.mjs): started exactly once, marked done after.
 // A turn that was queued, or cut off, when the process ended is dealt with at the next start.
+//
+// handleMessage returns a text to send, or { later }: an answer being written in the chat's own queue. That
+// can take minutes, so it does not keep this place (lib/turns.mjs): the turn is over when the answer is.
 function runTurn(msg) {
   return async () => {
     if (!startTurn(db, msg.__update_id)) return;
+    let answer = null;
     try {
       const reply = await handleMessage(msg);
-      if (reply) await tg.sendLong(msg.chat.id, reply);
+      // A text goes out without this place too: somebody who writes too fast is held back by Telegram for up to
+      // half a minute, and two dozen such replies would leave no place for anybody else.
+      answer = reply?.later ?? (reply ? tg.sendLong(msg.chat.id, reply) : null);
     } catch (e) {
       log.error('handler threw', errFields(e));
       try { await tg.sendMessage(msg.chat.id, t(langOf(db, msg.chat.id), 'msg.error')); }
       catch { /* best effort */ }
     } finally {
-      finishTurn(db, msg.__update_id);
+      if (answer) track(answer.finally(() => finishTurn(db, msg.__update_id)));
+      else finishTurn(db, msg.__update_id);
     }
   };
 }
@@ -1245,14 +2142,19 @@ function tellPaid(chargeId) {
     .catch((e) => log.warn('payment reply failed; the sweep retries it', errFields(e))));
 }
 
-// A message that starts with SUPPORT (the /paysupport text asks for it) goes to the admins.
+// A message that starts with SUPPORT (the /paysupport text asks for it), or /support with words, goes to the
+// admins -- with the screenshot or file it came with.
 async function relaySupport(chatId, msg, text) {
   const who = (await telegramNames([chatId]).catch(() => ({})))[chatId] ?? String(chatId);
   const u = ensureUser(chatId);
   let told = 0;
   for (const a of ADMIN_CHATS) {
     const r = await tg.sendMessage(a, `🆘 <b>Support</b> from ${escapeHtml(who)} (<code>${chatId}</code>, balance ${balanceLabel(u.balance_micro_usd)}):\n\n${escapeHtml(text.slice(0, 3000))}`).catch(() => ({ ok: false }));
-    if (r.ok) told++;
+    if (!r.ok) continue;
+    told++;
+    if (msg.photo || msg.video || msg.document) {
+      await tg.call('forwardMessage', { chat_id: a, from_chat_id: chatId, message_id: msg.message_id }).catch(() => undefined);
+    }
   }
   log.info('support message relayed', { chat: chatTag(chatId), admins: told });
   return t(langOfUser(u), told ? 'support.passed' : 'support.failed');
@@ -1261,18 +2163,25 @@ async function relaySupport(chatId, msg, text) {
 // ---------------------------------------------------------------------------
 // Dispatch
 // ---------------------------------------------------------------------------
-const COMMANDS = new Set([
-  '/start', '/menu', '/help', '/models', '/model', '/balance', '/topup', '/paysupport',
-  '/pcn', '/topup_pcn', '/wpcn', '/topup_wpcn', '/clear', '/stats', '/stop', '/invite', '/language', '/lang',
-]);
+// Commands and the screen each of them shows (showScreen).
+const SCREEN_OF = new Map(Object.entries({
+  help: 'help', balance: 'balance', new: 'clear', clear: 'clear', chats: 'chats', invite: 'invite', language: 'language', lang: 'language', models: 'models',
+  model: 'models', topup: 'topup', pcn: 'topup_pcn', topup_pcn: 'topup_pcn', wpcn: 'topup_wpcn', topup_wpcn: 'topup_wpcn',
+}));
+// Those that say what is wanted, under the names other bots have taught people: with words they are a request.
+const WISH_OF = new Map(Object.entries({
+  picture: 'picture', image: 'picture', imagine: 'picture', img: 'picture', draw: 'picture', pic: 'picture', photo: 'picture', generate: 'picture',
+  video: 'video', animate: 'video',
+}));
+const COMMANDS = new Set([...SCREEN_OF.keys(), ...WISH_OF.keys(), 'start', 'menu', 'paysupport', 'support', 'stats', 'stop']);
 
 async function handleMessage(msg) {
   // `from` CAN BE ABSENT -- channel posts and anonymous admins carry
   // sender_chat. State keyed on message.from.id would collide or crash.
   const chat = msg.chat;
-  if (!chat || chat.type !== 'private') return;          // DM-only
-  if (msg.from?.is_bot) return;                          // never answer a bot
-  if (msg.is_automatic_forward) return;                  // nor our own announcements
+  if (!chat || chat.type !== 'private') return null;     // DM-only
+  if (msg.from?.is_bot) return null;                     // never answer a bot
+  if (msg.is_automatic_forward) return null;             // nor our own announcements
   const chatId = chat.id;
 
   // A Stars payment never gets here: the poll loop credits it before the update is claimed.
@@ -1285,127 +2194,109 @@ async function handleMessage(msg) {
   };
 
   const pictures = collectPictures(msg);
-  const text = (typeof msg.text === 'string' ? msg.text : (typeof msg.caption === 'string' ? msg.caption : '')).trim();
-  if (text === '' && pictures.length === 0) {
-    if (carriesOtherMedia(msg) || msg.sticker || msg.poll || msg.contact || msg.location || msg.venue || msg.dice) {
-      return mayUse(chatId) ? t(guess(), 'msg.photos_only') : null;
-    }
-    return;
-  }
+  const clip = clipOf(msg);
+  const recording = recordingOf(msg);
+  const text = String(msg.text ?? msg.caption ?? msg.sticker?.emoji ?? '').trim();
+  const onlyWords = !pictures.length && !clip && !recording;
+  const other = cannotOpen(msg);
+  if (!text && onlyWords && !other) return null;         // a service message, such as a pinned one
 
-  // DISPATCH ON EXACT MATCH OF THE FIRST TOKEN, so /topup_pcn cannot be
-  // swallowed by /topup.
-  const words = text.split(/\s+/);
-  const first = words[0].split('@')[0];
+  // A COMMAND IS THE WHOLE FIRST WORD, so /topup_pcn cannot be swallowed by /topup, and "/home/me/a.txt is
+  // gone" is a question. What somebody else wrote is never one.
+  const forwarded = !!msg.forward_origin;
+  const command = forwarded ? null : /^\/(\w{1,32})(?:@\w+)?(?=\s|$)/.exec(text)?.[1].toLowerCase() ?? null;
+  const rest = command === null ? text : text.replace(/^\S+\s*/, '');
+  const wish = WISH_OF.get(command) ?? null;
 
   // THE ALLOW-LIST. Empty means the bot answers nobody -- that is the launch
   // gate, not a bug. Checked BEFORE an account (and its welcome gift) exists.
   if (!mayUse(chatId)) {
-    return COMMANDS.has(first) || isTxHash(text) ? t(guess(), 'msg.not_open') : null;
+    return COMMANDS.has(command) || isTxHash(text) ? t(guess(), 'msg.not_open') : null;
   }
 
   // The account. An invite link opens the bot with "/start r<inviter>"; only the message that
   // CREATES the account can record it (lib/rewards.mjs).
-  const acct = account(chatId, msg.from, first === '/start' ? parseInvite(words[1]) : null);
+  const acct = account(chatId, msg.from, command === 'start' ? parseInvite(rest.split(/\s/, 1)[0]) : null);
   const u = acct.user;
-  const L = langOfUser(u);
+  let L = langOfUser(u);
   const fresh = acct.created ? acct : null;
+  // Someone new whose first message is not /start still sees what the bot does -- and their gift.
+  const welcome = async () => { if (fresh) await showScreen(chatId, ensureUser(chatId), 'start', fresh); };
 
   // Intercept a bare 0x + 64 hex ABOVE the agent even while wPCN is off: a
   // payment receipt is not a picture request.
   if (isTxHash(text)) {
-    if (fresh) await showScreen(chatId, u, 'start', fresh);
+    await welcome();
     return handleTxHash(chatId, text, L);
   }
+  if (command === 'start' || command === 'menu') return showScreen(chatId, u, 'start', fresh);
 
-  switch (first) {
-    case '/start':
-    case '/menu':
-      return showScreen(chatId, u, 'start', fresh);
-    default:
-      break;
+  // A tapped keyboard button arrives as its text. It is a screen, never a chat turn. /video alone is one too, but
+  // not as a reply: then it is about what it replies to.
+  const screen = SCREEN_OF.get(command) ?? (wish && !rest && onlyWords && !msg.reply_to_message ? wish : null) ?? (forwarded ? null : quickAction(text));
+  if (screen) {
+    await welcome();
+    return showScreen(chatId, u, screen);
   }
-  // Someone new whose first message is not /start still sees what the bot does -- and their gift.
-  if (fresh) await showScreen(chatId, u, 'start', fresh);
-
-  switch (first) {
-    case '/help':
-      return showScreen(chatId, u, 'help');
-    case '/balance':
-      return showScreen(chatId, u, 'balance');
-    case '/clear':
-      return showScreen(chatId, u, 'clear');
-    case '/invite':
-      return showScreen(chatId, u, 'invite');
-    case '/language':
-    case '/lang':
-      return showScreen(chatId, u, 'language');
-    // Telegram caches the old menu per chat, so these still arrive for a while.
-    case '/models':
-    case '/model':
-      return t(L, 'msg.no_models');
-    case '/paysupport': {
-      // The admin's own text if they wrote one; the built-in one is said in the user's language.
-      const txt = settings().paySupportText;
-      return txt.trim() === DEFAULT_PAY_SUPPORT.trim() ? t(L, 'paysupport.default') : escapeHtml(txt);
-    }
-    case '/stop':
-      return t(L, 'msg.nothing_to_stop');
-    case '/pcn':
-    case '/topup_pcn':
-      return showScreen(chatId, u, 'topup_pcn');
-    case '/topup':
-      return showScreen(chatId, u, 'topup');
-    case '/wpcn':
-    case '/topup_wpcn':
-      return showScreen(chatId, u, 'topup_wpcn');
-    case '/stats': {
-      if (!ADMIN_CHATS.has(chatId)) return t(L, 'msg.no_command');
-      return statsText();
-    }
-    default:
-      break;
+  if (command === 'stop') {
+    await welcome();
+    return t(L, 'msg.nothing_to_stop');
   }
-
-  // A tapped keyboard button arrives as its text. It is a screen, never a chat turn.
-  const quick = quickAction(text);
-  if (quick) return showScreen(chatId, u, quick);
-
-  // A dead command never reaches the agent.
-  if (first.startsWith('/')) {
+  if (command === 'stats' && ADMIN_CHATS.has(chatId)) return statsText();
+  // A message to the people who run the bot (the /paysupport text says how): passed to the admin chats, never
+  // to the agent. In capitals, or with a colon: "Support vector machines, please" is a question like any other.
+  const support = command === 'support' || command === 'paysupport' ? rest
+    : !forwarded && (/^SUPPORT(?![\p{L}\p{N}])/u.test(text) || /^support\s*:/i.test(text)) ? text : null;
+  if (support !== null) {
+    await welcome();
+    if (support) return relaySupport(chatId, msg, support);
+    // The admin's own text if they wrote one; the built-in one is said in the user's language.
+    const txt = settings().paySupportText;
+    return txt.trim() === DEFAULT_PAY_SUPPORT.trim() ? t(L, 'paysupport.default') : escapeHtml(txt);
+  }
+  // A dead command never reaches the agent, unless there is a question behind it.
+  if (command !== null && !wish && !rest && onlyWords) {
+    await welcome();
     return t(L, 'msg.no_command');
   }
 
-  // A message to the people who run the bot (the /paysupport text says how): passed to the admin
-  // chats, never to the agent.
-  if (/^support\b/i.test(text)) return relaySupport(chatId, msg, text);
-
-  // ---- the studio ----
-  const notes = [];
-  const replyTo = itemFromReply(chatId, msg);
-  if (replyTo) notes.push(`(The user is replying to #${replyTo}.)`);
-  const uploaded = pictures.map((fid) => registerUpload(chatId, fid, msg.message_id)).filter((id) => id !== null);
-  if (uploaded.length) notes.push(`(The user sent a photo: #${uploaded.join(', #')}.)`);
-
-  if (text === '') {
-    // A photo alone (or an album): kept as an item, answered once, no model call.
-    note(chatId, `(The user sent photo #${uploaded.join(', #')} without a caption.)`);
-    if (msg.media_group_id) {
-      if (answeredAlbums.has(msg.media_group_id)) return null;
-      answeredAlbums.set(msg.media_group_id, nowSec());
-      for (const [k, at] of answeredAlbums) if (nowSec() - at > 600) answeredAlbums.delete(k);
-    }
-    return t(L, 'msg.got_photo', { ids: `#${uploaded.join(', #')}` });
+  // ---- the assistant ----
+  const words = wish ? rest : text;
+  // A PDF with words under it: answering the words alone would look as if it had been read. A forwarded one, or one in
+  // an album, is looked at together with what it came with (answerParts).
+  const canChangeClips = clipEditor(settings()) !== null;
+  const closed = other ? 'file' : clip && !canChangeClips ? 'clip' : null;
+  if (closed && !forwarded && !msg.media_group_id) {
+    if (words) L = learnLanguage(u, msg, words);
+    keepInOrder(chatId, currentChat(db, chatId), unopenedRecord([CLOSED[closed].note], words));
+    await welcome();
+    return t(L, CLOSED[closed].told);
   }
-  const maxChars = settings().chatMaxChars;
-  if (text.length > maxChars) {
-    return t(L, 'msg.too_long', { n: maxChars });
+  const historyId = currentChat(db, chatId);
+  const ids = pictures.map((fid) => registerUpload(chatId, fid, msg.message_id)).filter((id) => id !== null);
+  if (ids.length && !words && !wish && !forwarded && !msg.media_group_id) {
+    // One photo and no word: that needs no model, so it does not wait for the answer being written.
+    keepInOrder(chatId, historyId, [{ role: 'assistant', content: `(The user sent photo ${numbers(ids)} without a caption.)` }]);
+    await welcome();
+    await gotPhotos(chatId, ids);
+    return null;
   }
 
-  const queued = enqueueChat(chatId, () => runChat(chatId, msg.__update_id, [...notes, text].join('\n')));
-  if (!queued) return t(L, 'msg.busy');
-  await queued;
-  return null;
+  const reply = msg.reply_to_message;
+  const item = itemFromReply(chatId, msg);
+  // A reply to a clip that is not an item yet (from before 2026-09-26, or sent while clips were off).
+  const unknownClip = !item && reply?.chat?.id === chatId ? clipOf(reply) : null;
+  const clipReplied = canChangeClips ? unknownClip : null;
+  const replyTo = item ? [item] : clipReplied ? [] : itemsNamedIn(chatId, msg);
+  // What stands under a picture of ours says nothing new; what the user wrote under theirs, or marked, does.
+  const ours = (item || clipReplied) && reply.from?.is_bot && !msg.quote?.text;
+  return take(chatId, historyId, {
+    msg, text: words, ids, clip: closed ? null : clip, closed, clipReplied, recording, wish, replyTo,
+    notes: [replyTo.length ? `(The user is replying to ${numbers(replyTo)}.)` : null, unknownClip && !clipReplied ? CLIP_UNSEEN : null,
+      ours ? null : quotedText(chatId, msg)].filter(Boolean),
+    sticker: !!msg.sticker, forwarded: forwarded && !msg.sticker, typed: typeof msg.text === 'string' && !forwarded, starts: !!reply || command !== null,
+    album: msg.media_group_id ?? null,
+  }, fresh);
 }
 
 function statsText() {
@@ -1416,6 +2307,8 @@ function statsText() {
   const running = db.prepare("SELECT kind, COUNT(*) n FROM media_jobs WHERE state = 'running' GROUP BY kind").all();
   const openCards = db.prepare("SELECT COUNT(*) n FROM proposals WHERE state = 'open'").get().n;
   const calls = kvGetJson(db, `studio:chatcalls:${new Date().toISOString().slice(0, 10)}`)?.n ?? 0;
+  const paid = paidChatSince(Math.floor(nowSec() / 86400) * 86400);
+  const choices = paidChoices(chatCatalog(), s);
   return [
     '<b>Rail status</b>',
     `pool: ${st.issued} issued / ${st.total} (free ${st.free}, index ${st.minIndex}-${st.maxIndex})`,
@@ -1426,27 +2319,32 @@ function statsText() {
     `chat: ${orderedChatModels(s).map((m) => escapeHtml(m)).join(' → ')} — ${chatHealth.ok === true ? 'OK' : chatHealth.ok === false ? `FAILING (${escapeHtml(chatHealth.why ?? '')})` : `unchecked (${escapeHtml(chatHealth.why ?? '')})`}`,
     `picture: ${escapeHtml(s.pictureModel)} ${offer[s.pictureModel] ? 'on sale' : 'NOT ON SALE'}`,
     `video: ${escapeHtml(s.videoModel)} ${s.videoSeconds} s ${escapeHtml(s.videoResolution)} ${offer[s.videoModel] ? 'on sale' : 'NOT ON SALE'}`,
+    `changing videos: ${s.videoEditModel ? `${escapeHtml(s.videoEditModel)} ${clipEditor(s, offer) ? 'on sale' : 'NOT ON SALE'}` : 'off'} · clip links ${links ? 'on' : 'off'}`,
     `running: ${running.length ? running.map((r) => `${r.kind}=${r.n}`).join(' ') : 'nothing'} · open cards: ${openCards}`,
     `chat messages today: ${calls} of ${s.chatDailyBudget} free`,
+    `paid chat today: ${paid.n} answers, ${escapeHtml(smallMoney(paid.micro))} · ${choices.length} of ${(s.userChatModels ?? []).length} paid models on offer`,
   ].join(NEWLINE);
 }
 
 // ---------------------------------------------------------------------------
 // The admin's studio settings (admin.pc.am → PcoinAiBot, through lib/admin-api.mjs)
 // ---------------------------------------------------------------------------
-function studioChoices(chatInfo = null) {
+function studioChoices(chatInfo) {
   const offer = currentOffer();
-  const label = (micro) => moneyLabel(micro);
-  const chatCatalog = chatInfo && Array.isArray(chatInfo.models) ? chatInfo.models : lastLiveChatCatalog.models;
+  const label = (micro) => priceLabel(micro);
+  // One price OonaCode does not give must not take the whole admin page down.
+  const ours = (usd) => { try { return label(usdToMicro(usd(), marginE6())); } catch { return null; } };
   return {
-    chat: chatCatalog.map((m) => m.id),
-    chatCatalog,
-    chatSource: chatInfo ? chatInfo.source : (lastLiveChatCatalog.models.length ? 'cached' : 'none'),
-    chatFetchedAt: chatInfo ? chatInfo.fetchedAt : lastLiveChatCatalog.fetchedAt,
-    chatError: chatInfo ? chatInfo.error : null,
+    chat: chatInfo.models.map((m) => m.id),
+    chatCatalog: chatInfo.models,
+    chatSource: chatInfo.source,
+    chatFetchedAt: chatInfo.fetchedAt,
+    chatError: chatInfo.error,
+    // `editPrice` is null when the model cannot change a picture now.
     picture: mediaChoices(offer, 'image').map((id) => ({
       id, label: MEDIA_MODELS[id].label,
       price: label(usdToMicro(priceFor(offer[id], { kind: 'image' }).usd, marginE6())),
+      editPrice: ours(() => priceFor(offer[id], { kind: 'image', inputs: 1 }).usd),
     })),
     video: mediaChoices(offer, 'video').map((id) => ({
       id, label: MEDIA_MODELS[id].label,
@@ -1456,7 +2354,18 @@ function studioChoices(chatInfo = null) {
       })),
       fromPhoto: !!offer[id].i2v,
     })),
-    videoEdit: [],
+    // A second of a changed clip is paid twice, read and made again; the seconds added to one are made, and
+    // the clip they continue is read.
+    videoEdit: mediaChoices(offer, 'video-edit').map((id) => ({
+      id, label: MEDIA_MODELS[id].label,
+      resolutions: Object.keys(offer[id].video.pricing.tiers).map((res) => {
+        const usd = (mode, seconds) => priceFor(offer[id], { kind: 'video', mode, seconds, sourceSeconds: 1, resolution: res }).usd;
+        return {
+          id: res, perSecond: ours(() => usd('edit', 0)),
+          addedPerSecond: ours(() => usd('extend', 1) - usd('extend', 0)), readPerSecond: ours(() => usd('extend', 0)),
+        };
+      }),
+    })),
     listingFresh: Object.keys(offer).length > 0,
   };
 }
@@ -1468,24 +2377,24 @@ async function saveStudioSettings(input) {
   // they keep following the code's version.
   if (next.chatPrompt.trim() === DEFAULT_CHAT_PROMPT.trim()) next.chatPrompt = '';
   const liveChat = await fetchLiveChatModels({ fresh: true });
-  const liveIds = liveChat.models.map((m) => m.id);
   const curChain = orderedChatModels(cur);
   const nextChain = orderedChatModels(next);
-  const chatChanged = JSON.stringify(curChain) !== JSON.stringify(nextChain);
-  // Validate against OonaCode's live /v1/models chat/text list. If the user didn't touch models
-  // (e.g. only saving prompt or payments), keep already-saved models valid even if OonaCode retired one.
-  const chatChoices = chatChanged
-    ? liveIds
-    : [...new Set([...liveIds, ...curChain])];
-  if (chatChanged && !liveIds.length) {
+  const chainChanged = JSON.stringify(curChain) !== JSON.stringify(nextChain);
+  const paidChanged = JSON.stringify(cur.userChatModels) !== JSON.stringify(next.userChatModels);
+  if ((chainChanged || paidChanged) && !liveChat.models.length) {
     return { ok: false, problems: [`could not fetch live OonaCode model list (${liveChat.error || 'empty list'}); nothing changed`] };
   }
+  // Checked against OonaCode's live list, prices included. A list that was not touched (only the prompt or
+  // the payments were saved) stays valid even if OonaCode has retired a model on it or taken its price
+  // away: a bare id is not checked further.
+  const kept = new Set([...(chainChanged ? [] : curChain), ...(paidChanged ? [] : cur.userChatModels ?? [])]);
+  const chatChoices = [...liveChat.models.filter((m) => !kept.has(m.id)), ...kept];
   const problems = settingsProblems(next, { offer: currentOffer(), chatChoices });
   if (problems.length) return { ok: false, problems };
-  // Test every newly added primary or fallback model live (in parallel, bounded by OonaCodeClient)
-  // so no model enters the chain unless it actually calls the `propose` tool.
-  const curSet = new Set(curChain);
-  const toTest = nextChain.filter((m) => !curSet.has(m));
+  // Test every newly added model live, free chain and paid list alike (in parallel, bounded by
+  // OonaCodeClient), so no model gets in unless it actually calls the `propose` tool.
+  const before = new Set([...curChain, ...(cur.userChatModels ?? [])]);
+  const toTest = [...new Set([...nextChain, ...next.userChatModels])].filter((m) => !before.has(m));
   if (toTest.length) {
     const results = await Promise.all(toTest.map(async (m) => ({ model: m, res: await testChatModel(oona, m) })));
     const failedTests = results.filter((r) => r.res.ok !== true);
@@ -1512,6 +2421,7 @@ async function studioGet({ fresh = false } = {}) {
   const today = new Date().toISOString().slice(0, 10);
   const count = (sql, ...a) => db.prepare(sql).get(...a).n;
   const since = nowSec() - 86400;
+  const paidChat = paidChatSince(since);
   return {
     settings: s,
     defaults: { ...DEFAULT_SETTINGS, margin: SETTINGS_BASE.margin, chatPrompt: DEFAULT_CHAT_PROMPT },
@@ -1522,7 +2432,10 @@ async function studioGet({ fresh = false } = {}) {
       cardsDay: count('SELECT COUNT(*) n FROM proposals WHERE created_at > ?', since),
       openCards: count("SELECT COUNT(*) n FROM proposals WHERE state = 'open'"),
       picturesDay: count("SELECT COUNT(*) n FROM items WHERE kind = 'image' AND job_id IS NOT NULL AND created_at > ?", since),
-      videosDay: count("SELECT COUNT(*) n FROM items WHERE kind = 'video' AND created_at > ?", since),
+      videosDay: count("SELECT COUNT(*) n FROM items WHERE kind = 'video' AND job_id IS NOT NULL AND created_at > ?", since),
+      // Answers of paid chat models, and what users paid for them (micro-USD).
+      paidChatDay: paidChat.n,
+      paidChatMicroDay: paidChat.micro,
       running: count("SELECT COUNT(*) n FROM media_jobs WHERE state = 'running'"),
       failedDay: count("SELECT COUNT(*) n FROM media_jobs WHERE state IN ('failed','unknown') AND created_at > ?", since),
       spentDay: db.prepare("SELECT COALESCE(-SUM(delta_micro_usd), 0) n FROM ledger WHERE kind = 'ai_turn' AND created_at > ?").get(since).n,
@@ -1536,17 +2449,22 @@ async function studioGet({ fresh = false } = {}) {
 function studioPreview({ chatId, text }) {
   const u = db.prepare('SELECT * FROM users WHERE chat_id = ?').get(chatId);
   if (!u) return { error: `no user ${chatId}` };
-  const langNow = langOfUser(u);
-  const { body } = buildRequest({ db, settings: settings(), offer: currentOffer(), marginE6: marginE6(), balanceMicro: BigInt(u.balance_micro_usd), botFacts: botFacts(settings()), lang: langNow, langName: LANGS[langNow].name },
-    { chatId, userContent: String(text || 'make me a picture of a cat') });
+  const offer = currentOffer();
+  const catalog = chatCatalog();
+  const s = settingsFor(u, offer, settings());
+  const pick = pickOf(u, s, catalog);
+  const { body } = buildRequest(agentDeps(chatId, { s, offer, catalog, lang: langOfUser(u) }), {
+    chatId, historyId: currentChat(db, chatId), userContent: String(text || 'make me a picture of a cat'),
+    models: pick ? [pick.id] : orderedChatModels(s), maxTokens: pick ? MAX_ANSWER_TOKENS : FREE_ANSWER_TOKENS,
+  });
   return { model: body.model, system: body.system, messages: body.messages };
 }
 
 // The latest cards and what became of them.
 function studioJobs(limit = 50) {
   return db.prepare(
-    `SELECT p.id, p.chat_id, p.kind, p.model, p.api_model, p.shape, p.seconds, p.resolution, p.summary, p.price_micro,
-            p.state, p.created_at, p.decided_at, j.state AS job_state, j.credits, j.error, i.id AS item_id
+    `SELECT p.id, p.chat_id, p.kind, p.model, p.api_model, p.shape, p.mode, p.seconds, p.source_seconds, p.resolution, p.summary,
+            p.price_micro, p.state, p.created_at, p.decided_at, j.state AS job_state, j.credits, j.error, i.id AS item_id
        FROM proposals p
        LEFT JOIN media_jobs j ON j.proposal_id = p.id
        LEFT JOIN items i ON i.proposal_id = p.id AND i.kind IN ('image','video')
@@ -1576,7 +2494,6 @@ async function starsAdmin() {
 const HEARTBEAT = cfg.strOr('BOT_HEARTBEAT_FILE', '/var/lib/pcnaibot/bot-heartbeat.json');
 
 async function writeBotHeartbeat(fields) {
-  const { writeFileSync, renameSync } = await import('node:fs');
   const payload = JSON.stringify({ at: nowSec(), ...fields });
   try {
     writeFileSync(`${HEARTBEAT}.tmp`, payload);
@@ -1591,7 +2508,7 @@ async function writeBotHeartbeat(fields) {
 // everybody, which is both confusing and an invitation.
 //
 // Telegram CACHES this list per chat and only refreshes it on that user's next
-// /start, which is why /models and /stop are still ANSWERED though no longer listed.
+// /start, which is why /clear and /stop are still ANSWERED though no longer listed.
 //
 // One list per language (commandsFor), published for each Telegram language_code, English as the
 // default. A user who picks a language in the bot gets their own per-chat list (setLanguage).
@@ -1610,6 +2527,45 @@ async function publishCommands() {
     const a = await tg.setMyCommands(commandsFor(langOf(db, id), true), { type: 'chat', chat_id: id });
     if (!a.ok) log.warn('setMyCommands (admin scope) failed', { desc: a.description });
   }
+}
+
+// A user who chose a language has a "/" list of their own at Telegram, which wins over the general one and
+// would go on showing the commands of that day. So when the list changes, everybody's is renewed, once and
+// slowly: nobody's message waits for this.
+async function renewUserCommands() {
+  const version = createHash('sha256').update(JSON.stringify(LANG_CODES.map((c) => commandsFor(c)))).digest('hex').slice(0, 16);
+  if (kvGetJson(db, 'tg:user-commands')?.version === version) return;
+  const users = db.prepare('SELECT chat_id AS id FROM users WHERE lang IS NOT NULL ORDER BY chat_id').all().filter((u) => !ADMIN_CHATS.has(u.id));
+  let renewed = 0;
+  for (const { id } of users) {
+    if (stopping) return;
+    const r = await tg.setMyCommands(commandsFor(langOf(db, id)), { type: 'chat', chat_id: id }).catch(() => ({ ok: false }));
+    if (r.ok) renewed++;                            // not for one who has blocked the bot
+    await new Promise((go) => setTimeout(go, 200));
+  }
+  kvSetJson(db, 'tg:user-commands', { version, at: nowSec() });
+  log.info('command menus of the users renewed', { renewed, of: users.length });
+}
+
+// What Telegram shows about the bot before anybody presses Start: the line on its page (and beside a
+// shared link), and the text in the empty chat. One pair per language, English for everybody else.
+// Asked first and set only when it differs: Telegram limits how often these may change.
+async function publishProfile() {
+  let changed = 0;
+  for (const code of LANG_CODES) {
+    const of = code === 'en' ? {} : { language_code: code };
+    for (const [what, field, text] of [
+      ['ShortDescription', 'short_description', t(code, 'profile.about')],
+      ['Description', 'description', t(code, 'profile.description')],
+    ]) {
+      const now = await tg.call(`getMy${what}`, of);
+      if (!now.ok || now.result?.[field] === text) continue;
+      const r = await tg.call(`setMy${what}`, { ...of, [field]: text });
+      if (r.ok) changed++;
+      else log.warn('the text on the bot\'s page was not set', { what, lang: code, desc: r.description });
+    }
+  }
+  if (changed) log.info('texts on the bot\'s page set', { changed });
 }
 
 // Display names for the admin Users page. The bot stores no names, so ask
@@ -1671,6 +2627,7 @@ async function main() {
       },
       finalize: async () => {
         await writeBotHeartbeat({ ...(lastBeat ?? {}), stopping: true, in_flight: turns.running.size, waiting: turns.waiting.length });
+        await links?.close();
         db.close();
       },
     }),
@@ -1699,6 +2656,17 @@ async function main() {
   const orphans = db.prepare("SELECT id FROM reservations WHERE state = 'open'").all().filter((r) => !stillMaking.has(r.id));
   for (const r of orphans) release(db, r.id, 'bot restarted mid-turn');
   if (unlocked || orphans.length) log.info('cleared turns cut off by the restart', { unlocked, released: orphans.length });
+
+  // The links for clips that are too big to send. Without them such a clip is refused before anything is
+  // charged; everything else works.
+  if (links) log.info('clip links', { port: await links.listen() });
+  else log.info('clip links are off: a big clip that is no longer at the video service cannot be changed (CLIP_LINK_BASE, CLIP_LINK_PORT)');
+  const sweepKept = () => {
+    const gone = sweepResults(RESULTS_DIR);
+    if (gone) log.info('old original pictures deleted', { files: gone });
+  };
+  every(sweepKept, 3600 * 1000);
+  sweepKept();
 
   // Clips being made, and paid results that never arrived: before anything that can be slow.
   let videosBusy = false;
@@ -1761,6 +2729,9 @@ async function main() {
   }
 
   await publishCommands();
+  // Nobody waits for these two.
+  publishProfile().catch((e) => log.warn('the texts on the bot\'s page', errFields(e)));
+  renewUserCommands().catch((e) => log.warn('the command menus of the users', errFields(e)));
 
   adminServer = startAdminApi({
     db,
@@ -1986,24 +2957,37 @@ async function main() {
             } else if (/^ag:\d+$/.test(data)) {
               toast = t(L, 'toast.new_card');
               track(againCard(cid, Number(data.slice(3))).catch((e) => log.error('again threw', errFields(e))));
+            } else if (data.startsWith('ex:') && Object.hasOwn(EXAMPLES, data.slice(3))) {
+              toast = t(L, 'toast.new_card');
+              track(exampleCard(cid, data.slice(3)).catch((e) => log.error('an example threw', errFields(e))));
+            } else if (/^lo:\d+$/.test(data)) {
+              toast = t(L, 'toast.new_card');
+              track(longerCard(cid, Number(data.slice(3))).catch((e) => log.error('make it longer threw', errFields(e))));
+            } else if (/^an:\d+$/.test(data)) {
+              toast = t(L, 'toast.new_card');
+              track(animateItem(cid, up.update_id, Number(data.slice(3))).catch((e) => log.error('bring it to life threw', errFields(e))));
             } else if (/^of:\d+$/.test(data)) {
               toast = t(L, 'toast.sending_file');
               track(sendOriginal(jobDeps(), { chatId: cid, itemId: Number(data.slice(3)) })
                 .then((text) => (text ? tg.sendMessage(cid, text) : null))
                 .catch((e) => log.error('original file threw', errFields(e))));
-            } else if (/^lang:[a-z]{2}$/.test(data)) {
-              const code = data.slice(5);
+            } else if (/^lang:[a-z]{2}(?::new)?$/.test(data)) {
+              const code = data.slice(5, 7);
               if (isLang(code)) {
                 toast = `${LANGS[code].flag} ${LANGS[code].name}`;
-                track(setLanguage(cid, code).catch((e) => log.error('language change threw', errFields(e))));
+                track(setLanguage(cid, code, { first: data.endsWith(':new') }).catch((e) => log.error('language change threw', errFields(e))));
               }
+            } else if (/^m[cp]:./.test(data)) {
+              toast = chooseModel(cid, data[1] === 'c' ? 'chat' : 'picture', data.slice(3), cq.message?.message_id ?? null, L);
+            } else if (/^c[hd]:\d+$/.test(data)) {
+              toast = tapChat(cid, Number(data.slice(3)), { remove: data[1] === 'd', messageId: cq.message?.message_id ?? null, L });
             } else if (data.startsWith('nav:')) {
               // A menu button is the same screen its slash command shows. NOT awaited: this
               // loop also answers Stars pre_checkout_query, which Telegram fails after 10 s,
               // and some screens make slow network calls (topup_pcn reads the rate and sends a
               // QR photo; topup_wpcn asks the verifier). One user's menu tap must never make
               // another user's payment fail. Every other button here is already tracked.
-              track(showScreen(cid, ensureUser(cid, cq.from), data.slice(4))
+              track(showScreen(cid, ensureUser(cid, cq.from), data.slice(4), null, cq.message?.message_id ?? null)
                 .catch((e) => log.error('screen threw', errFields(e))));
             } else if (data.startsWith('mj:') || data.startsWith('m:') || data.startsWith('stop:')) {
               toast = data.startsWith('stop:') ? t(L, 'toast.nothing_to_stop') : '';
@@ -2041,7 +3025,7 @@ async function main() {
     lastBeat = botHeartbeat({
       processed, offset, inFlight: inFlightTurns.size, waiting: turns.waiting.length, making,
       starsParked: parkedCount(db), starsBooks, failedOrders: failedOrders(db, nowSec()),
-      chat: { ok: chatHealth.ok, why: chatHealth.why, since: chatHealth.since ?? null }, startedAt: STARTED_AT,
+      chat: { ok: chatHealth.ok, why: chatHealth.why, since: chatHealth.since ?? null }, speech: speechHealth(), startedAt: STARTED_AT,
     });
     await writeBotHeartbeat(lastBeat);
   }

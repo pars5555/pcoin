@@ -40,7 +40,7 @@ test('A: a message queued behind busy slots when the process dies runs exactly o
   const db = freshDb();
   // The old process: one slot, taken; the message is claimed and waits.
   const q1 = turnQueue(1);
-  q1.track(new Promise(() => {}));                    // never finishes: the process dies first
+  q1.submit(() => new Promise(() => {}));             // never finishes: the process dies first
   assert.equal(claimMessage(db, up(501)), true);
   const seen = [];
   q1.submit(runner(db, seen)({ ...up(501).message, __update_id: 501 }));
@@ -283,4 +283,6 @@ test('F2: the heartbeat says ok:false while a Stars payment is parked', () => {
   assert.equal(hb.stars_parked, 2);
   assert.match(hb.last_error, /2 Stars payment/);
   assert.deepEqual(hb.stars_books, { state: 'ok' });
+  const speech = { failures: 3, since: 1, why: 'HTTP 404' };
+  assert.deepEqual(botHeartbeat({ ...base, speech }).speech, speech, 'and what heartbeat-check.sh asks about voice messages');
 });

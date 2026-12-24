@@ -58,13 +58,16 @@ const REGISTRY = [
   {
     key: 'pcnaibot',
     name: '@PcoinAiBot',
-    what: 'A product, not a monitor: a Telegram bot that sells paid model access '
-        + 'and takes payment in PCN. It is the seventh PCN rail.',
+    what: 'A product, not a monitor: an AI assistant in Telegram. It answers what people write or say '
+        + 'to it (one model is free, the stronger ones are paid by use), makes and changes pictures, '
+        + 'and makes, changes and lengthens short videos, also from a photo. '
+        + 'Paid with PCN, wPCN or Telegram Stars. It is the seventh PCN rail.',
     host: '178.105.3.51',
     unit: 'pcnaibot.service, plus pcnaibot-watch.timer and pcnaibot-heartbeat.timer',
     gateway: 'OonaCode',
     reads: 'its own users, in its own Telegram conversation',
-    may: ['answer its own paying users on whatever they ask about'],
+    may: ['answer its own users on whatever they ask about',
+      'charge a user for a picture or video they confirmed, and for answers of a paid model they chose'],
     mayNot: [
       'speak for PCoin, or post in the PCoin group',
       'read or write anything in the PCoin admin',

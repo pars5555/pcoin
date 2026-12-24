@@ -279,6 +279,36 @@ case "$chat" in
         fi ;;
 esac
 
+# Voice messages: three recordings one after the other that the speech service did not take. Each customer is only
+# asked to send it again, so nobody would say that it is broken for all of them.
+SPEECH_SENT="$STATE_DIR/speech.alerted"
+speech=$(python3 -c "
+import json, sys
+try:
+    s = json.load(open(sys.argv[1])).get('speech')
+    n = int(s['failures'])
+except Exception:
+    sys.exit(0)
+if n == 0 and s.get('worked'):
+    print('ok|')
+elif n >= 3:
+    print('down|' + str(n) + '|' + str(s.get('why')).replace('|', '/').replace(chr(10), ' ')[:200])
+" "$BOT_HB" 2>/dev/null || true)
+case "$speech" in
+    down*)
+        if [ ! -f "$SPEECH_SENT" ]; then
+            s_rest=${speech#*|}
+            alert "PCoin AI bot: voice messages do not work" \
+                  "The last ${s_rest%%|*} recordings could not be written down (${s_rest#*|}). Customers are asked to write instead. What to do: check that OonaCode still offers the speech model named in lib/media.mjs, and that our key there has credit."
+            [ "$told" = 0 ] || printf 'down\n' > "$SPEECH_SENT" 2>/dev/null || true
+        fi ;;
+    ok*)
+        if [ -f "$SPEECH_SENT" ]; then
+            tell "PCoin AI bot: voice messages work again" "The earlier alert about voice messages has cleared. Nothing to do."
+            [ "$told" = 0 ] || rm -f "$SPEECH_SENT"
+        fi ;;
+esac
+
 check "pcnaibot (telegram)" "$BOT_HB" \
       "systemctl status pcnaibot -- note Restart=always means a crash loop still reports active (running)."
 check "pcnaibot (watcher)" "$WATCH_HB" \

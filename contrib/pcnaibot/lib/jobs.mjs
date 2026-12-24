@@ -1,7 +1,8 @@
 // Cards, the ✅ that pays, and the builder's jobs -- every place money moves in the studio.
 //
 // THE RULES (owner, 2026-09-26, and this repo's money doctrine):
-//   * Money moves ONLY when the user presses ✅ on a card. Chat is free; "Again" opens a card.
+//   * For a picture or a video, money moves ONLY when the user presses ✅ on a card; "Again" opens
+//     a card. (What a paid chat model costs is bot.mjs's business, not this file's.)
 //   * The button's price is the most the user pays. Exactly that is reserved; the settle is what
 //     OonaCode charged x our margin, CAPPED at the button (a cap that bites is the house's loss and
 //     is logged as an error). With our fixed sizes, tiers and lengths the two are equal.
@@ -17,14 +18,21 @@
 //     paid one is not). One that can no longer be sent is refunded, once -- unless a send may have
 //     arrived, which a person decides (see "delivery" below).
 
+import { lstatSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { join } from 'node:path';
+
 import { log, errFields, chatTag } from './log.mjs';
 import { nowSec } from './time.mjs';
 import { immediate } from './db.mjs';
 import { Bucket } from './oonacode.mjs';
 import { reserve, settle, release, hold, InsufficientFunds } from './billing.mjs';
 import { creditsToMicroUsd } from './money.mjs';
-import { MEDIA_MODELS, MediaError, priceFor, usdToMicro, moneyLabel, balanceLabel } from './media.mjs';
-import { escapeHtml } from './telegram.mjs';
+import {
+  MEDIA_MODELS, MediaError, priceFor, usdToMicro, priceLabel, balanceLabel, shapeParams, pictureSize, mp4Seconds,
+  clipModes, wholeSeconds, maxInputs, videoDurations, extendDurations,
+} from './media.mjs';
+import { escapeHtml, sendPatiently } from './telegram.mjs';
 import { t, langOf } from './i18n.mjs';
 import { itemChargedMicro } from './rewards.mjs';
 import { isOutage } from './failures.mjs';
@@ -38,6 +46,12 @@ export const PHOTO_MAX_BYTES = 10 * 1024 * 1024;
 // An input image larger than this is sent from Telegram's own (smaller) copy instead of the original.
 const ORIGINAL_INPUT_MAX_BYTES = 4 * 1024 * 1024;
 const INPUT_MAX_BYTES = 10 * 1024 * 1024;
+// A clip that is changed: Telegram gives a bot files up to 20 MB, and the service takes the clip itself
+// (a data URI) only while it is small -- 3.7 MB was answered with HTTP 500 (measured 2026-12-23).
+const CLIP_MAX_BYTES = 20 * 1024 * 1024;
+const CLIP_INLINE_MAX_BYTES = 1_400_000;
+// The provider's own address of a clip is handed back to it only while it surely outlives the start.
+const CLIP_ADDRESS_MIN_SEC = 600;
 const REDELIVER_AFTER_SEC = 300;
 const MAX_DELIVERY_ATTEMPTS = 4;
 // OonaCode keeps a result for 24 h (measured; /help promises it for the original file). Used when its
@@ -61,6 +75,8 @@ export function quoteSpec(offer, spec, marginE6) {
     seconds: spec.seconds ?? 0,
     resolution: spec.resolution ?? null,
     fromImage: spec.kind === 'video' && spec.startItemId !== null && spec.startItemId !== undefined,
+    mode: spec.mode ?? null,
+    sourceSeconds: spec.sourceSeconds ?? 0,
   });
   return { priceMicro: usdToMicro(q.usd, marginE6), apiModel: q.apiModel };
 }
@@ -77,55 +93,70 @@ export function createProposal(db, chatId, spec, { priceMicro, apiModel }, { now
     }
     const r = db.prepare(
       `INSERT INTO proposals (chat_id, kind, model, api_model, prompt, summary, shape, seconds, resolution,
-                              sources, new_version_of, price_micro, state, expires_at, created_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?, 'open', ?, ?)`
+                              sources, new_version_of, mode, source_seconds, price_micro, state, expires_at, created_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'open', ?, ?)`
     ).run(chatId, spec.kind, spec.model, apiModel, spec.prompt, spec.summary, spec.shape,
-      spec.kind === 'video' ? spec.seconds : null, spec.kind === 'video' ? spec.resolution : null,
-      JSON.stringify(spec.sources), spec.newVersionOf ?? null, Number(priceMicro), now + ttlSec, now);
+      // An edit is as long as the clip it changes (source_seconds); it has no length of its own to ask for.
+      spec.kind === 'video' && spec.mode !== 'edit' ? spec.seconds : null, spec.kind === 'video' ? spec.resolution : null,
+      JSON.stringify(spec.sources), spec.newVersionOf ?? null, spec.mode ?? null, spec.mode ? spec.sourceSeconds : null,
+      Number(priceMicro), now + ttlSec, now);
     return { proposal: db.prepare('SELECT * FROM proposals WHERE id = ?').get(r.lastInsertRowid), replaced };
   });
 }
 
 // A shape the builder knows is named in the user's language; anything else is shown as it is.
-const shapeLabel = (lang, shape) => (['square', 'wide', 'tall'].includes(shape) ? t(lang, `shape.${shape}`) : escapeHtml(String(shape ?? '')));
+const shapeLabel = (lang, shape) => (['square', 'wide', 'tall', 'same'].includes(shape) ? t(lang, `shape.${shape}`) : escapeHtml(String(shape ?? '')));
 
-export function cardText(p, { balanceMicro = null, status = null, lang = 'en' } = {}) {
+function cardTitle(p, lang) {
+  if (p.mode === 'edit') return t(lang, 'card.video_edit', { seconds: wholeSeconds(p.source_seconds) });
+  if (p.mode === 'extend') return t(lang, 'card.video_extend', { seconds: escapeHtml(String(p.seconds)) });
+  if (p.kind === 'video') return t(lang, 'card.video', { shape: shapeLabel(lang, p.shape), seconds: escapeHtml(String(p.seconds)), res: escapeHtml(p.resolution ?? '') });
+  return t(lang, 'card.picture', { shape: shapeLabel(lang, p.shape), model: escapeHtml(MEDIA_MODELS[p.model]?.name ?? p.model) });
+}
+
+// `status` is what became of the card; `foot` is a line about the answer it came with (who wrote it and
+// what that cost), when there were no words of its own to stand under.
+export function cardText(p, { balanceMicro = null, status = null, foot = null, lang = 'en' } = {}) {
   const sources = parseIds(p.sources);
   const lines = [
-    p.kind === 'video'
-      ? t(lang, 'card.video', { shape: shapeLabel(lang, p.shape), seconds: escapeHtml(String(p.seconds)), res: escapeHtml(p.resolution ?? '') })
-      : t(lang, 'card.picture', { shape: shapeLabel(lang, p.shape) }),
+    cardTitle(p, lang),
     escapeHtml(p.summary),
   ];
   if (p.new_version_of) {
     lines.push(sources.length
       ? t(lang, 'card.new_version_from', { of: p.new_version_of, start: sources[0] })
       : t(lang, 'card.new_version', { of: p.new_version_of }));
-  } else if (p.kind === 'video' && sources.length) lines.push(t(lang, 'card.starts_from', { id: sources[0] }));
+  } else if (p.mode === 'extend') lines.push(t(lang, 'card.continues', { id: sources[0] }));
+  else if (p.kind === 'video' && !p.mode && sources.length) lines.push(t(lang, 'card.starts_from', { id: sources[0] }));
   else if (sources.length) lines.push(t(lang, 'card.changes', { ids: sources.map((x) => `#${x}`).join(', ') }));
+  if (p.model === 'oonacode-qwen') lines.push(t(lang, 'card.slow'));
   lines.push('', balanceMicro === null
-    ? t(lang, 'card.price', { price: moneyLabel(p.price_micro) })
-    : t(lang, 'card.price_balance', { price: moneyLabel(p.price_micro), balance: balanceLabel(balanceMicro) }));
+    ? t(lang, 'card.price', { price: priceLabel(p.price_micro) })
+    : t(lang, 'card.price_balance', { price: priceLabel(p.price_micro), balance: balanceLabel(balanceMicro) }));
   if (status) lines.push('', `<i>${status}</i>`);
+  if (foot) lines.push('', foot);
   return lines.join('\n');
 }
 
 export const cardKeyboard = (p, lang = 'en') => ({
   inline_keyboard: [[
-    { text: `${t(lang, 'btn.make')} · ${moneyLabel(p.price_micro)}`, callback_data: `sc:${p.id}` },
+    { text: `${t(lang, 'btn.make')} · ${priceLabel(p.price_micro)}`, callback_data: `sc:${p.id}` },
     { text: t(lang, 'btn.cancel'), callback_data: `sx:${p.id}` },
   ]],
 });
 
 const balanceOf = (db, chatId) => db.prepare('SELECT balance_micro_usd b FROM users WHERE chat_id = ?').get(chatId)?.b ?? 0;
 
-// Show a card, and mark the ones it replaced.
-export async function sendCard(deps, { proposal: p, replaced = [] }) {
+// Show a card, and mark the ones it replaced. `balanceMicro` when the caller knows it better than the
+// database: while an answer is being written, part of the balance is set aside for it.
+export async function sendCard(deps, { proposal: p, replaced = [] }, { balanceMicro = null, foot = null } = {}) {
   const { db, tg } = deps;
   for (const r of replaced) await setCardStatus(deps, r.id, 'card.st.replaced');
   const lang = langOf(db, p.chat_id);
-  const sent = await tg.sendMessage(p.chat_id, cardText(p, { balanceMicro: balanceOf(db, p.chat_id), lang }), { reply_markup: cardKeyboard(p, lang) });
+  const sent = await sendPatiently(tg, p.chat_id, cardText(p, { balanceMicro: balanceMicro ?? balanceOf(db, p.chat_id), foot, lang }), { reply_markup: cardKeyboard(p, lang) });
   if (sent.ok) db.prepare('UPDATE proposals SET message_id = ? WHERE id = ?').run(sent.result?.message_id ?? null, p.id);
+  // Telegram did not take it: there is no button to press, so it must not pass for the open card.
+  else if (!sent.unknown) db.prepare("UPDATE proposals SET state = 'failed', decided_at = ? WHERE id = ? AND state = 'open'").run(nowSec(), p.id);
   return sent;
 }
 
@@ -160,6 +191,7 @@ export function expireCards(db, now = nowSec()) {
 //   { ok, proposal, reservationId, jobId }                  -- the job may start
 //   { repriced: priceMicro, proposal }                      -- the card now shows the new price
 //   { short: { needMicro, haveMicro }, proposal }           -- not enough balance; card still open
+//   { refused: 'writing', proposal }                        -- enough, once the answer being written is; card still open
 //   { refused: <reason>, proposal? }                        -- nothing happened
 export function beginJob(db, { chatId, proposalId, offer, marginE6, now = nowSec() }) {
   const p = db.prepare('SELECT * FROM proposals WHERE id = ?').get(proposalId);
@@ -170,6 +202,11 @@ export function beginJob(db, { chatId, proposalId, offer, marginE6, now = nowSec
     return { refused: 'expired', proposal: p };
   }
   const o = offer[p.model];
+  if (!o && !Object.hasOwn(MEDIA_MODELS, p.model)) {
+    // A model this version of the bot does not have: it will never be there again, so neither will the card.
+    db.prepare("UPDATE proposals SET state = 'expired', decided_at = ? WHERE id = ? AND state = 'open'").run(now, p.id);
+    return { refused: 'expired', proposal: p };
+  }
   if (!o) return { refused: 'unavailable', proposal: p };
 
   // The sources must still be this chat's.
@@ -185,7 +222,8 @@ export function beginJob(db, { chatId, proposalId, offer, marginE6, now = nowSec
   try {
     quote = quoteSpec(o, {
       kind: p.kind, sources, seconds: p.seconds, resolution: p.resolution,
-      startItemId: p.kind === 'video' && sources.length ? sources[0] : null,
+      startItemId: p.kind === 'video' && !p.mode && sources.length ? sources[0] : null,
+      mode: p.mode, sourceSeconds: p.source_seconds,
     }, marginE6);
   } catch {
     return { refused: 'unavailable', proposal: p };
@@ -209,8 +247,12 @@ export function beginJob(db, { chatId, proposalId, offer, marginE6, now = nowSec
     // Put the card back -- unless a newer one appeared meanwhile, which replaces it.
     const newer = db.prepare("SELECT id FROM proposals WHERE chat_id = ? AND state = 'open' AND id > ?").get(chatId, p.id);
     db.prepare('UPDATE proposals SET state = ?, decided_at = NULL WHERE id = ?').run(newer ? 'replaced' : 'open', p.id);
-    if (e instanceof InsufficientFunds) return { short: { needMicro: BigInt(p.price_micro), haveMicro: BigInt(e.available) }, proposal: p };
-    throw e;
+    if (!(e instanceof InsufficientFunds)) throw e;
+    // While a paid model writes, the most its answer could cost is set aside (reservations of chat answers
+    // carry the message's update_id). Most of it comes back in a moment, so that is not "too little".
+    const writing = db.prepare("SELECT COALESCE(SUM(micro_usd), 0) m FROM reservations WHERE chat_id = ? AND state = 'open' AND update_id IS NOT NULL").get(chatId).m;
+    if (writing > 0 && e.available + writing >= p.price_micro) return { refused: 'writing', proposal: p };
+    return { short: { needMicro: BigInt(p.price_micro), haveMicro: BigInt(e.available) }, proposal: p };
   }
   if (resv.duplicate) return { refused: 'raced', proposal: p };
 
@@ -223,12 +265,12 @@ export function beginJob(db, { chatId, proposalId, offer, marginE6, now = nowSec
 
 // The words for every refusal of ✅.
 export function refusalText(r, lang = 'en') {
-  if (r.short) return t(lang, 'refuse.short', { price: moneyLabel(r.short.needMicro), balance: balanceLabel(r.short.haveMicro) });
-  if (r.repriced !== undefined) return t(lang, 'refuse.repriced', { price: moneyLabel(r.repriced) });
+  if (r.short) return t(lang, 'refuse.short', { price: priceLabel(r.short.needMicro), balance: balanceLabel(r.short.haveMicro) });
+  if (r.repriced !== undefined) return t(lang, 'refuse.repriced', { price: priceLabel(r.repriced) });
   switch (r.refused) {
     case 'started': case 'raced': return null; // a second tap on a card already being made
     case 'done': case 'cancelled': case 'replaced': case 'expired': case 'failed':
-    case 'unavailable': case 'sources': case 'busy_image': case 'busy_video':
+    case 'unavailable': case 'sources': case 'busy_image': case 'busy_video': case 'writing':
       return t(lang, `refuse.${r.refused}`);
     default: return t(lang, 'refuse.gone');
   }
@@ -236,8 +278,14 @@ export function refusalText(r, lang = 'en') {
 
 // ---- running a job --------------------------------------------------------------------------
 
+// The clip to change could not be handed to the video service, so the service was never called.
+class ClipNotHanded extends MediaError {
+  constructor(message) { super(Bucket.PERMANENT, message); }
+}
+
 // `what` is 'picture' or 'video'.
 function failureText(e, { what, lang = 'en' }) {
+  if (e instanceof ClipNotHanded) return t(lang, 'fail.video.source');
   if (!(e instanceof MediaError)) return t(lang, `fail.${what}.generic`);
   if (e.bucket === Bucket.UNKNOWN) return t(lang, `fail.${what}.unknown`);
   if (e.bucket === Bucket.BACKOFF || e.bucket === Bucket.NOT_BILLED || isOutage(e.message)) return t(lang, `fail.${what}.busy`);
@@ -258,6 +306,7 @@ function unwind(deps, begun, e, { what }) {
     db.prepare("UPDATE proposals SET state = 'failed' WHERE id = ?").run(begun.proposal.id);
     deps.note?.(begun.proposal.chat_id, `(Card P${begun.proposal.id} failed: ${String(e?.message ?? e).slice(0, 120)}. ${unknown ? 'Its amount is held.' : 'Nothing was charged.'})`);
   }
+  deps.clipLinks?.done(begun.jobId);
   return failureText(e, { what, lang: langOf(db, begun.proposal.chat_id) });
 }
 
@@ -278,21 +327,91 @@ export function settleCapped(db, reservationId, { credits, marginE6, capMicro, n
   return charge;
 }
 
-// Pictures a job starts from, as data URIs. The provider's original while it is small and still
-// downloadable; otherwise Telegram's own copy (kept for good).
-const sniffMime = (b) => (b[0] === 0x89 && b[1] === 0x50 ? 'image/png'
+// ---- where a result is kept -------------------------------------------------------------------
+//
+// Grok and Qwen answer with an https address that lives about 24 h. Our own Qwen answers with the
+// picture itself and no address, so it is kept in a folder of ours for the same time, as
+// 'file:<name>' -- then sending it again, 📎 Original file and changing it later work like the others.
+
+export const sniffMime = (b) => (b[0] === 0x89 && b[1] === 0x50 ? 'image/png'
   : b[0] === 0xff && b[1] === 0xd8 ? 'image/jpeg'
   : b.slice(0, 4).toString() === 'RIFF' && b.slice(8, 12).toString() === 'WEBP' ? 'image/webp' : null);
+const EXT = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' };
+const OUR_RESULT = /^\d+-[0-9a-f]{16}\.(png|jpg|webp)$/;
 
+// An address the SERVICE gave. Only https: its answer must not be able to name one of our own files.
+const givenAddress = (url) => (typeof url === 'string' && /^https:\/\//i.test(url) ? url : null);
+
+// The one place that reads an address, ours or the service's. Throws when it cannot.
+async function readAddress(deps, address, { maxBytes } = {}) {
+  if (/^https:\/\//i.test(address)) return deps.media.download(address, maxBytes ? { maxBytes } : {});
+  const name = address.startsWith('file:') ? address.slice(5) : '';
+  // A plain name and nothing else, so it cannot leave the folder.
+  if (!/^[\w.-]+$/.test(name) || /^\.+$/.test(name)) throw new Error('not an address of a result');
+  if (!deps.resultsDir) throw new Error('there is no folder for results');
+  const path = join(deps.resultsDir, name);
+  let size;
+  try { size = statSync(path).size; } catch { throw new Error('the saved file is gone'); }
+  if (maxBytes && size > maxBytes) throw new Error(`${size} bytes, over the limit`);
+  return readFileSync(path);
+}
+
+// Keep a picture that came as bytes. Returns its address, or null when it cannot be kept: it is then
+// sent from memory, as it always was -- the picture is made and paid for, so nothing here may throw.
+function keepResult(deps, jobId, bytes) {
+  const ext = EXT[sniffMime(bytes)];
+  if (!deps.resultsDir || !ext) {
+    log.warn('a picture that came as bytes is not kept', { job: jobId, why: ext ? 'no folder for results' : 'not a PNG, JPEG or WebP' });
+    return null;
+  }
+  const name = `${jobId}-${randomBytes(8).toString('hex')}.${ext}`;
+  try {
+    writeFileSync(join(deps.resultsDir, name), bytes, { flag: 'wx', mode: 0o600 });
+    return `file:${name}`;
+  } catch (e) {
+    log.error('a picture that came as bytes could not be kept', { job: jobId, ...errFields(e) });
+    try { unlinkSync(join(deps.resultsDir, name)); } catch { /* there may be no part of it */ }
+    return null;
+  }
+}
+
+// Delete kept pictures past their time. Only files of our own naming. Returns how many went.
+export function sweepResults(dir, { now = nowSec(), maxAgeSec = 25 * 3600 } = {}) {
+  if (!dir) return 0;
+  let names;
+  try { names = readdirSync(dir); } catch (e) { log.warn('the folder of results could not be read', errFields(e)); return 0; }
+  let gone = 0;
+  for (const name of names) {
+    if (!OUR_RESULT.test(name)) continue;
+    const path = join(dir, name);
+    try {
+      const st = lstatSync(path);
+      if (st.isFile() && st.mtimeMs / 1000 < now - maxAgeSec) { unlinkSync(path); gone++; }
+    } catch (e) { log.warn('an old result could not be deleted', errFields(e)); }
+  }
+  return gone;
+}
+
+// A made item as a file: its name and type say what the bytes are (Grok answers with JPEG).
+function fileOf(it, buf) {
+  if (it.kind === 'video') return { filename: `video-${it.id}.mp4`, contentType: 'video/mp4' };
+  const mime = sniffMime(buf) ?? 'image/png';
+  return { filename: `picture-${it.id}.${EXT[mime]}`, contentType: mime };
+}
+
+// Pictures a job starts from, as data URIs, and the size of the first one (null when it cannot be
+// read), for a change that keeps its shape. The original while it is small and still there;
+// otherwise Telegram's own copy (kept for good).
 export async function sourceImages(deps, ids) {
-  const { db, tg, media } = deps;
-  const out = [];
+  const { db, tg } = deps;
+  const uris = [];
+  let size = null;
   for (const id of ids) {
     const it = item(db, id);
     if (!it || (it.kind !== 'image' && it.kind !== 'upload')) throw new Error(`#${id} is not a picture`);
     let buf = null;
     if (it.result_url && it.result_expires_at > nowSec() + 60) {
-      try { buf = await media.download(it.result_url, { maxBytes: ORIGINAL_INPUT_MAX_BYTES }); } catch { buf = null; }
+      try { buf = await readAddress(deps, it.result_url, { maxBytes: ORIGINAL_INPUT_MAX_BYTES }); } catch { buf = null; }
     }
     if (!buf && it.tg_file_id) {
       const dl = await tg.downloadFile(it.tg_file_id, { maxBytes: INPUT_MAX_BYTES });
@@ -301,9 +420,34 @@ export async function sourceImages(deps, ids) {
     if (!buf) throw new Error(`#${id} could not be fetched`);
     const mime = sniffMime(buf);
     if (!mime) throw new Error(`#${id} is not a PNG, JPEG or WebP picture`);
-    out.push(`data:${mime};base64,${buf.toString('base64')}`);
+    if (!uris.length) size = pictureSize(buf);
+    uris.push(`data:${mime};base64,${buf.toString('base64')}`);
   }
-  return out;
+  return { uris, size };
+}
+
+// The clip a job changes, in the form the video service takes: the service's own address of it, or the
+// clip itself while it is small, or a short-lived link of ours (lib/clip-links.mjs). Throws
+// ClipNotHanded when there is no way, and then nothing has been sent to the service.
+async function sourceClip(deps, itemId, jobId) {
+  const { db, tg } = deps;
+  const it = item(db, itemId);
+  if (it?.kind !== 'video') throw new ClipNotHanded(`#${itemId} is not a video`);
+  const left = (it.result_expires_at ?? 0) - nowSec();
+  if (givenAddress(it.result_url) && left >= CLIP_ADDRESS_MIN_SEC) return it.result_url;
+  let buf = null;
+  if (it.result_url && left > 0) {
+    try { buf = await readAddress(deps, it.result_url, { maxBytes: CLIP_MAX_BYTES }); } catch { buf = null; }
+  }
+  if (!buf && it.tg_file_id) {
+    const dl = await tg.downloadFile(it.tg_file_id, { maxBytes: CLIP_MAX_BYTES });
+    if (dl.ok) buf = dl.buffer;
+  }
+  if (!buf?.length) throw new ClipNotHanded(`the clip #${itemId} could not be fetched`);
+  if (buf.length <= CLIP_INLINE_MAX_BYTES) return `data:video/mp4;base64,${buf.toString('base64')}`;
+  const link = deps.clipLinks?.put(buf, jobId);
+  if (!link) throw new ClipNotHanded(`the clip #${itemId} is ${buf.length} bytes and no link to it could be made`);
+  return link;
 }
 
 // Make a picture: the ✅ has been paid for (beginJob). Returns text for the user, or null.
@@ -321,18 +465,20 @@ export async function runImageJob(deps, begun, { draft = null } = {}) {
   await setCardStatus(deps, p.id, 'card.st.making');
 
   let images;
+  let sourceSize;
   try {
-    images = await sourceImages(deps, parseIds(p.sources));
+    ({ uris: images, size: sourceSize } = await sourceImages(deps, parseIds(p.sources)));
   } catch (e) {
     clearInterval(tick);
     // Nothing was sent to the provider: release in full.
+    await setCardStatus(deps, p.id, 'card.st.not_made');
     return unwind(deps, begun, new MediaError(Bucket.PERMANENT, String(e.message)), { what: 'picture' });
   }
 
   let out;
   try {
-    const size = MEDIA_MODELS[p.model]?.sizes?.[p.shape] ?? MEDIA_MODELS[p.model]?.sizes?.square;
-    out = await media.generateImage({ model: p.api_model, prompt: p.prompt, size, images });
+    const params = shapeParams(MEDIA_MODELS[p.model], p.shape, sourceSize);
+    out = await media.generateImage({ model: p.api_model, prompt: p.prompt, params, images });
   } catch (e) {
     clearInterval(tick);
     log.warn('picture failed', { chat: chatTag(p.chat_id), model: p.api_model, bucket: e?.bucket ?? null, err: String(e?.message ?? e).slice(0, 160) });
@@ -348,18 +494,28 @@ export async function runImageJob(deps, begun, { draft = null } = {}) {
     note: `media ${p.model} P${p.id} credits=${credits ?? '?'} in=${out?.usage?.input_images ?? images.length}`,
   });
   const first = Array.isArray(out?.data) ? out.data[0] : null;
-  const expires = Date.parse(out?.expires_at);
+  const bytes = typeof first?.b64_json === 'string' && first.b64_json ? Buffer.from(first.b64_json, 'base64') : null;
+  const given = givenAddress(first?.url);
+  const expires = given ? Date.parse(out?.expires_at) : NaN;
   const it = finishJob(db, begun, {
-    kind: 'image', credits, url: first?.url ?? null,
+    kind: 'image', credits, url: given ?? (bytes ? keepResult(deps, begun.jobId, bytes) : null),
     expires: Number.isFinite(expires) ? Math.floor(expires / 1000) : null,
   });
   await setCardStatus(deps, p.id, 'card.st.made', { vars: { id: it.id } });
-  const bytes = first?.b64_json ? Buffer.from(first.b64_json, 'base64') : null;
   const d = await deliverItem(deps, it.id, { bytes });
   const facts = { chat: chatTag(p.chat_id), model: p.api_model, item: it.id, credits, ms: Date.now() - started };
   if (d.ok) log.info('picture delivered', facts);
   else log.warn('picture made but NOT delivered', { ...facts, ended: d.closed ?? 'no, will be tried again' });
   return null;
+}
+
+// How long the clip a card asked for will be; null when the card does not say. The clip itself says it
+// exactly once its bytes are here (deliverItem). Never the service's `duration`: for a changed clip it
+// was wrong (measured 2026-12-23). A longer clip comes back WHOLE, its old seconds included.
+function askedSeconds(p) {
+  if (p.mode === 'edit') return p.source_seconds;
+  if (p.mode === 'extend') return p.source_seconds + p.seconds;
+  return p.seconds ?? null;
 }
 
 // The job is done: the item exists (not yet delivered), the card is done.
@@ -370,10 +526,12 @@ function finishJob(db, begun, { kind, credits, url, expires: said }) {
     const sources = parseIds(p.sources);
     const r = db.prepare(
       `INSERT INTO items (chat_id, kind, job_id, proposal_id, summary, prompt, sources, start_item_id,
-                          result_url, result_expires_at, delivery_attempts, last_attempt_at, created_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?, 0, ?, ?)`
+                          seconds, result_url, result_expires_at, delivery_attempts, last_attempt_at, created_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?, 0, ?, ?)`
     ).run(p.chat_id, kind, begun.jobId, p.id, p.summary, p.prompt, p.sources,
-      kind === 'video' && sources.length ? sources[0] : null, url, expires, nowSec(), nowSec());
+      // A changed clip did not START from its source: "make it again" must not take a clip for a first frame.
+      kind === 'video' && !p.mode && sources.length ? sources[0] : null,
+      kind === 'video' ? askedSeconds(p) : null, url, expires, nowSec(), nowSec());
     const itemId = Number(r.lastInsertRowid);
     db.prepare(
       `UPDATE media_jobs SET state = 'done', credits = ?, result_url = ?, result_expires_at = ?, item_id = ?, finished_at = ?
@@ -384,22 +542,29 @@ function finishJob(db, begun, { kind, credits, url, expires: said }) {
   });
 }
 
-// Start a clip. It is made while the user does something else; pollVideos delivers it.
+// Start a clip, or a change to one. It is made while the user does something else; pollVideos delivers it.
 export async function startVideoJob(deps, begun) {
   const { db, tg, media } = deps;
   const p = begun.proposal;
   await setCardStatus(deps, p.id, 'card.st.starting_video');
   const sources = parseIds(p.sources);
   let image = null;
+  let clip = null;
   try {
-    if (sources.length) image = (await sourceImages(deps, [sources[0]]))[0];
+    if (p.mode) clip = await sourceClip(deps, sources[0], begun.jobId);
+    else if (sources.length) image = (await sourceImages(deps, [sources[0]])).uris[0];
   } catch (e) {
-    return unwind(deps, begun, new MediaError(Bucket.PERMANENT, String(e.message)), { what: 'video' });
+    // Nothing was sent to the provider: release in full.
+    log.warn('the source of a video could not be had', { chat: chatTag(p.chat_id), job: begun.jobId, err: String(e?.message ?? e).slice(0, 160) });
+    await setCardStatus(deps, p.id, 'card.st.not_started');
+    return unwind(deps, begun, p.mode ? new ClipNotHanded(String(e.message)) : new MediaError(Bucket.PERMANENT, String(e.message)), { what: 'video' });
   }
 
   let job;
   try {
-    job = await media.createVideo({
+    job = clip ? await media.changeVideo({
+      model: p.api_model, mode: p.mode, prompt: p.prompt, video: clip, duration: p.mode === 'extend' ? p.seconds : null,
+    }) : await media.createVideo({
       model: p.api_model, prompt: p.prompt, image,
       resolution: p.resolution, duration: p.seconds,
       // A first frame decides its own shape; a ratio is for text-to-video only.
@@ -412,6 +577,7 @@ export async function startVideoJob(deps, begun) {
   }
   if (typeof job?.id !== 'string' || !job.id) {
     // It answered but named no job: something may be running that we cannot find. Hold.
+    await setCardStatus(deps, p.id, 'card.st.held');
     return unwind(deps, begun, new MediaError(Bucket.UNKNOWN, 'the video service named no job'), { what: 'video' });
   }
   db.prepare('UPDATE media_jobs SET remote_id = ? WHERE id = ?').run(job.id, begun.jobId);
@@ -444,6 +610,7 @@ export async function pollVideos(deps, { giveUpSec = VIDEO_GIVE_UP_SEC, now = no
       if (now() - j.created_at > giveUpSec) {
         const text = unwind(deps, begun, new MediaError(Bucket.UNKNOWN, `unreadable past its time: ${e?.message ?? e}`), { what: 'video' });
         await dropStatus(tg, j);
+        if (p) await setCardStatus(deps, p.id, 'card.st.held');
         await tg.sendMessage(j.chat_id, t(langOf(db, j.chat_id), 'job.video_lost', { detail: text }));
       }
       continue;
@@ -465,7 +632,7 @@ export async function pollVideos(deps, { giveUpSec = VIDEO_GIVE_UP_SEC, now = no
       if (now() - j.created_at > giveUpSec) {
         const text = unwind(deps, begun, new MediaError(Bucket.UNKNOWN, `still ${v.status ?? 'unfinished'} after ${Math.round(giveUpSec / 60)} min`), { what: 'video' });
         await dropStatus(tg, j);
-        if (p) await setCardStatus(deps, p.id, 'card.st.not_made');
+        if (p) await setCardStatus(deps, p.id, 'card.st.held');
         await tg.sendMessage(j.chat_id, t(langOf(db, j.chat_id), 'job.video_lost', { detail: text }));
         counts.failed++;
         continue;
@@ -478,7 +645,7 @@ export async function pollVideos(deps, { giveUpSec = VIDEO_GIVE_UP_SEC, now = no
     if (j.reservation_id && cap !== null) {
       settleCapped(db, j.reservation_id, {
         credits: v.credits, marginE6, capMicro: cap,
-        note: `media ${j.model} P${p.id} credits=${v.credits ?? '?'} seconds=${v.duration ?? '?'} ${v.resolution ?? ''}`.trim(),
+        note: `media ${j.model} P${p.id} credits=${v.credits ?? '?'} seconds=${(p.mode ? askedSeconds(p) : v.duration) ?? '?'} ${v.resolution ?? ''}`.trim(),
       });
     } else if (j.reservation_id) {
       // A clip started by the previous version of the bot (no card): its reservation was its price.
@@ -487,9 +654,10 @@ export async function pollVideos(deps, { giveUpSec = VIDEO_GIVE_UP_SEC, now = no
     }
     const expires = Date.parse(v.expires_at);
     const it = finishJob(db, begun, {
-      kind: 'video', credits: v.credits, url: v.url ?? null,
+      kind: 'video', credits: v.credits, url: givenAddress(v.url),
       expires: Number.isFinite(expires) ? Math.floor(expires / 1000) : null,
     });
+    deps.clipLinks?.done(j.id);
     counts.done++;
     await dropStatus(tg, j);
     if (p) await setCardStatus(deps, p.id, 'card.st.made', { vars: { id: it.id } });
@@ -537,11 +705,12 @@ async function touchStatus(tg, j, nowS, lang = 'en') {
 //     conditional updates of the same row: a refunded item cannot be sent any more, and a send
 //     under way stops the refund.
 
-export const resultKeyboard = (itemId, lang = 'en') => ({
+// `rows`: what can be done with it next (bot.mjs nextRows).
+export const resultKeyboard = (itemId, lang = 'en', rows = []) => ({
   inline_keyboard: [[
     { text: t(lang, 'btn.again'), callback_data: `ag:${itemId}` },
     { text: t(lang, 'btn.original'), callback_data: `of:${itemId}` },
-  ]],
+  ], ...rows],
 });
 
 const fileIdOf = (result) => {
@@ -554,7 +723,7 @@ const jobOf = (db, it) => (it.job_id ? db.prepare('SELECT * FROM media_jobs WHER
 const whatIs = (it) => (it.kind === 'video' ? 'video' : 'picture');
 
 // Is there a try left, and anything to send with it? A clip can be asked for again by its job id,
-// which is free; a picture exists only at the address the answer gave.
+// which is free; a picture exists only at its address (the service's, or a file we kept).
 function canRetry(db, it, now) {
   if (it.delivery_attempts >= MAX_DELIVERY_ATTEMPTS) return false;
   if (it.result_url && (it.result_expires_at ?? 0) > now) return true;
@@ -570,7 +739,7 @@ async function fetchResult(deps, it) {
   if (remoteId) {
     try {
       const v = await media.getVideo(remoteId);
-      if (v?.url) {
+      if (givenAddress(v?.url)) {
         url = v.url;
         const expires = Date.parse(v.expires_at);
         db.prepare('UPDATE items SET result_url = ?, result_expires_at = ? WHERE id = ?')
@@ -581,7 +750,7 @@ async function fetchResult(deps, it) {
     }
   }
   if (!url) return { why: 'the service returned no file and no address' };
-  try { return { buf: await media.download(url) }; } catch (e) { return { why: `it could not be downloaded: ${e.message}` }; }
+  try { return { buf: await readAddress(deps, url) }; } catch (e) { return { why: `it could not be downloaded: ${e.message}` }; }
 }
 
 // Telegram's own "no" is a fact. Its 5xx is its front end losing track, which says nothing about the
@@ -604,23 +773,29 @@ export async function deliverItem(deps, itemId, { bytes = null, seen = null } = 
   if (!mine) return { ok: false };
   const { buf = null, why = null } = bytes ? { buf: bytes } : await fetchResult(deps, it);
   if (!buf) return notDelivered(deps, it.id, why);
-
-  const caption = `<b>#${it.id}</b> · ${escapeHtml(String(it.summary ?? '').slice(0, 300))}`;
-  const opts = { caption, replyMarkup: resultKeyboard(it.id, langOf(db, it.chat_id)) };
   const isVideo = it.kind === 'video';
+  // What a later change of this clip is priced by: its own header, not what was asked for.
+  const exact = isVideo ? mp4Seconds(buf) : null;
+  if (exact) db.prepare('UPDATE items SET seconds = ? WHERE id = ?').run(exact, it.id);
+
+  const lang = langOf(db, it.chat_id);
+  // Under somebody's first result: nobody guesses that saying what to change is enough.
+  const first = !db.prepare('SELECT 1 FROM items WHERE chat_id = ? AND proposal_id IS NOT NULL AND delivered_at IS NOT NULL LIMIT 1').get(it.chat_id);
+  const caption = `<b>#${it.id}</b> · ${escapeHtml([...String(it.summary ?? '')].slice(0, 300).join(''))}${first ? `\n\n${t(lang, 'res.hint')}` : ''}`;
+  let next = [];
+  try { next = deps.resultRows?.(item(db, it.id)) ?? []; } catch (e) { log.warn('a result goes out without its extra buttons', { item: it.id, ...errFields(e) }); }
+  const opts = { caption, replyMarkup: resultKeyboard(it.id, lang, next) };
+  const file = fileOf(it, buf);
   const going = db.prepare('UPDATE items SET maybe_sent = maybe_sent + 1 WHERE id = ? AND delivered_at IS NULL AND outcome IS NULL').run(it.id).changes === 1;
   if (!going) return { ok: false }; // closed while its bytes were being fetched
   let sent = isVideo
-    ? await tg.sendVideo(it.chat_id, buf, { ...opts, filename: `video-${it.id}.mp4` })
+    ? await tg.sendVideo(it.chat_id, buf, { ...opts, filename: file.filename })
     : buf.length <= PHOTO_MAX_BYTES
-      ? await tg.sendPhoto(it.chat_id, buf, { ...opts, filename: `picture-${it.id}.png`, contentType: sniffMime(buf) ?? 'image/png' })
+      ? await tg.sendPhoto(it.chat_id, buf, { ...opts, ...file })
       : { ok: false, unknown: false };
   let refused = definiteNo(sent);
   if (!sent.ok && !sent.unknown) {
-    sent = await tg.sendDocument(it.chat_id, buf, {
-      ...opts, filename: `${isVideo ? 'video' : 'picture'}-${it.id}.${isVideo ? 'mp4' : 'png'}`,
-      contentType: isVideo ? 'video/mp4' : (sniffMime(buf) ?? 'image/png'),
-    });
+    sent = await tg.sendDocument(it.chat_id, buf, { ...opts, ...file });
     refused = refused && definiteNo(sent);
   }
   if (!sent.ok) {
@@ -678,7 +853,7 @@ async function giveUp(deps, itemId, why) {
         throw new Error(`refund of item ${it.id}: no users row`);
       }
     }
-    const said = outcome === 'refunded' ? `made but could not be sent; ${moneyLabel(back)} refunded`
+    const said = outcome === 'refunded' ? `made but could not be sent; ${priceLabel(back)} refunded`
       : it.maybe_sent > 0 ? 'made; not known whether it arrived; not refunded'
         : `made but could not be sent; not refunded: already ${recent} refunds in 24 h`;
     db.prepare('UPDATE items SET outcome = ?, closed_at = ?, refund_micro = ? WHERE id = ?').run(outcome, now, Number(back), it.id);
@@ -705,7 +880,7 @@ async function tellEnding(deps, itemId) {
   if (!it.told_at) {
     const lang = langOf(db, it.chat_id);
     const text = it.outcome === 'person' ? t(lang, `fail.${what}.unsure`, { id: it.id })
-      : it.refund_micro > 0 ? t(lang, `fail.${what}.undelivered`, { id: it.id, amount: moneyLabel(it.refund_micro) })
+      : it.refund_micro > 0 ? t(lang, `fail.${what}.undelivered`, { id: it.id, amount: priceLabel(it.refund_micro) })
         : t(lang, `fail.${what}.generic`); // a $0 result: there was nothing to give back
     const sent = await tg.sendMessage(it.chat_id, text);
     // "Not now" (429, 5xx) is asked again. No answer counts as told, and so does a real refusal: a
@@ -713,7 +888,7 @@ async function tellEnding(deps, itemId) {
     if (sent.ok || sent.unknown || (!sent.rateLimited && definiteNo(sent))) db.prepare('UPDATE items SET told_at = ? WHERE id = ?').run(nowSec(), it.id);
   }
   if (!it.alerted_at && deps.alert) {
-    const price = moneyLabel(itemChargedMicro(db, it.id));
+    const price = priceLabel(itemChargedMicro(db, it.id));
     const head = `⚠️ ${what === 'video' ? 'Video' : 'Picture'} <b>#${it.id}</b> for chat <code>${it.chat_id}</code> (${price})`;
     const reason = escapeHtml(jobOf(db, it)?.error ?? '-');
     const told = await deps.alert(it.outcome === 'refunded'
@@ -759,18 +934,14 @@ export async function redeliverSweep(deps, { now = nowSec() } = {}) {
 
 // "Original file": the untouched bytes, as a document. Free.
 export async function sendOriginal(deps, { chatId, itemId }) {
-  const { db, tg, media } = deps;
+  const { db, tg } = deps;
   const lang = langOf(db, chatId);
   const it = item(db, itemId);
   if (!it || it.chat_id !== chatId || it.kind === 'upload' || it.outcome === 'refunded') return t(lang, 'orig.unavailable');
   if (!it.result_url || (it.result_expires_at ?? 0) < nowSec()) return t(lang, 'orig.expired');
   let bytes;
-  try { bytes = await media.download(it.result_url); } catch { return t(lang, 'orig.fetch_failed'); }
-  const video = it.kind === 'video';
-  const sent = await tg.sendDocument(chatId, bytes, {
-    filename: `${video ? 'video' : 'picture'}-${it.id}.${video ? 'mp4' : 'png'}`,
-    contentType: video ? 'video/mp4' : (sniffMime(bytes) ?? 'image/png'),
-  });
+  try { bytes = await readAddress(deps, it.result_url); } catch { return t(lang, 'orig.fetch_failed'); }
+  const sent = await tg.sendDocument(chatId, bytes, fileOf(it, bytes));
   return sent.ok ? null : t(lang, 'orig.send_failed');
 }
 
@@ -809,23 +980,49 @@ export function runningReservationIds(db) {
 
 // ---- "Again" --------------------------------------------------------------------------------
 
-// A new card for another one like #N, with today's models and prices. Never charges by itself.
-export function againSpec(db, { chatId, itemId, settings }) {
+// The model that made it while it can still do this job, otherwise the one set today.
+const pickModel = (offer, own, today, fits) => (offer[own] && fits(offer[own]) ? own : today);
+const hasTier = (entry, tier) => entry?.pricing?.tiers?.[tier] !== undefined;
+
+// A new card for the same thing again, at today's price: the same words, sources and kind of change, by
+// the same model while it is on sale. Its length and quality are kept where that model still has them.
+// Never charges by itself. null = it cannot be repeated (now).
+export function againSpec(db, { chatId, itemId, settings, offer = {} }) {
   const it = item(db, itemId);
   if (!it || it.chat_id !== chatId || it.kind === 'upload') return null;
   const p = it.proposal_id ? db.prepare('SELECT * FROM proposals WHERE id = ?').get(it.proposal_id) : null;
   if (!p) return null;
   const sources = parseIds(p.sources);
-  return {
-    kind: p.kind,
-    model: p.kind === 'video' ? settings.videoModel : settings.pictureModel,
-    prompt: p.prompt,
-    summary: p.summary,
-    shape: p.shape,
-    seconds: p.kind === 'video' ? settings.videoSeconds : null,
-    resolution: p.kind === 'video' ? settings.videoResolution : null,
-    sources,
-    startItemId: p.kind === 'video' && sources.length ? sources[0] : null,
-    newVersionOf: null,
+  const spec = {
+    kind: p.kind, model: null, prompt: p.prompt, summary: p.summary, shape: p.shape, seconds: null, resolution: null,
+    sources, startItemId: null, newVersionOf: null, mode: p.mode ?? null, sourceSeconds: null,
   };
+  if (p.kind === 'image') {
+    spec.model = pickModel(offer, p.model, settings.pictureModel, (o) => o.info.kind === 'image' && maxInputs(o) >= sources.length);
+    // Another model may take fewer pictures than this one was made from.
+    const most = maxInputs(offer[spec.model]);
+    if (most > 0 && sources.length > most) return null;
+    return spec;
+  }
+  if (p.mode) {
+    if (settings.videoEditModel === '') return null;    // the admin has switched changing clips off
+    spec.model = pickModel(offer, p.model, settings.videoEditModel, (o) => o.info.kind === 'video-edit');
+    const o = offer[spec.model];
+    spec.sourceSeconds = p.source_seconds;
+    if (o && !clipModes(o, p.source_seconds)[p.mode]) return null;
+    spec.resolution = !o || hasTier(o.video, p.resolution) ? p.resolution : '720P';
+    if (p.mode === 'extend') {
+      const d = extendDurations(o);
+      spec.seconds = p.seconds >= d.min && p.seconds <= d.max ? p.seconds : d.usual;
+    }
+    return spec;
+  }
+  const from = sources.length > 0;
+  const entry = (o) => (from ? o?.i2v : o?.t2v);
+  spec.model = pickModel(offer, p.model, settings.videoModel, (o) => o.info.kind === 'video' && !!entry(o));
+  const d = videoDurations(offer[spec.model]);
+  spec.seconds = p.seconds >= d.min && p.seconds <= d.max ? p.seconds : settings.videoSeconds;
+  spec.resolution = hasTier(entry(offer[spec.model]), p.resolution) ? p.resolution : settings.videoResolution;
+  spec.startItemId = from ? sources[0] : null;
+  return spec;
 }

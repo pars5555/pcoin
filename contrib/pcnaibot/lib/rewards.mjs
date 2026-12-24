@@ -44,6 +44,10 @@ export function giftsToday(db, now = nowSec()) {
   return BigInt(db.prepare("SELECT COALESCE(SUM(delta_micro_usd), 0) n FROM ledger WHERE kind = 'gift' AND created_at >= ?").get(dayStart).n);
 }
 
+// Would somebody new get the welcome gift now? `s`: the settings.
+export const giftLeft = (db, s) => s.giftEnabled && s.giftUsd > 0
+  && !(s.giftDailyCapUsd > 0 && giftsToday(db) + usdToMicro(s.giftUsd) > usdToMicro(s.giftDailyCapUsd));
+
 // Find or create the user. Only a call that CREATES the row may give the welcome gift or record an
 // invite. Returns { user, created, giftMicro, capped, invite } where invite is null or one of
 // 'recorded' | 'self' | 'no_referrer' | 'taken'.
