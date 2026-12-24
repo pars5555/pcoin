@@ -166,12 +166,46 @@ describe('bot.mjs, when something is in the way', { ...SKIP, concurrency: 4 }, (
     const s = await scene(t);
     s.choose(OPUS);
     s.files.set('BIG', Buffer.concat([JPEG, Buffer.alloc(5 * 1024 * 1024)]));
-    await s.hears(7, 'Copilot heard: What does it say?', s.write(7, null, { document: { file_id: 'BIG', mime_type: 'image/jpeg' }, caption: 'What does it say?' }));
+    const big = { document: { file_id: 'BIG', mime_type: 'image/jpeg' } };
+    await s.hears(7, 'Copilot heard: What does it say?', s.write(7, null, { ...big, caption: 'What does it say?' }));
     assert.match(s.asked[0].system, /#1[^\n]*could not be opened|could not be opened[^\n]*#1/);
     // What follows is the chosen model's again.
     await s.hears(7, 'Opus heard: Thank you', s.write(7, 'Thank you'));
     await s.settled();
     assert.deepEqual([s.asked.map((b) => b.model), user(s.db)], [[FREE, OPUS], { b: START - OPUS_COST, r: 0 }]);
+    // One of several: the chosen model answers about the others.
+    s.files.set('SMALL', JPEG);
+    const from = s.write(7, null, { photo: [{ file_id: 'SMALL' }], caption: 'Which is better?', media_group_id: 'G' });
+    s.write(7, null, { ...big, media_group_id: 'G' });
+    await s.hears(7, 'Opus heard: Which is better?', from);
+    await s.settled();
+    assert.deepEqual([s.asked.slice(2).map((b) => [b.model, picturesIn(b).length]), user(s.db)], [[[OPUS, 1]], { b: START - 2 * OPUS_COST, r: 0 }]);
+  });
+
+  it("the server's own line breaks while a model writes: who asked is told all the same", async (t) => {
+    const s = await scene(t, { chats: [7, 8, OWNER] });
+    s.choose(OPUS);
+    s.reply = () => 'lost';
+    const DOWN = textOf('chat.unavailable');
+    const tries = {};
+    s.refuses = (text, m) => [LOST, DOWN].includes(text) && (tries[m.chat] = (tries[m.chat] ?? 0) + 1) === 1 && 'lost';
+    const from = s.write(7, 'How old is Rome?');
+    s.write(8, 'How old is Rome?');
+    await s.hears(7, LOST, from);
+    await s.hears(8, DOWN, from);
+    await s.settled();
+    assert.deepEqual([tries, s.heard(7, from), s.heard(8, from), user(s.db)], [{ 7: 2, 8: 2 }, [LOST], [DOWN], { b: START, r: 0 }]);
+  });
+
+  it('the words above a card do not arrive: that is said, and nothing is charged', async (t) => {
+    const s = await scene(t);
+    s.choose(OPUS);
+    s.reply = () => proposes({ ...APPLE, answer: 'Because of anthocyanins.' }, null, OPUS_USAGE);
+    s.refuses = (text) => text.includes('anthocyanins') && 'something it does not like';
+    const from = s.write(7, 'Why are apples red? And draw one');
+    await s.hears(7, LOST, from);
+    await s.settled();
+    assert.deepEqual([s.cards().map((c) => c.state), s.heard(7, from).length, user(s.db)], [['open'], 2, { b: START, r: 0 }]);
   });
 
   it("the day's gifts are used up: the invite does not promise one, and who comes then is told", async (t) => {

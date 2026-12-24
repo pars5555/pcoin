@@ -1724,8 +1724,9 @@ async function runChat(chatId, updateId, userContent, seen = {}) {
   const turn = { chatId, updateId, userContent, historyId, L, lang: L, s, offer, catalog, free, pictures: [], lost: [] };
   const models = [...(pick ? [pick.id] : []), ...orderedChatModels(s)];
   if (models.some((id) => seesPictures(catalog, id))) Object.assign(turn, await readPictures(chatId, picturesToSee(db, chatId, about)));
-  // The picture this is about could not be opened (a file of many megabytes): nobody pays to be told that.
-  if (turn.lost.some((id) => about.uploaded.includes(id) || about.replyTo?.includes(id))) pick = null;
+  // No picture this is about could be opened (a file of many megabytes): nobody pays to be told that.
+  const theirs = [...about.uploaded, ...(about.replyTo ?? [])];
+  if (theirs.length && theirs.every((id) => turn.lost.includes(id))) pick = null;
   if (pick) {
     const r = await paidTurn(turn, pick);
     if (r.done) return;
@@ -1754,7 +1755,7 @@ const countUnpaid = (chatId, model) => kvSetJson(db, unpaidKey(), { ...kvGetJson
 async function paidTurn(turn, pick) {
   const { chatId, updateId, L, historyId, userContent } = turn;
   const gate = gateOf(turn, true);
-  if (gate.refuse) { await tg.sendMessage(chatId, gate.refuse); return { done: true }; }
+  if (gate.refuse) { await tg.sendLong(chatId, gate.refuse); return { done: true }; }
 
   const names = { free: escapeHtml(turn.free), model: escapeHtml(pick.name) };
   const low = { foot: t(L, 'chat.foot_low', names) };
@@ -1797,7 +1798,8 @@ async function paidTurn(turn, pick) {
       log.warn('paid chat turn failed', { chat: chatTag(chatId), model: pick.id, ms: Date.now() - started, ran, ...errFields(e) });
       if (!ran) return { foot: t(L, 'chat.foot_down', names), down: names.model };
       appendHistory(db, chatId, [{ role: 'user', content: userContent }], historyId);
-      await tg.sendMessage(chatId, t(L, 'chat.paid_lost', { model: names.model }));
+      // What broke the answer off may have been our own line, which this text needs too: it is tried twice.
+      await tg.sendLong(chatId, t(L, 'chat.paid_lost', { model: names.model }));
       return { done: true };
     } finally {
       await stopWriting();
@@ -1850,7 +1852,7 @@ async function freeTurn(turn, foot, down) {
   if (gate.refuse) {
     // Their own model is worth another try, whatever the limits of the free one are; "again" needs the question.
     if (down) appendHistory(db, chatId, [{ role: 'user', content: turn.userContent }], turn.historyId);
-    await tg.sendMessage(chatId, down ? t(L, 'chat.paid_lost', { model: down }) : gate.refuse);
+    await tg.sendLong(chatId, down ? t(L, 'chat.paid_lost', { model: down }) : gate.refuse);
     return false;
   }
   const started = Date.now();
@@ -1868,7 +1870,7 @@ async function freeTurn(turn, foot, down) {
     await stopWriting();
     // "Try again" needs the question. One the service refuses for good would only spoil the messages after it.
     if (e?.bucket !== 'permanent') appendHistory(db, chatId, [{ role: 'user', content: turn.userContent }], turn.historyId);
-    await tg.sendMessage(chatId, t(L, 'chat.unavailable'));
+    await tg.sendLong(chatId, t(L, 'chat.unavailable'));
     return false;
   } finally {
     await stopWriting();
@@ -1904,6 +1906,9 @@ async function deliverAnswer(turn, r, quote, foot, balanceMicro = null) {
     return (await tg.sendLong(chatId, body, { reply_markup: quickKeyboard(L), ...extra })).every(arrived);
   };
 
+  // Part of the answer is missing: they are told, and nobody pays for it.
+  const tellLost = () => tg.sendLong(chatId, t(L, 'chat.paid_lost', { model: escapeHtml(modelName(turn.catalog.find((m) => m.id === r.model) ?? { id: r.model ?? s.chatModel })) }));
+
   let sent;
   let said = r.text || null;
   let record = null;
@@ -1915,7 +1920,7 @@ async function deliverAnswer(turn, r, quote, foot, balanceMicro = null) {
   if (r.spec && quote) {
     const created = createProposal(db, chatId, r.spec, quote, { ttlSec: s.cardTtlHours * 3600 });
     // Without words of the model's own, what goes under them stands on the card: one message, not two.
-    if (said) await say(mdToHtml(said));
+    const told = !said || await say(mdToHtml(said));
     sent = arrived(await sendCard(jobDeps(), created, { balanceMicro, foot: said ? null : feet || null }));
     const p = created.proposal;
     const what = p.mode === 'edit' ? 'a change of a video' : p.mode === 'extend' ? `${p.seconds} s more of a video` : p.kind === 'video' ? `video ${p.seconds} s, ${p.shape}` : `picture, ${p.shape}`;
@@ -1923,6 +1928,8 @@ async function deliverAnswer(turn, r, quote, foot, balanceMicro = null) {
     if (r.more.length) record += `\n(No card was shown for: ${r.more.map((x) => `"${x}"`).join(', ')}.)`;
     // The words above promise a card that Telegram did not take.
     if (!sent) await say(t(L, 'chat.nocard'), '');
+    else if (!told) await tellLost();
+    sent = sent && told;
   } else if (r.spec) {
     // Its text speaks of a card that will not come, so only the plain fact is sent.
     sent = await say(t(L, 'chat.unpriced'));
@@ -1942,7 +1949,7 @@ async function deliverAnswer(turn, r, quote, foot, balanceMicro = null) {
     const failed = r.failed === 'invalid' ? t(L, 'chat.invalid') : null;
     sent = await say([md ? mdToHtml(md) : null, failed].filter(Boolean).join('\n\n') || t(L, 'chat.ask'), feet, at);
     for (const f of files) sent = await sendCode(chatId, f) && sent;
-    if (!sent) await tg.sendMessage(chatId, t(L, 'chat.paid_lost', { model: escapeHtml(modelName(turn.catalog.find((m) => m.id === r.model) ?? { id: r.model ?? s.chatModel })) }));
+    if (!sent) await tellLost();
     // Kept, or the model believes its own words.
     if (r.noCard || failed) record = '(No card was shown.)';
   }
@@ -2799,7 +2806,8 @@ async function main() {
   for (const l of turnsLeft.lost) {
     if (l.chatId === null || toldLost.has(l.chatId)) continue;
     toldLost.add(l.chatId);
-    await tg.sendMessage(l.chatId, t(langOf(db, l.chatId), 'turn.lost')).catch(() => undefined);
+    // Not waited for: with Telegram out of reach, the start would hang on every one of them.
+    track(tg.sendLong(l.chatId, t(langOf(db, l.chatId), 'turn.lost')).catch(() => undefined));
   }
   if (turnsLeft.resume.length || turnsLeft.lost.length) {
     log.info('messages left by the last process', { resumed: turnsLeft.resume.length, lost: turnsLeft.lost.length, told: toldLost.size });

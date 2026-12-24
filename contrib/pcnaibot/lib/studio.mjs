@@ -113,7 +113,7 @@ export const PROPOSE_TOOL = {
       summary: { type: 'string', description: "One short sentence for the card, in the user's language, describing the ONE picture or video this card makes — e.g. \"A red fox in a snowy meadow, snow falling.\" Not the user's message copied, no item numbers, no instructions." },
       shape: { type: 'string', enum: ['square', 'wide', 'tall', 'same'], description: 'The shape the user asks for. If they name none: what suits it best for something new, and same (the shape it has) for every change and every video made from a picture. '
         + 'Such a video, and a changed or longer one, ALWAYS keeps its shape; the bot tells the user. For a tall video from a wide photo, first change the photo to tall, then animate that.' },
-      wanted: { type: 'integer', description: 'How many different pictures or videos the user asks for in all: 3 for "a cat, a dog and a bird", 1 for one. This card makes the FIRST of them alone: `prompt` and `summary` name only the cat, nothing of the others. The bot tells the user that they follow.' },
+      wanted: { type: 'integer', description: 'How many separate pictures or videos the user asks for in all. One picture with several things in it ("draw a cat, a dog and a bird") is 1; "three pictures: a cat, a dog and a bird" is 3. If it is more than 1, this card makes the FIRST of them alone: `prompt` and `summary` name only the cat, nothing of the others. The bot tells the user that they follow.' },
       seconds: { type: 'integer', description: 'Videos only. A new video: its length in seconds. mode "extend": how many seconds to ADD. Leave it out for the usual number, and for mode "edit".' },
       sources: { type: 'array', items: { type: 'integer' }, description: 'Numbers of the items to change or start from (#12 -> 12). Leave empty to make something new.' },
       mode: { type: 'string', enum: ['edit', 'extend', 'new'], description: 'Only when the source is a video. edit = change what is in the clip, keeping its movement and its length; extend = add seconds at its end; new = make it again from the start.' },
@@ -663,13 +663,15 @@ function readReply(resp) {
 const fieldOf = ({ tool }, name, max) => (typeof tool?.input?.[name] === 'string' ? firstChars(tool.input[name].trim(), max) : '');
 const noteOf = (r) => fieldOf(r, 'note', 300);
 const answerOf = (r) => fieldOf(r, 'answer', 3000).replace(/^(?:none|no question|n\/a|null|[-—]+)\.?$/i, '');
-// The same answer in the field and beside the call, in nearly the same words: the longer one is enough.
-const wordsIn = (s) => new Set(s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []);
+// The same answer in the field and beside the call, in nearly the same words: the longer one is enough. Only words that
+// say something count: "It's Tokyo." shares "it" and "s" with every "Here it is, let's go". Twice does no harm, a lost
+// answer does.
+const wordsIn = (s) => new Set((s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).filter((w) => [...w].length > 3 || /\p{N}/u.test(w)));
 function both(a, b) {
   if (!a || !b) return a || b;
-  const [x, y] = [wordsIn(a), wordsIn(b)];
-  const shared = [...x].filter((w) => y.has(w)).length;
-  if (shared < 0.6 * Math.min(x.size, y.size)) return `${a}\n\n${b}`;
+  const [few, many] = [wordsIn(a), wordsIn(b)].sort((x, y) => x.size - y.size);
+  const shared = [...few].filter((w) => many.has(w)).length;
+  if (!few.size || shared < 0.75 * few.size) return `${a}\n\n${b}`;
   return a.length > b.length ? a : b;
 }
 function besideCard(r, answer = answerOf(r)) {
@@ -812,15 +814,17 @@ export async function chatTurn(deps, ctx) {
     const first = v && (v.error || v.limit || foreign) ? '' : talk;
     // The answer to a question beside the wish is about no card: it stays.
     const answer = foreign ? '' : answerOf(r);
-    const text = (v2?.spec ? besideCard(r2, answerOf(r2) || answer) : r2.text) || first || answer;
+    const text = (v2?.spec ? besideCard(r2, answerOf(r2) || answer) : r2.text && both(answer, r2.text)) || first || answer;
     const limit = spec.kind === 'video' ? v2?.limit ?? v?.limit ?? null : null;
     const [shown, checked] = v2?.spec ? [{ ...r2, more: r2.more.length ? r2.more : r.more, wanted: Math.max(r.wanted, r2.wanted) }, v2] : [r, v];
     return result({ text, spec, more: shown.more, less: lessThanAsked(shown, checked), limit: limit && !text.includes(String(limit.max)) ? limit : null });
   }
   if (half) return result({ failed: 'max_tokens' });
   const refused = v2 !== null || (v !== null && !r2.text);
-  if (!refused && !said.text) return result({ failed: 'empty' });
-  return words(said, { failed: refused ? 'invalid' : null, cut: r2.stop === 'max_tokens' && !!r2.text, error: v2?.error ?? (refused ? v.error : null) });
+  // There is no card, but a question beside the wish was answered.
+  const text = both(answerOf(r2) || answerOf(r), said.text);
+  if (!refused && !text) return result({ failed: 'empty' });
+  return words({ ...said, text }, { failed: refused ? 'invalid' : null, cut: r2.stop === 'max_tokens' && !!r2.text, error: v2?.error ?? (refused ? v.error : null) });
 }
 
 // Does a chat model call the tool at all? Asked on startup, daily, and before the admin may pick a

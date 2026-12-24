@@ -299,6 +299,16 @@ test('a question and a wish in one message: the answer stands above the card, wh
   assert.equal(await text(toolAnswer(long, 'Here are 40 seconds.'), toolAnswer(good, null)), TOKYO);
   assert.equal(await text(toolAnswer(long, 'Here are 40 seconds.'), new Error('HTTP 502')), TOKYO);
   assert.equal(await text(toolAnswer(long, null), toolAnswer({ ...good, answer: 'Tokyo.' }, null)), 'Tokyo.');
+  // A short answer shares small words with the sentence about the card, and is no part of it.
+  const PRESS = "Here's the card — press ✅ to make it, or tell me what to change.";
+  for (const short of ["It's Tokyo.", 'It is Tokyo.', 'Yes, it is.', 'Tokyo.', "It's 2026."]) assert.equal(await text(toolAnswer({ ...FOX, answer: short }, PRESS)), `${short}\n\n${PRESS}`);
+  // In the end there are only words about the card, or not even those.
+  const bad = { ...FOX, sources: [999], answer: TOKYO };
+  assert.equal(await text(toolAnswer(bad, null), textAnswer('I cannot find that picture.')), `${TOKYO}\n\nI cannot find that picture.`);
+  assert.equal(await text(toolAnswer(bad, null), textAnswer(`${TOKYO} I cannot find that picture.`)), `${TOKYO} I cannot find that picture.`, 'not twice');
+  assert.equal(await text(toolAnswer({ ...FOX, prompt: 'рыжая лиса в снегу, утро', answer: TOKYO }, null), textAnswer(PRESS)), `${TOKYO}\n\n${PRESS}`);
+  const twice = await chatTurn(turnDeps(freshDb(), fakeOona([toolAnswer(bad, null), toolAnswer(bad, null)])), { chatId: 7, userContent: 'What is the capital of Japan? And draw #999 at night' });
+  assert.deepEqual([twice.text, twice.failed, twice.spec], [TOKYO, 'invalid', null]);
 });
 
 test('the words of a try that was sent back do not stand above another card; the longest length is said in any case', async () => {
