@@ -50,7 +50,9 @@
 #include <node/chainstate.h>
 #include <node/chainstatemanager_args.h>
 #include <node/context.h>
+#ifdef ENABLE_CPUMINER
 #include <node/cpuminer.h>
+#endif
 #include <node/interface_ui.h>
 #include <node/kernel_notifications.h>
 #include <node/mempool_args.h>
@@ -268,9 +270,11 @@ void Interrupt(NodeContext& node)
 #if HAVE_SYSTEM
     ShutdownNotify(*node.args);
 #endif
+#ifdef ENABLE_CPUMINER
     // Join the CPU miner's threads before the chainstate they reference is torn
     // down in Shutdown().
     node::GetCpuMiner().Stop();
+#endif
     // Cancel and join any in-progress RandomX fast-mode dataset build. The
     // build is chunked and checks for cancellation between chunks, so this
     // returns in well under a second even mid-build. A finished dataset is
@@ -1732,6 +1736,7 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
     // Never an InitError. Verification is untouched by fast mode, so refusing
     // to run a validating node because an optional mining accelerator is
     // unavailable would take a node off a live chain for a speed preference.
+#ifdef ENABLE_CPUMINER
     if (args.GetBoolArg("-randomxfastmode", DEFAULT_RANDOMX_FAST_MODE)) {
         // The help text for -randomxfastmodethreads promises "half the cores, at
         // least one". GetIntArg's fallback of 0 is not that, and 0 is not a
@@ -1768,6 +1773,7 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
             InitWarning(strprintf(_("RandomX fast mode was requested but this machine does not qualify: %s. Mining will use light mode; block verification is unaffected."), fast_reason));
         }
     }
+#endif
 
     node.notifications = std::make_unique<KernelNotifications>(Assert(node.shutdown_request), node.exit_status, *Assert(node.warnings));
     auto& kernel_notifications{*node.notifications};

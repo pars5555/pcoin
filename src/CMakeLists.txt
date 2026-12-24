@@ -280,8 +280,6 @@ add_library(bitcoin_node STATIC EXCLUDE_FROM_ALL
   node/connection_types.cpp
   node/context.cpp
   node/cpu_topology.cpp
-  node/cpuminer.cpp
-  node/poolclient.cpp
   node/database_args.cpp
   node/eviction.cpp
   node/interface_ui.cpp
@@ -407,6 +405,14 @@ target_link_libraries(bitcoin_cli
     core_interface
     univalue
 )
+if(ENABLE_CPUMINER)
+  target_sources(bitcoin_node PRIVATE
+    node/cpuminer.cpp
+    node/poolclient.cpp
+  )
+  target_compile_definitions(bitcoin_node PRIVATE ENABLE_CPUMINER=1)
+  target_compile_definitions(bitcoin_cli PRIVATE ENABLE_CPUMINER=1)
+endif()
 
 
 # Bitcoin Core RPC client

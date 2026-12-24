@@ -23,7 +23,9 @@
 #include <net.h>
 #include <node/context.h>
 #include <node/cpu_topology.h>
+#ifdef ENABLE_CPUMINER
 #include <node/cpuminer.h>
+#endif
 #include <node/miner.h>
 #include <node/warnings.h>
 #include <policy/ephemeral_policy.h>
@@ -1136,6 +1138,7 @@ static RPCHelpMan submitheader()
     };
 }
 
+#ifdef ENABLE_CPUMINER
 static RPCHelpMan startmining()
 {
     return RPCHelpMan{"startmining",
@@ -1432,16 +1435,19 @@ static RPCHelpMan getcpuminerinfo()
 },
     };
 }
+#endif // ENABLE_CPUMINER
 
 void RegisterMiningRPCCommands(CRPCTable& t)
 {
     static const CRPCCommand commands[]{
         {"mining", &getnetworkhashps},
         {"mining", &getmininginfo},
+#ifdef ENABLE_CPUMINER
         {"mining", &startmining},
         {"mining", &startpoolmining},
         {"mining", &stopmining},
         {"mining", &getcpuminerinfo},
+#endif
         {"mining", &prioritisetransaction},
         {"mining", &getprioritisedtransactions},
         {"mining", &getblocktemplate},

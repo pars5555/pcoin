@@ -130,6 +130,18 @@
   <main>
 
     <article class="entry">
+      <div class="meta"><time>2026-12-25</time><span class="tag infra">Apps &amp; Linux</span></div>
+      <h2>v1.5.3: Debian 12 / Ubuntu 22.04 Linux binaries, Windows wallet, and Android updates</h2>
+      <p>The pre-built Linux <code>.deb</code> package and <code>.tar.gz</code> archive are now linked
+      against <code>glibc 2.34</code>, so they run on Debian 12, Ubuntu 22.04, Linux Mint 21, and
+      Fedora 35 in addition to newer systems. The node inside is still v1.5.1.</p>
+      <p>The Windows wallet now explains change addresses right on the review and sent screens, the
+      Android miner (0.5.2) adds Kobold Pool to its pool list, and the Android wallet on Google Play
+      (0.3.3) now builds its embedded node without the unused CPU miner code. All files:
+      <a href="https://github.com/pars5555/pcoin/releases/tag/v1.5.3" rel="noopener">v1.5.3 on GitHub</a>.</p>
+    </article>
+
+    <article class="entry">
       <div class="meta"><time>2026-12-24</time><span class="tag infra">Windows</span></div>
       <h2>v1.5.2: the Windows miner keeps the number of cores you choose</h2>
       <p>At every start the app measured which number of cores is fastest and used that one, even if you

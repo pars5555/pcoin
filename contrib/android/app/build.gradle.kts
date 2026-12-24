@@ -111,8 +111,10 @@ android {
             // 0 H/s. A phone that mined before the update keeps its pool.
             // pc1z is refused until block 24,000, a restart by Android no longer
             // switches mining on, and forwarding takes the largest payouts first.
-            versionCode = 13
-            versionName = "0.5.1"
+            // 0.5.2 (vc 14): Kobold Pool added to pool picker; miner native binaries moved
+            // to src/miner/jniLibs so the Google Play wallet flavour ships a miner-free node.
+            versionCode = 14
+            versionName = "0.5.2"
 
             buildConfigField("boolean", "MINING", "true")
             // The miner keeps 9443. This half of the change is a provable no-op
@@ -144,8 +146,8 @@ android {
             // as a downgrade. The three phones report 0.2.0; nothing in that era
             // went past versionCode 2, so 10 clears it with room and stays well
             // clear of the miner flavour's own numbering.
-            versionCode = 20
-            versionName = "0.5.1-legacy"
+            versionCode = 21
+            versionName = "0.5.2-legacy"
 
             buildConfigField("boolean", "MINING", "true")
             buildConfigField("int", "RPC_PORT", "9443")
@@ -158,6 +160,7 @@ android {
         sourceSets.getByName("legacy") {
             java.srcDirs("src/miner/java")
             res.srcDirs("src/miner/res")
+            jniLibs.srcDirs("src/miner/jniLibs")
         }
 
         create("wallet") {
@@ -305,8 +308,11 @@ android {
             // 0.3.2 (vc 27): a pc1z address is refused until the node reports the
             // block-24000 rule as active. Until then anyone can take coins sent to
             // one, and 0.3.0 and 0.3.1 send them.
-            versionCode = 27
-            versionName = "0.3.2"
+            // 0.3.3 (vc 28): bundled node built with -DENABLE_CPUMINER=OFF (no cpuminer.cpp,
+            // no poolclient.cpp, no Stratum/miner RPCs) in src/wallet/jniLibs to eliminate
+            // coin-miner antivirus RiskTool false positives on Google Play wallet builds.
+            versionCode = 28
+            versionName = "0.3.3"
 
             buildConfigField("boolean", "MINING", "false")
             // The ONLY genuine collision between the two apps. bitcoind is

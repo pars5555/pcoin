@@ -23,7 +23,7 @@
 # Linux release ships. test_install.sh tests all of this on a pretend computer.
 set -eu
 
-VER=v1.5.1
+VER=v1.5.3
 REL=https://github.com/pars5555/pcoin/releases/download/$VER
 TGZ=pcoin-linux-x86_64-miner.tar.gz
 SITE=https://pc.am
@@ -155,8 +155,8 @@ download() {
         WHY=$("$NEW/$F" -datadir="$TMP/empty" --version 2>&1) && continue
         case "$WHY" in
             *GLIBC*) fail "This Linux is too old for the ready-made PCoin programs." \
-                "They need a system from the end of 2023 or newer: Ubuntu 24.04, Debian 13," \
-                "Linux Mint 22, Fedora 39, or anything newer. Nothing was installed." ;;
+                "They need a system from 2022 or newer: Ubuntu 22.04, Debian 12," \
+                "Linux Mint 21, Fedora 35, or anything newer. Nothing was installed." ;;
             *"shared object file"*) fail "PCoin needs libraries that are missing here. Install them, then run this again:" \
                 "$(how libs)" ;;
             *) fail "The PCoin programs do not start on this computer:" "$WHY" ;;

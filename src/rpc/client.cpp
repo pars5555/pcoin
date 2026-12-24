@@ -34,6 +34,7 @@ static const CRPCConvertParam vRPCConvertParams[] =
     { "utxoupdatepsbt", 1, "descriptors" },
     { "generatetoaddress", 0, "nblocks" },
     { "generatetoaddress", 2, "maxtries" },
+#ifdef ENABLE_CPUMINER
     { "startmining", 1, "threads" },
     { "startmining", 2, "ttl" },
     // WITHOUT THESE, bitcoin-cli SENDS threads AND ttl AS STRINGS and the call
@@ -45,6 +46,7 @@ static const CRPCConvertParam vRPCConvertParams[] =
     // JSON numbers and never touch this table.
     { "startpoolmining", 2, "threads" },
     { "startpoolmining", 3, "ttl" },
+#endif
     { "generatetodescriptor", 0, "num_blocks" },
     { "generatetodescriptor", 2, "maxtries" },
     { "generateblock", 1, "transactions" },

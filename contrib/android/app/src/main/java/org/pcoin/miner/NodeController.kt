@@ -551,7 +551,7 @@ class NodeController(context: Context) {
         val sharesAccepted: Long = 0L,
     )
 
-    fun minerInfo(): MinerInfo? = parseMinerInfo(
+    fun minerInfo(): MinerInfo? = if (!BuildConfig.MINING) null else parseMinerInfo(
         try {
             rpc.call("getcpuminerinfo")
         } catch (e: IOException) {
@@ -618,6 +618,7 @@ class NodeController(context: Context) {
      * calls it for exactly that reason.
      */
     fun stopMining(timeoutMs: Int = 30_000) {
+        if (!BuildConfig.MINING) return
         try {
             rpc.call("stopmining", readTimeoutMs = timeoutMs)
         } catch (e: IOException) {
@@ -717,8 +718,13 @@ class NodeController(context: Context) {
      * how much of their money the twelve words actually recover.
      */
     fun stats(loadedWallets: Set<String>): Stats {
+        val methods = if (BuildConfig.MINING) {
+            listOf("getblockchaininfo", "getconnectioncount", "getcpuminerinfo")
+        } else {
+            listOf("getblockchaininfo", "getconnectioncount")
+        }
         val r = rpc.batch(
-            listOf("getblockchaininfo", "getconnectioncount", "getcpuminerinfo"),
+            methods,
             readTimeoutMs = STATS_TIMEOUT_MS,
         )
 

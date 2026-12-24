@@ -72,6 +72,6 @@ not an ugly window.
    from there.
 3. `python contrib/deploy/drift-audit.py dl` compares that folder with this repo.
 
-The programs need glibc 2.38: Ubuntu 24.04, Linux Mint 22, Debian 13, Fedora 39, or newer.
+The programs need glibc 2.34: Ubuntu 22.04, Linux Mint 21, Debian 12, Fedora 35, or newer.
 If a new build needs a newer one, change the message in the installer and the list on
 pc.am/mining as well.

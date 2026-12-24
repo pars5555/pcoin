@@ -256,9 +256,9 @@ case_06_bad_downloads() {
 }
 
 case_07_old_or_bare_linux() {
-    computer; echo "bitcoind: /lib/x86_64-linux-gnu/libc.so.6: version \`GLIBC_2.38' not found" > "$M/broken"
+    computer; echo "bitcoind: /lib/x86_64-linux-gnu/libc.so.6: version \`GLIBC_2.34' not found" > "$M/broken"
     install_it ADDRESS="$KEY"
-    ck "an old Linux: says which ones are new enough" eval '[ "$CODE" = 1 ] && printed "Ubuntu 24.04" && untouched'
+    ck "an old Linux: says which ones are new enough" eval '[ "$CODE" = 1 ] && printed "Ubuntu 22.04" && untouched'
     local m want
     for m in "apt-get:sudo apt install libevent" "dnf:sudo dnf install libevent" "pacman:sudo pacman -S --needed libevent" "zypper:sudo zypper install libevent"; do
         want=${m#*:}; m=${m%%:*}

@@ -1,5 +1,16 @@
 # PCoin Wallet — release notes
 
+## 0.3.3 (versionCode 28) — submitted 2026-12-25
+
+Play copy (en-US):
+
+```
+- Removes the unused CPU miner from the embedded PCoin node so the wallet package contains only wallet and node code.
+- Same PCoin v1.5.1 node and block-24,000 readiness; your recovery phrase, balance, and address book are untouched.
+```
+
+Cross-compiled `wallet` flavor native binaries with `-DENABLE_CPUMINER=OFF` (excludes `src/node/cpuminer.cpp`, `src/node/poolclient.cpp`, and all 4 mining RPCs) to eliminate VirusTotal RiskTool/Miner false detections. Verified `0` miner/Stratum strings in `libbitcoind.so` (`13,339,752` bytes) and `libbitcoincli.so` (`1,164,072` bytes), 16 KB alignment (`0x4000`), release signing certificate (`2dc08424...`), and full Gradle unit tests (`testWalletDebugUnitTest`). Signed AAB `PCoinWallet-release-0.3.3-vc28.aab` (`SHA-256: 81d8da906e1ecfaecc515bf832b441aab40724154c88976d17caed9997a6239f`), Google Play production edit `08618389897983426896`, sent through the Publishing API.
+
 ## 0.3.2 (versionCode 27) — submitted 2026-12-23
 
 Play copy (en-US):
