@@ -381,9 +381,11 @@ def draw(ui, st):
     ui.put(line, 13 + max(len(st["pool"] or "solo"), 22),
            st["poolstate"] or "", 2 if st["poolstate"] == "mining" else 4)
     line += 1
+    # Alone there are no shares, and "-" is not a number of rejected ones.
+    known = isinstance(st["rej"], int)
     ui.row(line, "Shares", "%s accepted   %s rejected"
-           % (st["acc"], st["rej"]),
-           3 if (st["rej"] or 0) else 0)
+           % (st["acc"], st["rej"]) if known else "-",
+           3 if known and st["rej"] else 0)
     line += 1
     ui.row(line, "Blocks", str(st["blocks_found"]))
     line += 1
