@@ -70,6 +70,49 @@ export const tiles = items => `<div class="stats-grid" style="margin-bottom:16px
     `<div class="value"${colour ? ` style="color:var(--${colour})"` : ''}>${value}</div></div>`
   ).join('') + '</div>';
 
+// Forms with settings: fields with a label and a line of help, a row of buttons, a message, a folded part.
+// xf-grid.wide: three columns at most on a normal screen, so that a group of two stands under a group of three.
+// xf-stack around a table with long texts: on a phone its cells stand below each other, and xf-th in a cell is
+// its heading there.
+// A page puts it in once, in front of its first card.
+export const FORM_CSS = `<style>
+.xf-part{margin-top:22px;padding-top:18px;border-top:1px solid var(--border)}
+form>.xf-part:first-of-type{margin-top:0;padding-top:0;border-top:0}
+form+.muted,.xf-part+.muted{margin-top:14px}
+.xf-part h3,.xf-head h3{font-size:15px;font-weight:600}
+.xf-part h4{margin:16px 0 0;color:var(--muted);font-size:13px;font-weight:600}
+.xf-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px 14px;margin-bottom:8px}
+.xf-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px 18px;margin:12px 0}
+.xf-grid.wide{grid-template-columns:repeat(auto-fill,minmax(min(320px,100%),1fr))}
+.xf-field{display:flex;flex-direction:column;gap:4px;min-width:0;max-width:440px}
+.xf-field label{font-size:13px;font-weight:600}
+.xf-field input,.xf-field select{width:100%;background:#0b1220}
+.xf-field small{color:var(--muted);font-size:12px;line-height:1.45}
+.xf-field small.warn{color:var(--yellow)}
+.xf-bar{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;margin-top:14px}
+.xf-bar button:disabled,.xf-part button:disabled{opacity:.45;cursor:default}
+.xf-msg{margin:0 0 14px;padding:10px 14px;border-radius:8px;border:1px solid var(--border);color:var(--text);font-size:13px}
+.xf-msg.good{background:rgba(34,197,94,.1);border-color:rgba(34,197,94,.45)}
+.xf-msg.warn{background:rgba(234,179,8,.1);border-color:rgba(234,179,8,.45)}
+.xf-msg.bad{background:rgba(239,68,68,.12);border-color:rgba(239,68,68,.5)}
+.xf-more{margin-top:14px}
+.xf-more>summary{display:inline-block;padding:4px 0;color:var(--blue);font-weight:600;cursor:pointer}
+.xf-more>summary::before{content:"▸ "}
+.xf-more[open]>summary::before{content:"▾ "}
+.xf-text{width:100%;min-height:440px;resize:vertical;padding:12px;background:#0b1220;tab-size:2;
+font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.xf-words{max-width:34em;min-width:15em;white-space:pre-wrap;overflow-wrap:anywhere}
+.xf-th{display:none;color:var(--muted);font-size:11px}
+.small{font-size:12px}
+@media(max-width:760px){.xf-stack .xf-th{display:block}.xf-stack table,.xf-stack tbody,.xf-stack tr,.xf-stack td{display:block}.xf-stack tr:has(th){display:none}
+.xf-stack tr{padding:10px 0;border-bottom:1px solid var(--border)}.xf-stack td{padding:3px 0;border:0}.xf-words{max-width:none;min-width:0}}
+</style>`;
+
+// Forms that know when they have changes nobody saved (unsaved.js says how). The script once on a page, the
+// mark next to the Save button.
+export const unsavedScript = (base) => `<script src="${esc(base)}/unsaved.js" defer></script>`;
+export const UNSAVED_MARK = '<span class="warn small" data-unsaved-mark hidden>There are changes that are not saved yet.</span>';
+
 export const failed = (what, err) =>
   card(what + ' — unreadable',
     `<p class="bad">${esc(err || 'no reason given')}</p>` +

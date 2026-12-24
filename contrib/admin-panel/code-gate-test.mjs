@@ -104,6 +104,10 @@ const ask = (method, path, { form, json, cookie, headers = {}, from = IP } = {})
   req.on('error', reject); req.end(body);
 });
 const post = (path, form, cookie, headers) => ask('POST', path, { form, cookie, headers });
+// The codes belong to the 30-second step the clock is in now. When it ends in the middle of the test, a used code
+// is too old and only "wrong" any more: with little time left, begin with the next step.
+const left = 30000 - Date.now() % 30000;
+if (left < 10000) await new Promise((r) => setTimeout(r, left + 50));
 let step = Math.floor(Date.now() / 30000) - 2;
 const next = () => totpAt(SECRET, ++step);
 const wrong = () => wrongAt(Date.now());

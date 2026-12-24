@@ -24,6 +24,10 @@ const SECRET = newTotpSecret();
 writeFileSync(join(TMP, 'credential.json'), JSON.stringify({ username: 'admin', ...hashPassword('pw-test'), totp: SECRET, totpEnabled: true }));
 // A code works once, and the one before and the one after the current one are accepted
 // too: that is three uses, in order, for the three times this test needs a right one.
+// When the 30-second step ends in the middle of the test, a used code is too old and only "wrong" any more: with
+// little time left, begin with the next step.
+const left = 30000 - Date.now() % 30000;
+if (left < 10000) await new Promise((r) => setTimeout(r, left + 50));
 let step = Math.floor(Date.now() / 30000) - 2;
 const code = () => totpAt(SECRET, ++step);
 const port = await new Promise((r) => { const s = createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => r(p)); }); });

@@ -20,8 +20,8 @@
 // dollars a Star buys, so a wrong one sells $100 for one Star. Other settings do not move money, and the
 // bot itself refuses a model OonaCode does not serve and tests a new chat model before accepting it.
 import { randomBytes } from 'node:crypto';
-import { esc, card, note, tbl, tiles, failed, DASH } from './ui.mjs';
-import { AI_PAGE_CSS, safeJsonScript, MODEL_ID_RE } from './ai.mjs';
+import { esc, card, note, tbl, tiles, failed, DASH, FORM_CSS, UNSAVED_MARK, unsavedScript } from './ui.mjs';
+import { modelPicker, modelPickerAssets, chatEntries, chatPriceText, makerOf, safeJsonScript, CHAT_PRICE_HELP, MODEL_ID_RE } from './model-picker.mjs';
 
 const usd = (micro, dp = 2) => (typeof micro === 'number' && isFinite(micro))
   ? '$' + (micro / 1e6).toLocaleString('en-US', { minimumFractionDigits: dp, maximumFractionDigits: dp }) : DASH;
@@ -35,11 +35,6 @@ const smallUsd = (micro) => {
   return `$${Number(whole).toLocaleString('en-US')}.${frac.replace(/0+$/, '').padEnd(2, '0')}`;
 };
 const opt = (v, cur, text) => `<option value="${esc(v)}"${String(v) === String(cur) ? ' selected' : ''}>${esc(text)}</option>`;
-
-// The choices of a select, with the saved one kept in the list when it is not on sale right now.
-// Without that the browser shows the first choice instead, and the next Save changes the model.
-const options = (list, cur, text) => (cur && !list.some((m) => m.id === cur) ? opt(cur, cur, `${cur} — not on sale right now`) : '')
-  + list.map((m) => opt(m.id, cur, text(m))).join('');
 
 async function call(creds, path, body = null, timeoutMs = 15000) {
   const c = (creds && creds.pcnaibot) || {};
@@ -394,18 +389,11 @@ async function chatPage({ base, creds, query }) {
     ? c.chatCatalog
     : (Array.isArray(c.chat) ? c.chat.map((id) => ({ id, label: id, available: true })) : []);
 
-  const catalogBadge = c.chatSource === 'live'
-    ? `Live from OonaCode API (${catalog.length} chat/text models \u00B7 fetched fresh on page load)`
-    : c.chatSource === 'cached'
-      ? `OonaCode API unreachable (${c.chatError || 'error'}) \u2014 showing cached ${catalog.length} models`
-      : `OonaCode API returned no models (${c.chatError || 'check OONACODE_KEY'})`;
-
-  const pickerState = {
-    catalog,
-    selected: selectedModels,
-    pending: false,
-    statusUrl: '',
-  };
+  const entries = chatEntries(catalog);
+  const many = `${catalog.length} models`;
+  const listWords = c.chatSource === 'live' ? `<span class="ok">${many}, read from OonaCode just now.</span>`
+    : c.chatSource === 'cached' ? `<span class="warn">OonaCode did not answer (${esc(c.chatError || 'no reason given')}). This is its last list, ${many}.</span>`
+      : `<span class="warn">OonaCode gave no list of models (${esc(c.chatError || 'is OONACODE_KEY set?')}).</span>`;
 
   const pvChat = query && query.get('pv_chat');
   let preview = '';
@@ -418,79 +406,53 @@ async function chatPage({ base, creds, query }) {
       : failed('the preview', p.error);
   }
 
-  return AI_PAGE_CSS
+  // The bot takes the chat settings as a whole, so the forms for the instructions send the saved models and limits along.
+  const chatAsSaved = [['form', 'chat'], ['models_json', JSON.stringify(selectedModels)],
+    ...['chatPerHour', 'chatDailyBudget', 'chatMaxChars', 'historyMax'].map((k) => [k, s[k]])]
+    .map(([k, v]) => `<input type="hidden" name="${k}" value="${esc(v)}">`).join('');
+  const field = (id, name, label, min, max) => `<div class="xf-field"><label for="${id}">${label}</label>
+          <input id="${id}" name="${name}" type="number" min="${min}" max="${max}" value="${esc(s[name])}"></div>`;
+
+  return FORM_CSS + modelPickerAssets(base) + unsavedScript(base)
     + card('Chat models', `
-      <div class="ga-section-head">
-        <span>Primary health: <code>${esc(s.chatModel)}</code> &mdash; ${healthLine(h, s.chatModel)}</span>
-        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-          <span class="${c.chatSource === 'live' ? 'ok' : 'warn'} small">${esc(catalogBadge)}</span>
-          <a href="${esc(base)}/pcnaibot/chat" class="ghost small" style="padding:4px 10px;border:1px solid var(--border);border-radius:6px;text-decoration:none">\u21BB Refresh from OonaCode</a>
-        </div>
-      </div>
-      ${c.chatError ? `<div class="ga-flash warn-f">OonaCode /v1/models fetch warning: ${esc(c.chatError)}</div>` : ''}
-      <form method="POST" action="${esc(base)}/pcnaibot/chat" id="ga-config-form" autocomplete="off">
+      <form method="POST" action="${esc(base)}/pcnaibot/chat" autocomplete="off" data-unsaved="the models and limits">
         <input type="hidden" name="form" value="chat">
-        <input type="hidden" name="models_json" id="ga-models-json" value="${esc(JSON.stringify(selectedModels))}">
-
-        <div class="model-picker">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-            <strong>Free model, then its fallbacks (we pay for these)</strong>
-            <span id="ga-model-count" class="muted small"></span>
-          </div>
-          <div id="ga-model-chips" class="model-order-chips" aria-label="Chat model execution order"></div>
-          <input type="search" id="ga-model-search" placeholder="Search models: id, name, provider\u2026" autocomplete="off">
-          <select id="ga-model-select" multiple size="9" class="model-multiselect"></select>
-          <div class="model-picker-custom">
-            <input id="ga-model-custom" type="text" placeholder="Add custom model ID\u2026">
-            <button type="button" id="ga-model-add" class="ghost" style="padding:6px 14px">Add</button>
-          </div>
-          <div id="ga-model-status" class="muted small"></div>
-          <noscript>
-            <label class="small">Models (comma-separated, primary first):
-              <input name="models_text" type="text" value="${esc(selectedModels.join(', '))}" style="width:100%">
-            </label>
-          </noscript>
-        </div>
-
-        ${paidPicker({ catalog, paid, free: s.chatModel, margin: s.margin })}
-
-        <div class="ga-grid" style="margin-top:12px">
-          <div class="ga-field">
-            <label for="pb-per-hour">Free msgs per user / hour</label>
-            <input id="pb-per-hour" name="chatPerHour" type="number" min="1" max="10000" value="${esc(s.chatPerHour)}">
-          </div>
-          <div class="ga-field">
-            <label for="pb-daily">Free chat msgs / day (whole bot)</label>
-            <input id="pb-daily" name="chatDailyBudget" type="number" min="0" max="1000000" value="${esc(s.chatDailyBudget)}">
-          </div>
-          <div class="ga-field">
-            <label for="pb-chars">Longest typed message (chars)</label>
-            <input id="pb-chars" name="chatMaxChars" type="number" min="100" max="10000" value="${esc(s.chatMaxChars)}">
-          </div>
-          <div class="ga-field">
-            <label for="pb-hist">Messages of a chat the model gets</label>
-            <input id="pb-hist" name="historyMax" type="number" min="2" max="100" value="${esc(s.historyMax)}">
-          </div>
-        </div>
-
-        <div class="ga-actions-bar">
-          <button type="submit">Save Models &amp; Chat Limits</button>
-          <span id="ga-config-dirty" class="warn small" style="display:none">Unsaved changes in the free models</span>
-          <span id="pb-paid-dirty" class="warn small" hidden>Unsaved changes in the paid models</span>
-          <span class="muted small">Every newly added model, free or paid, is tested live (tool call) before saving.</span>
-        </div>
+        <section class="xf-part">
+          <div class="xf-head"><h3>The free model</h3>
+            <span class="small">${listWords} <a href="${esc(base)}/pcnaibot/chat">Read it again</a></span></div>
+          ${c.chatSource === 'live' && c.chatError ? `<div class="xf-msg warn">OonaCode's list of models: ${esc(c.chatError)}</div>` : ''}
+          <p class="small">Now <code>${esc(s.chatModel)}</code>: ${healthLine(h, s.chatModel)}</p>
+          ${modelPicker({
+            name: 'models_json', textName: 'models_text', title: 'Free model, then its fallbacks (we pay for these)',
+            options: entries, selected: selectedModels, min: 1, max: 9,
+            help: `Number 1 answers everybody for free. The others are its fallbacks, in this order. ${CHAT_PRICE_HELP}`,
+          })}
+        </section>
+        <section class="xf-part">
+          <div class="xf-head"><h3>The paid models</h3></div>
+          ${paidPicker({ catalog, entries, paid, free: s.chatModel, margin: s.margin })}
+        </section>
+        <section class="xf-part">
+          <div class="xf-head"><h3>Limits</h3></div>
+          <div class="xf-grid">${field('ai-per-hour', 'chatPerHour', 'Free messages of one user in an hour', 1, 10000)
+            + field('ai-daily', 'chatDailyBudget', 'Free messages of all users in a day', 0, 1000000)
+            + field('ai-chars', 'chatMaxChars', 'Longest typed message (characters)', 100, 10000)
+            + field('ai-hist', 'historyMax', 'Messages of a chat the model gets', 2, 100)}</div>
+        </section>
+        <div class="xf-bar"><button type="submit">Save models and limits</button> ${UNSAVED_MARK}
+          <span class="muted small">A model that is new here, free or paid, is tested first. That takes up to half a minute.</span></div>
       </form>
 
-      <form method="POST" action="${esc(base)}/pcnaibot/chat" class="ga-test-bar" autocomplete="off">
-        <input type="hidden" name="form" value="test-chat">
-        <label for="ga-test-model" class="small muted" style="font-weight:600">Test a model live:</label>
-        <input id="ga-test-model" name="model" type="text" value="${esc(selectedModels[0] || '')}" placeholder="model id (e.g. mimo-v2.6-pro)">
-        <button type="submit" class="ghost">Test model live</button>
-        <span class="muted small">Asks the model to propose a card once without changing saved settings.</span>
-      </form>
-      <script type="application/json" id="ga-picker-data">${safeJsonScript(pickerState)}</script>
-      <script src="${esc(base)}/ai-ui.js" defer></script>
-      <script>(${paidPickerScript})();</script>`
+      <section class="xf-part">
+        <form method="POST" action="${esc(base)}/pcnaibot/chat" autocomplete="off">
+          <input type="hidden" name="form" value="test-chat">
+          ${modelPicker({
+            name: 'model', title: 'Test a model', single: true, options: entries, selected: selectedModels.slice(0, 1), mark: false,
+            help: 'The model is asked once to propose a picture or a video. Nothing is saved.',
+          })}
+          <button type="submit" class="ghost">Test this model</button>
+        </form>
+      </section>`
     + note('Models are fetched fresh from OonaCode /v1/models on every page refresh (all chat/text models, unfiltered). '
       + 'Every user has the free model until they choose another one under 🧠 AI models. It also answers a sticker and 🎬 Bring it to life for users of a paid model. '
       + 'After the daily budget, only users with a balance get free answers, and the welcome gift alone does not count; paid models go on. '
@@ -503,16 +465,17 @@ async function chatPage({ base, creds, query }) {
       + 'Chats are saved; the model gets the newest part of one, never more than 40,000 characters. '
       + 'Voice messages are written down first, free for users: 5 minutes each and an hour a day per person, set in the code (contrib/pcnaibot/lib/voice.mjs).'))
     + card('Instructions (system prompt)', `
-      <form method="POST" action="${esc(base)}/pcnaibot/chat" autocomplete="off">
-        <input type="hidden" name="form" value="chat">
-        <input type="hidden" name="models_json" id="ga-models-json-mirror" value="${esc(JSON.stringify(selectedModels))}">
-        <input type="hidden" name="chatPerHour" value="${esc(s.chatPerHour)}"><input type="hidden" name="chatDailyBudget" value="${esc(s.chatDailyBudget)}">
-        <input type="hidden" name="chatMaxChars" value="${esc(s.chatMaxChars)}"><input type="hidden" name="historyMax" value="${esc(s.historyMax)}">
-        <textarea name="chatPrompt" rows="26" style="width:100%;font-family:monospace;font-size:12px">${esc(prompt)}</textarea>
-        <p><button type="submit">Save instructions</button>
-          <button type="submit" name="resetPrompt" value="1" onclick="return confirm('Replace these instructions with the built-in ones?')">Reset to the built-in ones</button>
-          <span class="muted">${s.chatPrompt ? 'Custom instructions are in use.' : 'The built-in instructions are in use.'}</span></p>
-      </form>`
+      <form method="POST" action="${esc(base)}/pcnaibot/chat" autocomplete="off" data-unsaved="the instructions">
+        ${chatAsSaved}
+        <textarea name="chatPrompt" rows="26" class="xf-text" aria-label="The instructions">
+${esc(prompt)}</textarea>
+        <div class="xf-bar"><button type="submit">Save instructions</button> ${UNSAVED_MARK}
+          <span class="muted">${s.chatPrompt ? 'Custom instructions are in use.' : 'The built-in instructions are in use.'}</span></div>
+      </form>
+      ${s.chatPrompt ? `<form method="POST" action="${esc(base)}/pcnaibot/chat" style="margin:10px 0" data-danger
+        data-confirm="Replace these instructions with the built-in ones? Your own text is gone then." data-confirm-ok="Replace">
+        ${chatAsSaved}<input type="hidden" name="resetPrompt" value="1">
+        <button type="submit" class="ghost">Reset to the built-in ones</button></form>` : ''}`
     + note('After these instructions the bot always adds, for each message: the safety rules, the date, the model that answers, the live prices, the user\'s balance, '
       + 'what the bot can do and how to top up, the user\'s pictures and videos by number, the open card, and the rule that the answer is in the language the user writes in. '
       + 'So an edit here can neither drop a safety rule nor make the bot quote a stale price. '
@@ -545,99 +508,42 @@ function chatPrice(row) {
 }
 // tokens x $ per 1M = micro-USD. Rounded up like the bot does it; the 1e-6 takes out a float's own error.
 const typicalMicro = (p, margin) => Math.ceil(TYPICAL.input * p.input * margin - 1e-6) + Math.ceil(TYPICAL.output * p.output * margin - 1e-6);
-const usdPerM = (n) => '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
 
-// One table row for every model that can be on the list. The browser only shows, hides and moves them
-// (paidPickerScript), so what a row says is written in one place.
-function paidPicker({ catalog, paid, free, margin }) {
+// Only a model with a price can be paid by use, and the free one cannot be sold: the bot refuses both.
+function paidPicker({ catalog, entries, paid, free, margin }) {
   const byId = new Map(catalog.map((m) => [m.id, m]));
-  const others = catalog.filter((m) => !paid.includes(m.id) && m.available !== false && chatPrice(m));
-  const rows = [...paid.map((id) => byId.get(id) ?? { id, gone: true }), ...others].map((m, i) => {
-    const p = chatPrice(m);
-    const why = m.id === free ? 'it is the free model' : m.gone ? 'not in OonaCode\'s list' : m.available === false ? 'not served right now' : p ? null : 'OonaCode gives no price';
-    return `<tr data-id="${esc(m.id)}"${i < paid.length ? '' : ' hidden'}>
-      <td class="pb-n">${i < paid.length ? i + 1 : ''}</td>
-      <td><b>${esc(m.label ?? m.id)}</b> <code>${esc(m.id)}</code>${why ? `<br><span class="warn small">users do not see it: ${esc(why)}</span>` : ''}${m.gone || m.vision ? '' : '<br><span class="muted small">cannot look at photos</span>'}</td>
-      <td>${p ? `${esc(usdPerM(p.input))} / ${esc(usdPerM(p.output))}` : DASH}</td>
-      <td>${p ? smallUsd(typicalMicro(p, margin)) : DASH}</td>
-      <td style="white-space:nowrap"><button type="button" class="ghost" data-do="up" title="Earlier in the menu" aria-label="Move ${esc(m.id)} up">↑</button>
-        <button type="button" class="ghost" data-do="down" title="Later in the menu" aria-label="Move ${esc(m.id)} down">↓</button>
-        <button type="button" class="ghost" data-do="remove" title="Take it off the list" aria-label="Remove ${esc(m.id)}">✕</button></td></tr>`;
-  }).join('');
-  return `<div class="model-picker" id="pb-paid" data-max="${MAX_PAID}">
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-            <strong>Paid chat models (the user chooses)</strong>
-            <span id="pb-paid-count" class="muted small"></span>
-          </div>
-          <input type="hidden" name="paid_json" value="${esc(JSON.stringify(paid))}">
-          <div style="overflow-x:auto"><table><thead><tr><th>#</th><th>Model</th><th>OonaCode, per 1M in / out</th><th>Our user pays, typical message</th><th></th></tr></thead>
-            <tbody>${rows}</tbody></table></div>
-          <p id="pb-paid-none" class="muted small"${paid.length ? ' hidden' : ''}>None: every user has only the free model.</p>
-          <label class="small">Add a model <select id="pb-paid-add"><option value="">choose…</option>${others.map((m) =>
-            `<option value="${esc(m.id)}">${esc(m.label ?? m.id)} — ${esc(m.id)}</option>`).join('')}</select></label>
-          <span class="muted small">The order is the order of the user's menu. A typical message is ${TYPICAL.input.toLocaleString('en-US')} tokens in and ${TYPICAL.output} out, at OonaCode's price × ${esc(margin)}.</span>
-          <noscript><label class="small">Paid models (comma-separated, in menu order):
-            <input name="paid_text" type="text" value="${esc(paid.join(', '))}" style="width:100%"></label></noscript>
-        </div>`;
-}
-
-// Runs in the BROWSER: its own source is written into the page (chatPage), so it can use nothing from
-// this file. A real function rather than a string keeps `node --check` reading it, and no template
-// eats its backslashes (what took the panel's script down on 2026-09-20).
-function paidPickerScript() {
-  const box = document.getElementById('pb-paid');
-  const body = box.querySelector('tbody');
-  const json = box.querySelector('[name=paid_json]');
-  const add = document.getElementById('pb-paid-add');
-  const max = Number(box.dataset.max);
-  const saved = json.value;
-  const shown = () => [...body.rows].filter((r) => !r.hidden);
-  function draw() {
-    const rows = shown();
-    rows.forEach((r, i) => {
-      r.querySelector('.pb-n').textContent = i + 1;
-      r.querySelector('[data-do=up]').disabled = i === 0;
-      r.querySelector('[data-do=down]').disabled = i === rows.length - 1;
-    });
-    const ids = rows.map((r) => r.dataset.id);
-    json.value = JSON.stringify(ids);
-    for (const o of add.options) o.disabled = o.value !== '' && ids.includes(o.value);
-    add.disabled = ids.length >= max;
-    document.getElementById('pb-paid-count').textContent = `${ids.length} of at most ${max}`;
-    document.getElementById('pb-paid-none').hidden = ids.length > 0;
-    document.getElementById('pb-paid-dirty').hidden = json.value === saved;
-  }
-  body.addEventListener('click', (e) => {
-    const what = e.target.closest('[data-do]')?.dataset.do;
-    if (!what) return;
-    const row = e.target.closest('tr');
-    const rows = shown();
-    const i = rows.indexOf(row);
-    if (what === 'up' && i > 0) rows[i - 1].before(row);
-    if (what === 'down' && i < rows.length - 1) rows[i + 1].after(row);
-    if (what === 'remove') {
-      row.hidden = true;
-      // One that was saved but cannot be added (no price, not served) has no line in the select yet.
-      if (![...add.options].some((o) => o.value === row.dataset.id)) add.add(new Option(row.dataset.id, row.dataset.id));
-    }
-    draw();
+  const why = (id) => {
+    const m = byId.get(id);
+    if (id === free) return 'it is the free model';
+    if (!m) return catalog.length ? 'not in OonaCode\'s list' : '';        // no list: nothing is known about it
+    return m.available === false ? 'not served right now' : chatPrice(m) ? '' : 'OonaCode gives no price';
+  };
+  return modelPicker({
+    name: 'paid_json', textName: 'paid_text', title: 'Paid chat models (the user chooses)',
+    options: entries.map((e) => ({ ...e, cannot: why(e.id) })), selected: paid, min: 0, max: MAX_PAID, custom: false,
+    help: `The order is the order in the user's menu. A typical message is ${TYPICAL.input.toLocaleString('en-US')} tokens in and ${TYPICAL.output} out, at OonaCode's price × ${esc(margin)}.`,
+    table: {
+      heads: ['Model', 'OonaCode, per 1M in / out', 'Our user pays, typical message'],
+      empty: 'None: every user has only the free model.',
+      cells: (e) => {
+        const m = byId.get(e.id), p = chatPrice(m), hidden = why(e.id);
+        return [
+          `<b>${esc(e.label)}</b>${e.label === e.id ? '' : ` <code>${esc(e.id)}</code>`}`
+            + (hidden ? `<br><span class="warn small">users do not see it: ${esc(hidden)}</span>` : '')
+            + (m && !m.vision ? '<br><span class="muted small">cannot look at photos</span>' : ''),
+          p ? esc(chatPriceText(m.pricing)) : DASH,
+          p ? smallUsd(typicalMicro(p, margin)) : DASH,
+        ];
+      },
+    },
   });
-  add.addEventListener('change', () => {
-    const row = [...body.rows].find((r) => r.dataset.id === add.value);
-    add.value = '';
-    if (!row) return;
-    row.hidden = false;
-    body.append(row);
-    draw();
-  });
-  draw();
 }
 
 async function studioPage({ base, creds }) {
   const [st, jb] = await Promise.all([call(creds, '/admin/settings'), call(creds, '/admin/jobs?limit=40')]);
   if (!st.ok) return failed('the studio settings', st.error);
   const { settings: s, defaults: d, choices: c } = st.data;
-  const vid = (c.video || []).find((v) => v.id === s.videoModel) || (c.video || [])[0] || null;
+  const vid = (c.video || []).find((v) => v.id === s.videoModel) || null;      // null: not on sale right now
 
   const prices = [
     ...(c.picture || []).map((p) => [`🎨 <b>${esc(p.id)}</b>`, esc(p.label), `${esc(p.price)} a picture, ${p.editPrice ? `${esc(p.editPrice)} to change one` : 'cannot change one now'}`, p.id === s.pictureModel ? '<span class="ok">in use</span>' : '']),
@@ -658,19 +564,48 @@ async function studioPage({ base, creds }) {
     : `${esc(j.shape)}${j.seconds ? ` ${esc(j.seconds)} s ${esc(j.resolution)}` : ''}`);
   const jobs = jb.ok ? jb.data.jobs : [];
 
-  return card('Models and prices', `
-      <form method="POST" action="${base}/pcnaibot/studio" autocomplete="off">
+  // One model for each kind of work, all of them from the list of what is on sale.
+  const picker = (name, title, rows, price, more = {}) => modelPicker({
+    name, title, single: true, custom: false, read: true, selected: [s[name] ?? ''],
+    options: rows.map((m) => ({ id: m.id, label: m.label || m.id, group: makerOf(m.id), price: price(m) })),
+    lost: { group: 'Saved, but not on sale right now', tag: 'not on sale right now' }, ...more,
+  });
+  // What the length and the resolution may be depends on the model: pcnaibot.js changes both fields with it.
+  const lengths = Object.fromEntries((c.video || []).map((v) => [v.id, {
+    min: v.durations.min, max: v.durations.max, resolutions: v.resolutions.map((r) => [r.id, `${r.id}, ${r.perSecond} a second`]),
+  }]));
+  const res = vid ? lengths[vid.id].resolutions : [];
+  if (s.videoResolution && !res.some(([id]) => id === s.videoResolution)) res.unshift([s.videoResolution, `${s.videoResolution}, not on sale right now`]);
+
+  return FORM_CSS + modelPickerAssets(base) + unsavedScript(base)
+    + card('Models and prices', `
+      <script type="application/json" data-video-lengths>${safeJsonScript(lengths)}</script>
+      <script src="${esc(base)}/pcnaibot.js" defer></script>
+      <form method="POST" action="${esc(base)}/pcnaibot/studio" autocomplete="off" data-unsaved="the settings">
         <input type="hidden" name="form" value="studio">
-        <p><label>Pictures <select name="pictureModel">${options(c.picture || [], s.pictureModel, (m) => `${m.id} — ${m.price} a picture, ${m.editPrice ? `${m.editPrice} to change one` : 'cannot change one now'}`)}</select></label>
-          <span class="muted">for users who have not chosen another one under 🧠 AI models</span></p>
-        <p><label>New videos <select name="videoModel">${options(c.video || [], s.videoModel, (m) => `${m.id} — ${m.label}`)}</select></label>
-          <label>length <input name="videoSeconds" type="number" min="${vid ? esc(vid.durations.min) : 1}" max="${vid ? esc(vid.durations.max) : 15}" value="${esc(s.videoSeconds)}" style="width:5em"> s</label>
-          <label>at <select name="videoResolution">${(vid ? vid.resolutions : []).map((r) => opt(r.id, s.videoResolution, `${r.id} — ${r.perSecond}/s`)).join('')}</select></label></p>
-        <p><label>Changing videos <select name="videoEditModel">${opt('', s.videoEditModel ?? '', 'off — a clip can only be made again')}${
-          options(c.videoEdit || [], s.videoEditModel, (m) => `${m.id} — ${m.label}`)}</select></label></p>
-        <p><label>Margin, chat too (our price = OonaCode's × this) <input name="margin" type="number" step="0.1" min="1" max="20" value="${esc(s.margin)}" style="width:6em"></label>
-          <label>A card stays open (hours) <input name="cardTtlHours" type="number" min="1" max="720" value="${esc(s.cardTtlHours)}" style="width:5em"></label></p>
-        <button type="submit">Save</button>
+        <section class="xf-part"><div class="xf-head"><h3>Pictures</h3></div>
+          ${picker('pictureModel', 'Model for pictures', c.picture || [], (m) => `${m.price} a picture, ${m.editPrice ? `${m.editPrice} to change one` : 'cannot change one now'}`,
+            { help: 'For users who have not chosen another one under 🧠 AI models.' })}</section>
+        <section class="xf-part"><div class="xf-head"><h3>New videos</h3></div>
+          ${picker('videoModel', 'Model for new videos', c.video || [], (m) => `a second: ${m.resolutions.map((r) => `${r.perSecond} at ${r.id}`).join(', ')}`)}
+          <div class="xf-grid">
+            <div class="xf-field"><label for="ai-seconds">Length (seconds)</label>
+              <input id="ai-seconds" name="videoSeconds" type="number" min="${vid ? esc(vid.durations.min) : 1}" max="${vid ? esc(vid.durations.max) : 15}" value="${esc(s.videoSeconds)}" data-video-seconds>
+              <small data-video-range>${vid ? `This model makes ${esc(vid.durations.min)} to ${esc(vid.durations.max)} seconds.` : ''}</small></div>
+            <div class="xf-field"><label for="ai-res">Resolution</label>
+              <select id="ai-res" name="videoResolution" data-video-res>${res.map(([id, text]) => opt(id, s.videoResolution, text)).join('')}</select></div></div></section>
+        <section class="xf-part"><div class="xf-head"><h3>Changing videos</h3></div>
+          ${picker('videoEditModel', 'Model for changing videos', c.videoEdit || [], (m) => {
+            const r = (m.resolutions || []).find((x) => x.id === '720P');
+            return r && r.perSecond ? `${r.perSecond} a second of the clip` : '';
+          }, { none: 'Off: a clip can only be made again' })}</section>
+        <section class="xf-part"><div class="xf-head"><h3>Our price and the cards</h3></div>
+          <div class="xf-grid">
+            <div class="xf-field"><label for="ai-margin">Margin, chat too</label>
+              <input id="ai-margin" name="margin" type="number" step="0.1" min="1" max="20" value="${esc(s.margin)}"><small>Our price = OonaCode's price × this.</small></div>
+            <div class="xf-field"><label for="ai-ttl">A card stays open (hours)</label>
+              <input id="ai-ttl" name="cardTtlHours" type="number" min="1" max="720" value="${esc(s.cardTtlHours)}"></div></div></section>
+        <div class="xf-bar"><button type="submit">Save</button> ${UNSAVED_MARK}</div>
       </form>`
     + note(`Prices come from OonaCode's live list × the margin (default ${esc(d.margin)}). For a picture or video a user pays exactly the price on the ✅ button, never more; `
       + 'a changed price shows a new price on the card instead of charging it. Users can change their own clips too: up to about 8 s to edit, 2 to 15 s to make longer. '

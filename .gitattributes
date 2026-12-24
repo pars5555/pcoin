@@ -97,6 +97,10 @@ contrib/ops/*.conf                text eol=lf
 # repeating the discovery.
 contrib/backup/*                  text eol=lf
 
+# The panel serves its .js files as they lie on the server.
+contrib/admin-panel/*.js                        text eol=lf
+contrib/admin-panel/*.mjs                       text eol=lf
+
 # The Move PCN page's crypto bundle is pinned by SHA-256 in
 # contrib/admin-panel/transfer.mjs and loaded with Subresource Integrity, so it
 # has to arrive byte-for-byte identical on every platform -- the same reasoning

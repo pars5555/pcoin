@@ -144,7 +144,7 @@ NOT_DEPLOYED_OK = {
               "exchange-preview.mjs", "exchange-preview-drive.mjs", "exchange-preview-cf-drive.mjs",
               "pay-hot-test.mjs", "pay-keeper-test.mjs", "price-feed-test.mjs", "wrap-code-test.mjs",
               "ai-config-test.mjs", "code-gate-test.mjs", "contacts-test.mjs", "owner-actions-test.mjs",
-              "reserve-moves-test.mjs", "wrap-refund-test.mjs"},
+              "reserve-moves-test.mjs", "wrap-refund-test.mjs", "model-picker-test.mjs"},
     "wpcn-pay": {"rate-test.mjs", "server-test.mjs"},
     "wrapdesk": {"server-test.mjs"},
     "pcnaibot": {"livetest.mjs"},

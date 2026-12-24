@@ -37,7 +37,7 @@ const WHAT = {
   failed: 'refused or undeliverable. NOT published',
 };
 
-export function approvalsPage(feed, controls) {
+export function approvalsPage(feed, controls, base = '') {
   if (!feed || typeof feed !== 'object' || !Object.keys(feed).length) {
     return '<h1>Approvals</h1>' + card('Nothing reported yet',
       '<p class="bad">No host has posted an approval queue. That is not the same as '
@@ -66,10 +66,15 @@ export function approvalsPage(feed, controls) {
     test: { colour: 'yellow', reach: 'private test channel' },
     selftest: { colour: 'muted', reach: 'only you' },
   };
+  // An answer of the bot goes to a chat, not to a fixed name: dc:<channel> or tgdm:<user>.
+  const reachOf = k => REACH[k]
+    || (k.startsWith('dc:') ? { colour: 'red', reach: 'PUBLIC', label: 'the Discord channel it was asked in' }
+      : k.startsWith('tgdm:') ? { colour: 'blue', reach: 'one person', label: 'their private chat with the bot' }
+        : { colour: 'yellow', reach: 'unknown reach' });
   const destCell = i => {
     const k = String(i.dest || '');
-    const r = REACH[k] || { colour: 'yellow', reach: 'unknown reach' };
-    const label = labels[k] || k || '(not reported)';
+    const r = reachOf(k);
+    const label = labels[k] || r.label || k || '(not reported)';
     return `<b style="color:var(--${r.colour})">${esc(r.reach)}</b>`
       + `<br>${esc(label)}`
       + `<br><span class="muted"><code>${esc(k)}</code></span>`
@@ -102,16 +107,16 @@ export function approvalsPage(feed, controls) {
     }
     if (!['pending', 'awaiting'].includes(i.state)) return '';
     const k = String(i.dest || '');
-    const r = REACH[k] || { colour: 'yellow', reach: 'unknown reach' };
-    const warn = (k === 'channel' || k === 'group')
+    const r = reachOf(k);
+    const warn = r.reach === 'PUBLIC'
       // Spelled out next to the button, not only in a column three cells away.
       // The cost of confirming the wrong thing here is a public post that
       // cannot be unsent -- the Bot API cannot read channel history, so even
       // finding it again afterwards is guesswork.
       ? `<p style="color:var(--red);margin-top:8px"><b>Confirm publishes this PUBLICLY</b>`
-        + ` to ${esc(labels[k] || k)}. It cannot be unsent.</p>`
+        + ` to ${esc(labels[k] || r.label || k)}. It cannot be unsent.</p>`
       : `<p class="muted" style="margin-top:8px">Confirm sends this to `
-        + `${esc(labels[k] || k)} &mdash; ${esc(r.reach)}.</p>`;
+        + `${esc(labels[k] || r.label || k)} &mdash; ${esc(r.reach)}.</p>`;
     return warn + `<form method="post" style="display:flex;gap:6px;margin-top:8px">`
       + `<input type="hidden" name="id" value="${esc(i.id)}">`
       + `<button name="action" value="confirm" style="background:var(--green);color:#062;`
@@ -122,18 +127,27 @@ export function approvalsPage(feed, controls) {
       + `padding:6px 12px;cursor:pointer">Cancel</button></form>`;
   };
 
+  // What the answer bot adds to its drafts. An item without these fields says nothing about them.
+  const waitCell = i => (!['pending', 'awaiting'].includes(i.state) ? ''
+    : i.hold ? `<br><span class="warn">waits for you: ${esc(i.hold)}</span>`
+      : Number.isInteger(i.wait) ? `<br><span class="muted">goes out by itself ${i.wait ? `after ${esc(String(Math.round(i.wait / 6) / 10))} min` : 'at once'}</span>` : '');
+
   const row = i => [
     `<code>${esc(i.id || '')}</code>`,
-    `<span style="color:var(--${COLOUR[i.state] || 'muted'})">${esc(i.state || '')}</span>`
-      + `<br><span class="muted">${esc(WHAT[i.state] || '')}</span>`
+    (i.deleted_at
+      ? `<span style="color:var(--muted)">deleted again</span><br><span class="muted">it was out, and you took it back</span>`
+      : `<span style="color:var(--${COLOUR[i.state] || 'muted'})">${esc(i.state || '')}</span>`
+        + `<br><span class="muted">${esc(WHAT[i.state] || '')}</span>`) + waitCell(i)
       + (i.decided_by ? `<br><span class="muted">by ${esc(String(i.decided_by))}</span>` : ''),
     destCell(i),
     esc(i.source || ''),
     i.created ? agoEpoch(i.created) : DASH,
-    `<div style="max-width:44em;white-space:pre-wrap;background:var(--panel-2);`
+    (i.asked ? `<p class="muted" style="max-width:44em;white-space:pre-wrap">They asked: ${esc(i.asked)}</p>` : '')
+      + `<div style="max-width:44em;white-space:pre-wrap;background:var(--panel-2);`
       + `padding:8px 10px;border-radius:4px">${esc(String(i.text || '').slice(0, 1200))}`
       + (String(i.text || '').length > 1200 ? '\n…' : '') + '</div>'
       + (i.error ? `<p class="bad">${esc(i.error)}</p>` : '')
+      + (i.delete_error ? `<p class="bad">You wanted it deleted, and it is still there: ${esc(i.delete_error)}</p>` : '')
       + (i.published_message_id ? `<p class="muted">message ${esc(String(i.published_message_id))}</p>` : '')
       + buttons(i),
   ];
@@ -146,14 +160,16 @@ export function approvalsPage(feed, controls) {
     + head
     + '<div class="card" style="border-left:4px solid var(--blue)">'
     + '<h2>How it works</h2>'
-    + '<p>Anything that wants to post publicly - the group answer bot, an announcement - '
+    + '<p>Anything that wants to post publicly - @PCoinPCNBot, an announcement - '
     + 'hands its message to the gate instead of sending it. You get the <b>exact picture '
     + 'and exact words</b> as a Telegram DM with Confirm and Cancel under them, and you '
     + 'can also decide here.</p>'
-    // Kept in step with AUTO_SOURCES / AUTO_DELIVER_SECONDS / hold in pcoin-approve. This
+    // Kept in step with AUTO_SOURCES / answer_wait() / hold in pcoin-approve. This
     // page said "published only on a Confirm" for months after that had stopped being true.
-    + '<p><b>What goes out without you:</b> a group reply you have not decided on is '
-    + 'published by itself 10 minutes after you were asked, so <b>press Cancel in time if it is wrong</b>. '
+    // The waiting times are a setting since 2026-12-24, so no number stands here.
+    + '<p><b>What goes out without you:</b> an answer of @PCoinPCNBot that you have not decided on '
+    + 'goes out by itself after the waiting time you set under '
+    + `<a href="${esc(base)}/pcoinbot#waiting">@PCoinPCNBot</a>, so <b>press Cancel in time if it is wrong</b>. `
     + 'Posts about a payment or a purchase come from a fixed text and go out at once. '
     + 'A channel announcement, and anything marked as held, waits for your Confirm.</p>'
     + '<p class="muted">The approved bytes are hashed at submission and re-checked '

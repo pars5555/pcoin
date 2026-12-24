@@ -35,10 +35,8 @@ import { overviewPage } from './overview.mjs';
 import { dependenciesPage, loadDependencies } from './dependencies.mjs';
 import { reserveMovesPage, reserveMovesAction } from './reserve-moves.mjs';
 import { pcnaibotPage, pcnaibotAction, PCNAIBOT_SECTIONS, fetchLiveOonaChatModels } from './pcnaibot.mjs';
-import {
-  aiPage, aiPendingStatus, parseGroupAnswerConfigForm,
-  parseGroupAnswerPromptForm, MODEL_ID_RE,
-} from './ai.mjs';
+import { aiPage } from './ai.mjs';
+import { pcoinbotPage, pcoinbotAction, aiPendingStatus } from './pcoinbot.mjs';
 import { exchangesPage } from './exchanges.mjs';
 import { approvalsPage } from './approvals.mjs';
 import { wrapdeskPage, wrapdeskState, wrapdeskWork, wrapReqNoFn, markReleased, sendWrap, refundWrap, CLOSED_FILE } from './wrapdesk.mjs';
@@ -286,15 +284,27 @@ async function releaseScans() {
 }
 
 // ── pages ──────────────────────────────────────────────────────────────────
-const AI_UI_JS = (() => {
-  try { return readFileSync(new URL('./ai-ui.js', import.meta.url), 'utf8'); }
-  catch { return ''; }
-})();
+// The scripts some pages bring along. Files of their own, not text inside a page: a
+// template eats backslashes (check-inline-script.mjs). One that is missing is said once
+// in the journal and answers 404; the page then still works as plain forms.
+const PAGE_SCRIPTS = Object.fromEntries(['model-picker.js', 'unsaved.js', 'pcoinbot.js', 'pcnaibot.js'].map((name) => {
+  try { return ['/' + name, readFileSync(new URL('./' + name, import.meta.url), 'utf8')]; }
+  catch (e) { console.error(`[pcoin-admin] ${name} cannot be read (${e.message}): the pages that use it work without their buttons`); return ['/' + name, null]; }
+}));
 const NAV = [
   // Grouped by what the owner is looking after, not by which host runs it
   // (admin.pc.am, 2026-09-24). Every subsystem is one click from here, and
   // the Overview summarises all of them on one screen.
   ['Overview',      [['', '\u{1F4CA} Overview']]],
+  // Every AI in one place. Before 2026-12-24 @PCoinPCNBot was a part of "AI & Auto-replies"
+  // under Operations, and the owner could not find its settings.
+  ['Bots',          [['pcoinbot', '\u{1FA99} @PCoinPCNBot'],
+                     ['pcnaibot', '\u{1F916} @PcoinAiBot'],
+                     ['pcnaibot/chat', 'Chat agent', 'sub'],
+                     ['pcnaibot/studio', 'Pictures & video', 'sub'],
+                     ['pcnaibot/payments', 'Payments & Stars', 'sub'],
+                     ['pcnaibot/gifts', 'Gifts & invites', 'sub'],
+                     ['ai', '\u{1F9E0} All AI agents']]],
   ['Money & price', [['pricing', '\u{1F4B2} Price'],
                      ['pcn-index', '\u{1F4C8} PCN index', 'sub'],
                      ['services/market', '\u{1F6D2} Market'],
@@ -303,11 +313,6 @@ const NAV = [
                      ['keeper', '\u2696\uFE0F wPCN keeper'],
                      ['reserve-moves', '\u{1F6E1}\uFE0F Reserve moves'],
                      ['services/wpcnpay', '\u{1F4B3} wPCN payments'],
-                     ['pcnaibot', '\u{1F916} PcoinAiBot'],
-                     ['pcnaibot/chat', 'Chat agent', 'sub'],
-                     ['pcnaibot/studio', 'Pictures & video', 'sub'],
-                     ['pcnaibot/payments', 'Payments & Stars', 'sub'],
-                     ['pcnaibot/gifts', 'Gifts & invites', 'sub'],
                      ['send', '\u{1F4E4} Send PCN (market-hot)'],
                      ['transfer', '\u{1F4B8} Move PCN']]],
   ['Network',       [['miners', '\u26CF\uFE0F Miners & pools'],
@@ -316,7 +321,6 @@ const NAV = [
                      ['releases', '\u{1F4E6} Releases & scans']]],
   ['Operations',    [['jobs', '\u{1F553} Scheduled jobs'],
                      ['approvals', '\u2705 Approvals'],
-                     ['ai', '\u{1F916} AI & Auto-replies'],
                      ['telegram', '\u{1F4AC} Telegram'],
                      ['exchanges', '\u{1F4B1} Exchange listings'],
                      ['dependencies', '\u{1F517} Dependencies']]],
@@ -1411,125 +1415,62 @@ async function handle(req, res) {
 
   if (sub === '/approvals') {
     return send(res, 200, shell2('approvals', 'Approvals',
-      approvalsPage(loadApprovals(), loadControls())));
+      approvalsPage(loadApprovals(), loadControls(), BASE)));
   }
 
-  if (sub === '/ai-ui.js' && req.method === 'GET') {
-    res.writeHead(200, {
+  if (Object.hasOwn(PAGE_SCRIPTS, sub) && req.method === 'GET') {
+    const js = PAGE_SCRIPTS[sub];
+    res.writeHead(js === null ? 404 : 200, {
       'content-type': 'application/javascript; charset=utf-8',
       'cache-control': 'no-store',
       'x-content-type-options': 'nosniff',
     });
-    return res.end(AI_UI_JS);
+    return res.end(js ?? '');
   }
 
-  if (sub === '/ai/status' && req.method === 'GET') {
-    res.writeHead(200, {
-      'content-type': 'application/json; charset=utf-8',
-      'cache-control': 'no-store',
-      'x-content-type-options': 'nosniff',
-    });
-    return res.end(JSON.stringify(aiPendingStatus(loadAiFile(), loadControls())));
-  }
-
-  if (sub === '/ai' && req.method === 'POST') {
-    const form = await readBody(req, 1024 * 1024);
-    const action = String(form.get('action') || '').trim();
+  // ── @PCoinPCNBot and the list of all AI agents ───────────────────────────
+  // Everything pressed on these two pages is a REQUEST in controls.json: the gate's host
+  // fetches it, checks it, applies it and acknowledges it (the /ingest/controls pull above).
+  // One handler for both addresses. The settings lived at /ai until 2026-12-24, and a tab
+  // that was opened before that still sends its form there.
+  if ((sub === '/pcoinbot' || sub === '/ai') && req.method === 'POST') {
+    // The instructions may be 450,000 characters, and a form writes most signs as three.
+    const form = await readBody(req, 4 * 1024 * 1024);
     const c = loadControls();
-
-    if (action === 'save_config') {
-      const parsed = parseGroupAnswerConfigForm(form);
-      if (!parsed.ok) {
-        return send(res, 400, shell2('ai', 'AI & Auto-replies',
-          aiPage(loadAiFile(), loadJobsFile(), c, { base: BASE, flash: { kind: 'bad', text: parsed.error } })));
-      }
-      c.group_answer_config = {
-        rev: randomBytes(6).toString('hex'),
-        at: new Date().toISOString(),
-        by: 'admin-panel',
-        applied: false,
-        ...parsed.config,
-      };
-      saveControls(c);
-      return send(res, 303, '', { location: BASE + '/ai?saved=config#ga-models' });
+    const r = pcoinbotAction(form, c, loadAiFile());
+    if (r.ok) saveControls(c);
+    // The page's script asks for a test in the background, so that unsaved changes stay in the form.
+    if (/\bapplication\/json\b/.test(String(req.headers.accept || ''))) {
+      return send(res, r.ok ? 200 : 400, JSON.stringify(r), { 'content-type': 'application/json; charset=utf-8' });
     }
-
-    if (action === 'save_prompt') {
-      const parsed = parseGroupAnswerPromptForm(form);
-      if (!parsed.ok) {
-        return send(res, 400, shell2('ai', 'AI & Auto-replies',
-          aiPage(loadAiFile(), loadJobsFile(), c, { base: BASE, flash: { kind: 'bad', text: parsed.error } })));
-      }
-      c.group_answer_prompt = {
-        rev: randomBytes(6).toString('hex'),
-        at: new Date().toISOString(),
-        by: 'admin-panel',
-        applied: false,
-        prompt: parsed.prompt,
-      };
-      saveControls(c);
-      return send(res, 303, '', { location: BASE + '/ai?saved=prompt#ga-prompt' });
+    if (!r.ok) {
+      const liveCatalog = await fetchLiveOonaChatModels(upstreamCreds()).catch(() => null);
+      return send(res, 400, shell2('pcoinbot', '@PCoinPCNBot',
+        pcoinbotPage(loadAiFile(), c, { base: BASE, result: r, entered: form, liveCatalog })));
     }
+    return send(res, 303, '', { location: r.part === 'top' ? BASE + sub : `${BASE}/pcoinbot#${r.part}` });
+  }
 
-    if (action === 'test_model') {
-      const model = String(form.get('test_model') || '').trim();
-      if (!model || !MODEL_ID_RE.test(model)) {
-        return send(res, 400, shell2('ai', 'AI & Auto-replies',
-          aiPage(loadAiFile(), loadJobsFile(), c, { base: BASE, flash: { kind: 'bad', text: 'Invalid model ID to test.' } })));
-      }
-      c.group_answer_test = {
-        id: randomBytes(6).toString('hex'),
-        at: new Date().toISOString(),
-        by: 'admin-panel',
-        applied: false,
-        model,
-      };
-      saveControls(c);
-      return send(res, 303, '', { location: BASE + '/ai?saved=test#ga-models' });
-    }
+  if ((sub === '/pcoinbot/status' || sub === '/ai/status') && req.method === 'GET') {
+    return send(res, 200, JSON.stringify(aiPendingStatus(loadAiFile(), loadControls())),
+      { 'content-type': 'application/json; charset=utf-8' });
+  }
 
-    if (action === 'refresh_models') {
-      c.group_answer_refresh_models = {
-        id: randomBytes(6).toString('hex'),
-        at: new Date().toISOString(),
-        by: 'admin-panel',
-        applied: false,
-      };
-      saveControls(c);
-      return send(res, 303, '', { location: BASE + '/ai?saved=refresh#ga-models' });
-    }
+  if (sub === '/pcoinbot') {
+    // Fresh from OonaCode on every load; when that fails the page takes the list the bot's own host reported.
+    const liveCatalog = await fetchLiveOonaChatModels(upstreamCreds()).catch(() => null);
+    return send(res, 200, shell2('pcoinbot', '@PCoinPCNBot',
+      pcoinbotPage(loadAiFile(), loadControls(), { base: BASE, liveCatalog })));
+  }
 
-    const key = String(form.get('agent') || '').slice(0, 40);
-    const want = String(form.get('state') || '');
-    if (key && (want === 'on' || want === 'off')) {
-      c.agents = c.agents || {};
-      // Recorded as a WISH. The page renders it as "requested" until the agent's
-      // own report says the change actually took -- an off switch that shows OFF
-      // before the thing is off is the worst possible lie for this control.
-      c.agents[key] = { enabled: want === 'on', at: new Date().toISOString(), by: 'admin-panel' };
-      saveControls(c);
-    }
-    return send(res, 303, '', { location: BASE + '/ai' });
+  if (sub === '/ai') {
+    return send(res, 200, shell2('ai', 'All AI agents',
+      aiPage(loadAiFile(), loadJobsFile(), loadControls(), { base: BASE })));
   }
 
   if (sub === '/exchanges') {
     return send(res, 200, shell2('exchanges', 'Exchange listings',
       exchangesPage(loadExchanges())));
-  }
-
-  if (sub === '/ai') {
-    const saved = url.searchParams.get('saved');
-    const savedMsg = {
-      config: 'Models & auto-reply settings queued — applying to 178.105.178.27 within ~15 seconds.',
-      prompt: 'System prompt update queued — backing up and writing /opt/pcoin-answer/prompt.md within ~15 seconds.',
-      test: 'Live model probe queued — running against OonaCode on 178.105.178.27 (~15 seconds).',
-      refresh: 'Live model catalog refresh queued — fetching /v1/models on 178.105.178.27 (~15 seconds).',
-    }[saved];
-    const flash = savedMsg ? { kind: 'ok', text: savedMsg } : null;
-    // Fetch fresh OonaCode chat/text models on every page load (non-fatal fallback to 178.105.178.27 feed).
-    const liveCatalog = await fetchLiveOonaChatModels(upstreamCreds()).catch(() => null);
-    return send(res, 200, shell2('ai', 'AI & Auto-replies',
-      aiPage(loadAiFile(), loadJobsFile(), loadControls(), { base: BASE, flash, liveCatalog })));
   }
 
   if (sub === '/jobs') {
