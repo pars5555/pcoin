@@ -221,7 +221,7 @@ export function inOrder(text, parts) {
 
 // A bot with these users, and a gateway that repeats what it heard unless `scene.reply` says otherwise. What reached
 // the gateway: `asked` (questions to a chat model), `listened` (recordings, where `speech` says what is said in
-// them), `made` (pictures and clips). `listing()`: the models it offers. `db`: it goes on with this database, which
+// them), `made` (pictures and clips). `slow`: a promise a picture waits for. `listing()`: the models it offers. `db`: it goes on with this database, which
 // another one had.
 export async function scene(t, { chats = [7, OWNER], balanceMicro = START, conf = {}, before = null, listing = LISTING, db = freshDb({ balanceMicro, chats }) } = {}) {
   before?.(db);
@@ -232,7 +232,7 @@ export async function scene(t, { chats = [7, OWNER], balanceMicro = START, conf 
     if (host !== 'api.oonacode.oonak.ai') return null;
     if (path === '/v1/models') return { data: await s.listing() };
     if (path === '/v1/audio/transcriptions') { s.listened.push(body); return (await s.speech?.(body)) ?? null; }
-    if (path === '/v1/images/generations') { s.made.push(body); return IMAGE_OK(s.credits); }
+    if (path === '/v1/images/generations') { s.made.push(body); await s.slow; return IMAGE_OK(s.credits); }
     if (path === '/v1/videos') { s.made.push(body); return { id: `clip-${s.made.length}`, status: 'queued' }; }
     if (path !== '/v1/messages') return null;
     if (isCheck(body)) return proposes(APPLE);

@@ -37,16 +37,16 @@ const ago = (sec) => (sec < 90 ? 'just now' : sec < 5400 ? `${Math.round(sec / 6
 
 // The item numbers a text names: "#12".
 export const idsIn = (s) => [...String(s).matchAll(/#(\d{1,12})/g)].map((m) => Number(m[1]));
-// This user's own item, and one they got: a refunded one could not be sent.
+// This user's own item, and one they got: a refunded one could not be sent. Nor one whose data they deleted.
 export function ownItem(db, chatId, id) {
   const it = item(db, id);
-  return it && it.chat_id === chatId && it.outcome !== 'refunded' ? it : null;
+  return it && it.chat_id === chatId && it.outcome !== 'refunded' && !it.forgotten_at ? it : null;
 }
 
 // The newest ones, and up to six older ones that `about` names: a model does not know what "#12" is when it is
 // not in the list.
 export function recentItems(db, chatId, limit = 12, about = []) {
-  const newest = db.prepare("SELECT * FROM items WHERE chat_id = ? AND outcome IS NOT 'refunded' ORDER BY id DESC LIMIT ?").all(chatId, limit);
+  const newest = db.prepare("SELECT * FROM items WHERE chat_id = ? AND outcome IS NOT 'refunded' AND forgotten_at IS NULL ORDER BY id DESC LIMIT ?").all(chatId, limit);
   const older = [...new Set(about)].filter((id) => !newest.some((it) => it.id === id)).map((id) => ownItem(db, chatId, id)).filter(Boolean).slice(0, 6);
   return [...newest, ...older].sort((a, b) => b.id - a.id);
 }
@@ -175,14 +175,18 @@ export function priceLines(offer, settings, marginE6, lang = 'en') {
   ];
 }
 
-// Only for the chat model: what the same costs with photos in it. The screens show the usual case.
+// Only for the chat model: what the same costs with photos in it, and a clip of any length. The screens show
+// the usual case.
 function photoPrices(offer, settings, marginE6) {
   const label = (o, spec) => { try { return priceLabel(usdToMicro(priceFor(o, spec).usd, marginE6)); } catch { return null; } };
   const pic = offer[settings.pictureModel];
   const video = label(offer[settings.videoModel], { kind: 'video', seconds: settings.videoSeconds, resolution: settings.videoResolution, fromImage: true });
   const [two, three] = [2, 3].map((inputs) => (pic && maxInputs(pic) >= inputs ? label(pic, { kind: 'image', inputs }) : null));
+  const clip = (spec) => label(offer[settings.videoEditModel], { kind: 'video', resolution: CHANGE_RESOLUTION, sourceSeconds: 1, ...spec });
+  const changed = clip({ mode: 'edit' });
   return [
     video ? `a ${settings.videoSeconds}-second video from a photo costs ${video}` : null,
+    changed ? `changing a video costs ${changed} per second of it` : null,
     two ? `a picture made from 2 pictures costs ${two}${three ? `, from 3 ${three}` : ''}` : null,
   ].filter(Boolean);
 }
@@ -320,7 +324,10 @@ export function systemPrompt({ instructions = DEFAULT_CHAT_PROMPT, items = [], o
     `Today is ${dateLine(now)} (UTC).`,
     ...(model ? [`You are running on ${model}. Say so when asked which AI or model you are, and never claim to be another one. The user chooses the model under ${t(lang ?? 'en', 'kb.models')}.`] : []),
     ...(sight ? [onScreen(sightLine(sight), lang)] : []),
-    `PRICES: ${prices.join('; ')}.`,
+    `PRICES: ${prices.join('; ')}. A question about one price is answered in words, in US dollars; how much PCN that is changes with the rate, which /topup shows.`,
+    `Asked for the prices in general, or for a price list, write only ${screenCode('prices')} as your whole answer: the bot shows its complete list in that place.`,
+    `Asked what is saved or known about them or who can read it ("do you save my messages?", "what do you know about me?", "who reads this?"), or to delete their data, never answer in your own words: write only ${screenCode('privacy')} as your whole answer. The bot shows there what it saves, with a button that deletes it.`,
+    'Those two are codes for the bot, the same in every language: never translate, change or explain them.',
     `The user's balance is ${balanceLabel(balanceMicro)}. ${pictureInputs === null ? '' : pictureInputs > 0
       ? `Up to ${pictureInputs} ${pictureInputs === 1 ? 'picture' : 'pictures'} can be used in one change.`
       : `The picture model the user chose cannot change pictures right now; another one can be chosen under ${t(lang ?? 'en', 'kb.models')}.`}`,
@@ -595,6 +602,29 @@ export function chatGate(db, chatId, { perHour, dailyBudget, balanceMicro, rateR
   }
   kvSetJson(db, dayKey(), { n: day.n + 1 });
   return { ok: true };
+}
+
+// ---- the bot's own screens --------------------------------------------------------------------
+
+// Asked for the price list, or for what is saved, a model writes only a code (systemPrompt), and the bot shows the
+// screen: its own words, exact and in the user's language, with the buttons. A code with a number and not the command:
+// the free model translates and misspells a word ("/գներ", "/privatsphäre", "/прices"; seen 2026-12-24), a number not.
+const SCREENS = ['prices', 'privacy'];
+export const screenCode = (which) => `SCREEN-${SCREENS.indexOf(which) + 1}`;
+const DIGITS = ['1١۱१১', '2٢۲२২'];
+const CODE_ALONE = new RegExp(`^[^\\p{L}\\p{Nd}]*\\p{L}[\\p{L}\\p{M}]{1,19} ?[-_‐‑–—−] ?([${DIGITS.join('')}])[^\\p{L}\\p{Nd}]*$`, 'u');
+// What a person may read: the command in the place of the code.
+export const readable = (text) => String(text ?? '').replace(/\bSCREEN-([12])(?!\d)/g, (_, n) => `/${SCREENS[n - 1]}`);
+// The screen that an answer stands for: { which, alone }, or null. `alone`: only the screen is shown. In a short sentence the
+// words stay above it, unless they are no sentence: what a weak model writes when it takes the code for text is glued to
+// it ("…`SCREEN-1 📋"). A short answer with a price in it is an answer of its own.
+export function screenIn(text) {
+  const n = CODE_ALONE.exec(text)?.[1];
+  if (n) return { which: SCREENS[DIGITS.findIndex((d) => d.includes(n))], alone: true };
+  const s = readable(text).trim();
+  const [, before, which] = /^([^]*?)\/(prices|privacy)\b/.exec(s) ?? [];
+  if (!which || s.length > 160 || (which === 'prices' && s.includes('$'))) return null;
+  return { which, alone: !/\p{L}/u.test(s.replace(`/${which}`, '')) || before.startsWith('/') || !/(?:^|\s)[*_`"«(]*$/.test(before) };
 }
 
 // ---- one turn -------------------------------------------------------------------------------

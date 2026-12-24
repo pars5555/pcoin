@@ -22,7 +22,10 @@ export default {
   'btn.longer': '⏩ Alargar',
   'btn.pick_chat': '🧠 Quién responde',
   'btn.pick_picture': '🎨 Quién dibuja',
+  'btn.prices': '💵 Precios',
   'btn.delete_chat': '🗑 Borrar un chat',
+  'btn.forget': '🗑 Borrar mis datos',
+  'btn.forget_yes': '🗑 Sí, borrarlos',
   'btn.buy_pcn': '🛒 Comprar PCN',
   'btn.explorer': '🔎 Mi dirección en el explorador',
   'btn.buy_wpcn': '🥞 Comprar wPCN en PancakeSwap',
@@ -37,6 +40,7 @@ export default {
   'cmd.picture': 'Crear o cambiar una imagen',
   'cmd.video': 'Crear o cambiar un video',
   'cmd.models': 'Elegir el modelo de IA',
+  'cmd.prices': 'Lista de precios',
   'cmd.chats': 'Tus chats guardados',
   'cmd.balance': 'Saldo y actividad reciente',
   'cmd.topup': 'Añadir saldo: Stars, PCN o wPCN',
@@ -44,6 +48,7 @@ export default {
   'cmd.language': 'Cambiar el idioma',
   'cmd.help': 'Cómo funciona',
   'cmd.paysupport': 'Ayuda con un pago',
+  'cmd.privacy': 'Qué guardo y cómo borrarlo',
 
   // ---- the bot's page in Telegram, before Start: at most 120 and 512 characters, no tags ----
   'profile.about': 'Una IA para todo: pregunta, escribe, traduce, crea y cambia imágenes y videos. El chat básico es gratis.',
@@ -71,6 +76,15 @@ export default {
   'price.video_change': 'cambiar un video de {seconds} segundos cuesta {edit}, añadirle {more} segundos cuesta {extend}',
   'price.video_off': 'los videos no están disponibles ahora mismo',
   'price.sep': '; ',
+  'prices.title': '💵 <b>Lista de precios</b>',
+  'prices.video_photo': 'un video de {seconds} segundos a partir de tu foto cuesta {price}',
+  'prices.pay': 'El precio exacto siempre aparece en la tarjeta antes de que pulses {make}. Los videos más largos y varias fotos en una sola imagen cuestan un poco más.',
+
+  // ---- /privacy: what is saved, and deleting it (pc.am/privacy says the same, in detail) ----
+  'privacy.text': '🔒 <b>Qué guardo</b>\n\n• <b>Tus chats</b>, para que puedas continuarlos, y lo que pediste para cada imagen y cada video.\n• <b>Tu ID de Telegram</b> (un número), tu idioma, tu saldo y tus pagos. Tu nombre y tu teléfono, no.\n• Tus fotos y videos se quedan en Telegram; yo solo guardo lo necesario para volver a encontrarlos. Un mensaje de voz se convierte en texto y la grabación no se guarda.\n\nLo que escribes o envías llega al servicio de IA que te responde. No le decimos quién eres. Las personas que llevan este bot pueden leer un chat cuando hay que comprobar algo, así que nunca envíes contraseñas ni las palabras de recuperación de una cartera.\n\nTodos los detalles: <a href="https://pc.am/privacy/#bot">pc.am/privacy</a>',
+  'privacy.sure': '🗑 <b>¿Borrar tus datos?</b>\n\nSe van todos tus chats guardados y todo lo que sé de tus imágenes y videos: ya no podré cambiarlos ni repetirlos. Lo que ves en este chat de Telegram se queda hasta que lo borres tú en Telegram.\n\nTu saldo y tus pagos se quedan. No se puede deshacer.',
+  'privacy.done': '✅ Borrado: tus chats guardados y lo que sabía de tus imágenes y videos. Tu saldo sigue ahí.',
+  'privacy.busy': 'Todavía se está creando algo para ti, así que no se ha borrado nada. Inténtalo de nuevo cuando te llegue.',
 
   // ---- /help ----
   'help.title': '<b>Cómo usar este bot</b>',
@@ -109,6 +123,7 @@ export default {
   'help.know_2': '• Tus imágenes y videos conservan sus números en todos los chats.',
   'help.know_3': '• <b>{language}</b> cambia el idioma de mis menús y mensajes. Puedes escribirme en cualquier idioma.',
   'help.know_4': '• Problemas con un pago: /paysupport.',
+  'help.know_5': '• Qué guardo sobre ti y cómo borrarlo: /privacy.',
   'terms.studio': 'Tu saldo es crédito para este bot, en USD. No se puede retirar. Los depósitos en PCN y wPCN son definitivos; un pago con Stars que no hayas gastado se puede reembolsar (/paysupport).',
   'terms.one_way': 'Los depósitos son <b>de un solo sentido</b>: entran monedas, sale crédito. Tu saldo está en <b>USD</b>, no se puede retirar, y un depósito en PCN o wPCN no se puede reembolsar.',
 

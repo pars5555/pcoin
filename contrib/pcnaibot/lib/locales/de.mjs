@@ -26,7 +26,10 @@ export default {
   'btn.longer': '⏩ Verlängern',
   'btn.pick_chat': '🧠 Wer antwortet',
   'btn.pick_picture': '🎨 Wer zeichnet',
+  'btn.prices': '💵 Preise',
   'btn.delete_chat': '🗑 Chat löschen',
+  'btn.forget': '🗑 Meine Daten löschen',
+  'btn.forget_yes': '🗑 Ja, löschen',
   'btn.buy_pcn': '🛒 PCN kaufen',
   'btn.explorer': '🔎 Meine Adresse im Explorer',
   'btn.buy_wpcn': '🥞 wPCN auf PancakeSwap kaufen',
@@ -41,6 +44,7 @@ export default {
   'cmd.picture': 'Bild erstellen oder ändern',
   'cmd.video': 'Video erstellen oder ändern',
   'cmd.models': 'KI-Modell wählen',
+  'cmd.prices': 'Preisliste',
   'cmd.chats': 'Deine gespeicherten Chats',
   'cmd.balance': 'Guthaben und letzte Aktivitäten',
   'cmd.topup': 'Guthaben aufladen: Stars, PCN oder wPCN',
@@ -48,6 +52,7 @@ export default {
   'cmd.language': 'Sprache ändern',
   'cmd.help': 'So funktioniert’s',
   'cmd.paysupport': 'Hilfe bei einer Zahlung',
+  'cmd.privacy': 'Was ich speichere und wie du es löschst',
 
   // ---- the bot's page in Telegram, before Start: at most 120 and 512 characters, no tags ----
   'profile.about': 'Eine KI für alles: fragen, schreiben, übersetzen, Bilder und Videos erstellen und ändern. Basis-Chat kostenlos.',
@@ -75,6 +80,15 @@ export default {
   'price.video_change': 'ein {seconds}-Sekunden-Video zu ändern kostet {edit}, es um {more} Sekunden zu verlängern kostet {extend}',
   'price.video_off': 'Videos sind gerade nicht verfügbar',
   'price.sep': '; ',
+  'prices.title': '💵 <b>Preisliste</b>',
+  'prices.video_photo': 'ein {seconds}-Sekunden-Video aus deinem Foto kostet {price}',
+  'prices.pay': 'Der genaue Preis steht immer auf der Karte, bevor du auf {make} tippst. Längere Videos und mehrere Fotos in einem Bild kosten etwas mehr.',
+
+  // ---- /privacy: what is saved, and deleting it (pc.am/privacy says the same, in detail) ----
+  'privacy.text': '🔒 <b>Was ich speichere</b>\n\n• <b>Deine Chats</b>, damit du sie fortsetzen kannst, und was du dir für jedes Bild und Video gewünscht hast.\n• <b>Deine Telegram-ID</b> (eine Zahl), deine Sprache, dein Guthaben und deine Zahlungen. Nicht deinen Namen, nicht deine Telefonnummer.\n• Deine Fotos und Videos bleiben bei Telegram; ich merke mir nur, wie ich sie wiederfinde. Aus einer Sprachnachricht wird Text, die Aufnahme wird nicht gespeichert.\n\nWas du schreibst oder schickst, bekommt der KI-Dienst, der dir antwortet. Wir sagen ihm nicht, wer du bist. Die Betreiber dieses Bots können einen Chat lesen, wenn etwas geprüft werden muss. Schick also nie Passwörter oder die Wiederherstellungswörter einer Wallet.\n\nAlles im Einzelnen: <a href="https://pc.am/privacy/#bot">pc.am/privacy</a>',
+  'privacy.sure': '🗑 <b>Deine Daten löschen?</b>\n\nAlle gespeicherten Chats verschwinden, und alles, was ich über deine Bilder und Videos weiß: Ich kann sie dann nicht mehr ändern oder wiederholen. Was du in diesem Telegram-Chat siehst, bleibt, bis du es in Telegram löschst.\n\nDein Guthaben und deine Zahlungen bleiben. Das lässt sich nicht rückgängig machen.',
+  'privacy.done': '✅ Gelöscht: deine gespeicherten Chats und was ich über deine Bilder und Videos wusste. Dein Guthaben ist noch da.',
+  'privacy.busy': 'Für dich wird gerade noch etwas erstellt, deshalb wurde nichts gelöscht. Versuch es noch einmal, wenn es angekommen ist.',
 
   // ---- /help ----
   'help.title': '<b>So benutzt du diesen Bot</b>',
@@ -113,6 +127,7 @@ export default {
   'help.know_2': '• Deine Bilder und Videos behalten ihre Nummern, in jedem Chat.',
   'help.know_3': '• <b>{language}</b> ändert die Sprache meiner Menüs und Nachrichten. Schreiben kannst du mir in jeder Sprache.',
   'help.know_4': '• Probleme mit einer Zahlung: /paysupport.',
+  'help.know_5': '• Was ich über dich speichere und wie du es löschst: /privacy.',
   'terms.studio': 'Dein Guthaben gilt nur für diesen Bot und wird in USD geführt. Es kann nicht ausgezahlt werden. PCN- und wPCN-Einzahlungen sind endgültig; eine Stars-Zahlung, die du noch nicht ausgegeben hast, kann erstattet werden (/paysupport).',
   'terms.one_way': 'Einzahlungen sind eine <b>Einbahnstraße</b>: Du zahlst Coins ein und bekommst Guthaben. Dein Guthaben wird in <b>USD</b> geführt, kann nicht ausgezahlt werden, und eine PCN- oder wPCN-Einzahlung kann nicht erstattet werden.',
 

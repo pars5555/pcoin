@@ -22,6 +22,13 @@ const PROGRAM = `Here is the page:\n\n\`\`\`html index.html\n${PAGE}\n\`\`\`\n\n
 // How many lines of that page stand in the messages.
 const linesIn = (texts) => texts.join('\n').split('One more line of the page.').length - 1;
 
+// The user goes back to the chat they are in. Returns where to listen from.
+async function opened(s) {
+  const from = s.said.length;
+  await s.tap(7, `ch:${s.chatOf()}`);
+  return from;
+}
+
 describe('bot.mjs, answers', { ...SKIP, concurrency: 4 }, () => {
   it('a long program comes as a file to save, after the words; the saved chat has all of it', async (t) => {
     const s = await scene(t);
@@ -31,6 +38,24 @@ describe('bot.mjs, answers', { ...SKIP, concurrency: 4 }, () => {
     assert.deepEqual([doc.file.name, doc.file.bytes.toString()], ['index.html', PAGE]);
     assert.deepEqual(s.heard(7, from), ['Here is the page:\n\n📄 <b>index.html</b>\n\nOpen it in a browser.', doc.text]);
     assert.equal((await s.kept(2))[1], PROGRAM);
+  });
+
+  it('asked what is saved, or to delete it: the bot\'s own text, with the button that deletes', async (t) => {
+    const s = await scene(t);
+    const own = await s.gets(7, EN['privacy.text'], s.write(7, '/privacy'));
+    for (const answer of ['SCREEN-2', '`/privacy`', 'You can see and delete it here: SCREEN-2']) {
+      s.reply = () => says(answer);
+      const shown = await s.gets(7, EN['privacy.text'], s.write(7, 'do you save my messages?'));
+      assert.equal(shown.text, answer.startsWith('You') ? `You can see and delete it here: /privacy\n\n${own.text}` : own.text);
+      assert.deepEqual(buttonsOf(shown).map((b) => b.callback_data), ['nav:forget', 'nav:start']);
+    }
+    assert.match(s.asked.at(-1).system, /write only SCREEN-2 as your whole answer/);
+    // In a longer answer the code becomes the command, to be tapped; the same above a card.
+    const long = 'A program that sorts names. '.repeat(8);
+    s.reply = () => says(`${long}See also SCREEN-2`);
+    assert.equal(await s.hears(7, 'See also', s.write(7, 'write a program')), `${long}See also /privacy`);
+    s.reply = () => proposes(APPLE, 'All prices: SCREEN-1');
+    assert.equal(await s.hears(7, 'All prices', s.write(7, 'an apple, and what does it cost?')), 'All prices: /prices');
   });
 
   it('a file that Telegram refuses comes as text; one that may have arrived does not come twice', async (t) => {
@@ -44,6 +69,43 @@ describe('bot.mjs, answers', { ...SKIP, concurrency: 4 }, () => {
     s.reply = null;
     await s.hears(8, 'Copilot heard: Thank you', s.write(8, 'Thank you'));
     assert.equal(linesIn(s.heard(8)), 0);
+  });
+
+  it('the price list: written by the bot, for /prices and for the question in the chat', async (t) => {
+    const s = await scene(t);
+    const list = await s.gets(7, EN['prices.title'], s.write(7, '/prices'));
+    inOrder(list.text, [EN['help.chat_title'], '🆓 <b>Copilot Auto</b> — free', '💎 <b>Claude Opus 5.6</b> — about $0.0087 a message', EN['models.note'],
+      EN['help.pic_title'], '<b>Grok Imagine</b> — $0.27 a picture, $0.30 to change one.', '<b>Qwen Image 3.0 Pro</b> — $0.144 a picture',
+      EN['help.vid_title'], '• A 5-second video costs $2.52', '• A 5-second video from your photo costs $', '• Changing a 5-second video costs $3.30, adding 6 seconds costs $3.90',
+      'before you press ✅ Make it']);
+    assert.ok(!/undefined|NaN|\{\w+\}/.test(list.text), list.text);
+    assert.deepEqual(buttonsOf(list).map((b) => b.callback_data), ['nav:topup', 'nav:models', 'nav:start']);
+    const again = s.said.length;
+    await s.tap(7, 'nav:prices');
+    assert.equal((await s.gets(7, EN['prices.title'], again)).text, list.text);
+
+    // In the chat the model writes only a code, so every figure is the bot's own.
+    const answers = ['SCREEN-1', '**/prices**', 'ԷԿՐԱՆ-1', 'Here is the list: SCREEN-1'];
+    for (const answer of answers) {
+      s.reply = () => says(answer);
+      const shown = await s.gets(7, EN['prices.title'], s.write(7, 'what is price list'));
+      assert.equal(shown.text, answer.startsWith('Here') ? `Here is the list: /prices\n\n${list.text}` : list.text);
+      assert.deepEqual(buttonsOf(shown), buttonsOf(list));
+    }
+    assert.deepEqual((await s.kept(8)).filter((_, i) => i % 2), ['SCREEN-1', 'SCREEN-1', 'SCREEN-1', 'Here is the list: SCREEN-1']);
+    // Gone back to, the chat shows a command to tap, never the code.
+    assert.match(await s.hears(7, 'This is where we stopped', await opened(s)), /Here is the list: \/prices$/);
+    // What it was told: the figures for a question about one price, and when to point to the list.
+    const { system } = s.asked.at(-1);
+    assert.match(system, /write only SCREEN-1 as your whole answer/);
+    assert.match(system, /changing a video costs \$0\.66 per second of it/);
+    assert.match(system, /Qwen Image 3\.0 Pro \(\$0\.144 a picture, \$[\d.]+ to change one\)/);
+    assert.match(system, /Every answer comes in writing, never as a voice message/);
+    // Another command of ours is only a word, and an answer with a figure of its own is left as it is.
+    s.reply = () => says('/topup');
+    assert.equal(await s.hears(7, '/topup', s.write(7, 'where do I pay?')), '/topup');
+    s.reply = () => says('A picture costs $0.27. More under /prices');
+    assert.equal(await s.hears(7, 'More under', s.write(7, 'how much is a picture?')), 'A picture costs $0.27. More under /prices');
   });
 
   it('an answer that was cut at its greatest length stays text, its program too, and is paid', async (t) => {

@@ -26,7 +26,10 @@ export default {
   'btn.longer': '⏩ Make it longer',
   'btn.pick_chat': '🧠 Who answers',
   'btn.pick_picture': '🎨 Who draws',
+  'btn.prices': '💵 Prices',
   'btn.delete_chat': '🗑 Delete a chat',
+  'btn.forget': '🗑 Delete my data',
+  'btn.forget_yes': '🗑 Yes, delete it',
   'btn.buy_pcn': '🛒 Buy PCN',
   'btn.explorer': '🔎 My address on the explorer',
   'btn.buy_wpcn': '🥞 Buy wPCN on PancakeSwap',
@@ -41,6 +44,7 @@ export default {
   'cmd.picture': 'Make or change a picture',
   'cmd.video': 'Make or change a video',
   'cmd.models': 'Choose the AI model',
+  'cmd.prices': 'Price list',
   'cmd.chats': 'Your saved chats',
   'cmd.balance': 'Balance and recent activity',
   'cmd.topup': 'Add credit: Stars, PCN or wPCN',
@@ -48,6 +52,7 @@ export default {
   'cmd.language': 'Change the language',
   'cmd.help': 'How it works',
   'cmd.paysupport': 'Help with a payment',
+  'cmd.privacy': 'What I save, and how to delete it',
 
   // ---- the bot's page in Telegram, before Start: at most 120 and 512 characters, no tags ----
   'profile.about': 'An AI for everything: ask, write, translate, make and change pictures and videos. The basic chat is free.',
@@ -75,6 +80,15 @@ export default {
   'price.video_change': 'changing a {seconds}-second video costs {edit}, adding {more} seconds costs {extend}',
   'price.video_off': 'videos are unavailable',
   'price.sep': '; ',
+  'prices.title': '💵 <b>Price list</b>',
+  'prices.video_photo': 'a {seconds}-second video from your photo costs {price}',
+  'prices.pay': 'The exact price always stands on the card before you press {make}. Longer videos, and several photos in one picture, cost a little more.',
+
+  // ---- /privacy: what is saved, and deleting it (pc.am/privacy says the same, in detail) ----
+  'privacy.text': '🔒 <b>What I save</b>\n\n• <b>Your chats</b>, so that you can go on with them, and what you asked for in each picture and video.\n• <b>Your Telegram ID</b> (a number), your language, your balance and your payments. Not your name, not your phone number.\n• Your photos and videos stay in Telegram; I only keep the way to find them again. A voice message becomes text, the recording is not kept.\n\nWhat you write or send goes to the AI service that answers you. We do not tell it who you are. The people who run this bot can read a chat when something has to be checked, so never send passwords or the recovery words of a wallet.\n\nAll the details: <a href="https://pc.am/privacy/#bot">pc.am/privacy</a>',
+  'privacy.sure': '🗑 <b>Delete your data?</b>\n\nAll your saved chats go, and everything I know about your pictures and videos: I can then no longer change them or make them again. What you see in this Telegram chat stays until you delete it in Telegram.\n\nYour balance and your payments stay. This cannot be undone.',
+  'privacy.done': '✅ Deleted: your saved chats, and what I knew about your pictures and videos. Your balance is still there.',
+  'privacy.busy': 'Something is still being made for you, so nothing was deleted. Please try again when it has arrived.',
 
   // ---- /help ----
   'help.title': '<b>How to use this bot</b>',
@@ -113,6 +127,7 @@ export default {
   'help.know_2': '• Your pictures and videos keep their numbers, in every chat.',
   'help.know_3': '• <b>{language}</b> changes the language of my menus and messages. You can write to me in any language.',
   'help.know_4': '• Problems with a payment: /paysupport.',
+  'help.know_5': '• What I save about you, and how to delete it: /privacy.',
   'terms.studio': 'Your balance is credit for this bot, in USD. It cannot be withdrawn. PCN and wPCN deposits are final; a Stars payment you have not spent can be refunded (/paysupport).',
   'terms.one_way': 'Deposits are <b>one-way</b>: coins in, credit out. Your balance is held in <b>USD</b>, cannot be withdrawn, and a PCN or wPCN deposit cannot be refunded.',
 

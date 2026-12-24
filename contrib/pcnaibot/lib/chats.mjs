@@ -130,6 +130,32 @@ export function openChat(db, chatId, id) {
   return { id, title: r.title ?? titleOf(history), last: normalizeHistory(history, 2) };
 }
 
+// 🗑 "Delete my data" (/privacy): every chat goes, and of each picture and video what it was asked for and the way to find
+// it again. Amounts, models and times stay: those are the books. Returns the messages of the cards that were still
+// open, or null when nothing was deleted: something is being made or has not arrived yet. It is paid for, and its
+// words are needed until then.
+export function forgetUser(db, chatId, now = nowSec()) {
+  return immediate(db, () => {
+    if (db.prepare("SELECT 1 FROM media_jobs WHERE chat_id = ? AND state = 'running'").get(chatId)
+      || db.prepare("SELECT 1 FROM items WHERE chat_id = ? AND kind <> 'upload' AND delivered_at IS NULL AND outcome IS NULL").get(chatId)) return null;
+    const cards = db.prepare("SELECT message_id id FROM proposals WHERE chat_id = ? AND state = 'open' AND message_id IS NOT NULL").all(chatId);
+    db.prepare('UPDATE users SET current_chat = NULL WHERE chat_id = ?').run(chatId);
+    db.prepare('DELETE FROM chats WHERE chat_id = ?').run(chatId);
+    db.prepare('DELETE FROM conversations WHERE chat_id = ?').run(chatId);
+    // From the chats of before 2026-09-26: the names of the files made in them.
+    db.prepare('DELETE FROM agent_files WHERE session_id IN (SELECT session_id FROM agent_sessions WHERE chat_id = ?)').run(chatId);
+    db.prepare('DELETE FROM agent_sessions WHERE chat_id = ?').run(chatId);
+    db.prepare("UPDATE proposals SET state = 'cancelled', decided_at = ? WHERE chat_id = ? AND state = 'open'").run(now, chatId);
+    db.prepare("UPDATE proposals SET prompt = '', summary = '' WHERE chat_id = ?").run(chatId);
+    db.prepare(`UPDATE items SET summary = NULL, prompt = NULL, tg_file_id = NULL, tg_message_id = NULL, result_url = NULL, forgotten_at = ?
+      WHERE chat_id = ? AND forgotten_at IS NULL`).run(now, chatId);
+    // Why something failed can quote what was asked for.
+    db.prepare('UPDATE media_jobs SET error = NULL, result_url = NULL WHERE chat_id = ?').run(chatId);
+    db.prepare("UPDATE reservations SET note = NULL WHERE chat_id = ? AND state = 'released'").run(chatId);
+    return { cards: cards.map((c) => c.id) };
+  });
+}
+
 // Deleted means deleted: `conversations` still holds what each user said before chats had a table of their
 // own (migration 020 copied it), so that copy goes too.
 export function deleteChat(db, chatId, id) {

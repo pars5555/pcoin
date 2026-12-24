@@ -215,6 +215,11 @@ conversation lives in our own database and goes on after a restart, after a week
 kept per user, 200 messages each. Pictures and videos belong to the user, not to a chat. `conversations`, the
 table from before, is not read any more; deleting a chat empties the user's old copy there too.
 
+**What is saved** is told by `/privacy`, and in detail on <https://pc.am/privacy/#bot>: change both when something new
+is saved. Its button deletes every chat and empties what each picture and video was asked for, its Telegram file id
+and its address (`forgetUser` in `lib/chats.mjs`); balance, payments and the amounts of each job stay. Refused while
+something is being made or has not arrived. Backups keep what they already hold until they are too old.
+
 ## Pictures and videos
 
 * **A card first.** The assistant calls `propose`; the bot checks the request, prices it from OonaCode's
@@ -639,8 +644,8 @@ config and every request sent to localhost. `wpcn-e2e.test.mjs` starts the real
 
 * **Leftovers of the retired chat product**: the `agent_sessions`, `agent_files` and
   `model_prices` tables are unused since 2026-09-26, `conversations` since 2026-12-23; drop them in a later
-  migration, once a rollback to the image from before 020 is no longer wanted. `deleteChat` (`lib/chats.mjs`)
-  still empties the user's row in `conversations`: that line has to go in the same change, or no chat can be
+  migration, once a rollback to the image from before 020 is no longer wanted. `deleteChat` and `forgetUser`
+  (`lib/chats.mjs`) still empty the user's rows in them: those lines have to go in the same change, or nothing can be
   deleted any more.
 
 ---

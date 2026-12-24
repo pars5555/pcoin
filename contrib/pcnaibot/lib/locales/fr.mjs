@@ -27,7 +27,10 @@ export default {
   'btn.longer': '⏩ Rallonger',
   'btn.pick_chat': '🧠 Qui répond',
   'btn.pick_picture': '🎨 Qui dessine',
+  'btn.prices': '💵 Prix',
   'btn.delete_chat': '🗑 Supprimer une discussion',
+  'btn.forget': '🗑 Supprimer mes données',
+  'btn.forget_yes': '🗑 Oui, supprimer',
   'btn.buy_pcn': '🛒 Acheter des PCN',
   'btn.explorer': '🔎 Mon adresse sur l’explorateur',
   'btn.buy_wpcn': '🥞 Acheter des wPCN sur PancakeSwap',
@@ -42,6 +45,7 @@ export default {
   'cmd.picture': 'Créer ou modifier une image',
   'cmd.video': 'Créer ou modifier une vidéo',
   'cmd.models': 'Choisir le modèle d’IA',
+  'cmd.prices': 'Liste des prix',
   'cmd.chats': 'Vos discussions enregistrées',
   'cmd.balance': 'Solde et activité récente',
   'cmd.topup': 'Ajouter du crédit : Stars, PCN ou wPCN',
@@ -49,6 +53,7 @@ export default {
   'cmd.language': 'Changer de langue',
   'cmd.help': 'Comment ça marche',
   'cmd.paysupport': 'Aide pour un paiement',
+  'cmd.privacy': 'Ce que je garde et comment le supprimer',
 
   // ---- the bot's page in Telegram, before Start: at most 120 and 512 characters, no tags ----
   'profile.about': 'Une IA pour tout : questions, textes, traductions, images et vidéos à créer ou modifier. Discussion de base gratuite.',
@@ -76,6 +81,15 @@ export default {
   'price.video_change': 'modifier une vidéo de {seconds} secondes coûte {edit}, la rallonger de {more} secondes coûte {extend}',
   'price.video_off': 'les vidéos sont indisponibles pour le moment',
   'price.sep': ' ; ',
+  'prices.title': '💵 <b>Liste des prix</b>',
+  'prices.video_photo': 'une vidéo de {seconds} secondes à partir de votre photo coûte {price}',
+  'prices.pay': 'Le prix exact figure toujours sur la carte avant que vous n’appuyiez sur {make}. Les vidéos plus longues et plusieurs photos réunies dans une image coûtent un peu plus.',
+
+  // ---- /privacy: what is saved, and deleting it (pc.am/privacy says the same, in detail) ----
+  'privacy.text': '🔒 <b>Ce que je garde</b>\n\n• <b>Vos discussions</b>, pour que vous puissiez les reprendre, et ce que vous avez demandé pour chaque image et chaque vidéo.\n• <b>Votre identifiant Telegram</b> (un nombre), votre langue, votre solde et vos paiements. Ni votre nom, ni votre numéro de téléphone.\n• Vos photos et vos vidéos restent chez Telegram ; je garde seulement de quoi les retrouver. Un message vocal devient du texte, l’enregistrement n’est pas conservé.\n\nCe que vous écrivez ou envoyez parvient au service d’IA qui vous répond. Nous ne lui disons pas qui vous êtes. Les personnes qui gèrent ce bot peuvent lire une discussion quand il faut vérifier quelque chose : n’envoyez donc jamais de mots de passe ni les mots de récupération d’un portefeuille.\n\nTous les détails : <a href="https://pc.am/privacy/#bot">pc.am/privacy</a>',
+  'privacy.sure': '🗑 <b>Supprimer vos données ?</b>\n\nToutes vos discussions enregistrées disparaissent, ainsi que tout ce que je sais de vos images et de vos vidéos : je ne pourrai plus les modifier ni les refaire. Ce que vous voyez dans cette conversation Telegram reste tant que vous ne l’effacez pas dans Telegram.\n\nVotre solde et vos paiements restent. C’est irréversible.',
+  'privacy.done': '✅ Supprimé : vos discussions enregistrées et ce que je savais de vos images et de vos vidéos. Votre solde est toujours là.',
+  'privacy.busy': 'Quelque chose est encore en cours de création pour vous : rien n’a donc été supprimé. Réessayez quand vous l’aurez reçu.',
 
   // ---- /help ----
   'help.title': '<b>Comment utiliser ce bot</b>',
@@ -114,6 +128,7 @@ export default {
   'help.know_2': '• Vos images et vos vidéos gardent leur numéro, dans toutes les discussions.',
   'help.know_3': '• <b>{language}</b> change la langue de mes menus et de mes messages. Vous pouvez m’écrire dans n’importe quelle langue.',
   'help.know_4': '• Un problème avec un paiement : /paysupport.',
+  'help.know_5': '• Ce que je garde sur vous et comment le supprimer : /privacy.',
   'terms.studio': 'Votre solde est un crédit pour ce bot, en USD. Il ne peut pas être retiré. Les dépôts en PCN et wPCN sont définitifs ; un paiement en Stars que vous n’avez pas dépensé peut être remboursé (/paysupport).',
   'terms.one_way': 'Les dépôts sont <b>à sens unique</b> : vous envoyez des cryptomonnaies, vous recevez du crédit. Votre solde est libellé en <b>USD</b>, ne peut pas être retiré, et un dépôt en PCN ou wPCN ne peut pas être remboursé.',
 

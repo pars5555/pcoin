@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 
 import {
   chatTurn, buildRequest, validateProposal, chatGate, claimsACard, picturesToSee, recentItems, itemLine,
-  systemPrompt, priceFacts, priceLines, testChatModel, PROPOSE_TOOL, dominantScript, languageProblem, DEFAULT_CHAT_PROMPT, SAFETY_RULES,
+  systemPrompt, priceFacts, priceLines, testChatModel, PROPOSE_TOOL, dominantScript, languageProblem, DEFAULT_CHAT_PROMPT, SAFETY_RULES, readable, screenIn,
 } from '../lib/studio.mjs';
 import { appendHistory, currentChat, newChat, noteFor, quoted } from '../lib/chats.mjs';
 import { settingsProblems, DEFAULT_SETTINGS, getSettings, saveSettings } from '../lib/settings.mjs';
@@ -930,6 +930,9 @@ test('the limits for changing a clip are told from the live offer', () => {
 test('prices: whole, to the hundredth of a cent, and a line only for what is on sale', () => {
   assert.deepEqual(priceFacts(LIVE_OFFER, SETTINGS, MARGIN_E6).change, { seconds: 5, edit: '$0.144', more: 6, extend: '$0.1692' });
   assert.equal(priceLines(OFFER, SETTINGS, MARGIN_E6).length, 3);
+  // A clip has any length: the model gets the price of a second as well, and never writes the list itself.
+  const told = systemPrompt({ prices: ['a picture costs $1'] });
+  assert.match(told, /PRICES: a picture costs \$1\. A question about one price is answered in words[^\n]*\nAsked for the prices in general[^\n]*write only SCREEN-1 as your whole answer/);
   const off = { ...SETTINGS, videoEditModel: '' };
   assert.equal(priceFacts(OFFER, off, MARGIN_E6).change, null);
   assert.equal(priceLines(OFFER, off, MARGIN_E6).length, 2);
@@ -1099,4 +1102,15 @@ test('multi-fallback priority chain walks #1 -> #2 -> #3 on did-not-run errors a
     assert.equal(bad.length, 1);
     assert.match(bad[0], /retired-model/);
   }
+});
+
+test('the code of a screen: known alone in any alphabet and in a short sentence, and not in what is an answer', () => {
+  const shows = (text) => { const r = screenIn(text); return r && `${r.which}${r.alone ? '' : ' +'}`; };
+  for (const [text, which] of [
+    ['SCREEN-1', 'prices'], ['SCREEN-2', 'privacy'], ['`SCREEN-1`', 'prices'], ['**SCREEN-2**.', 'privacy'], [' ЭКРАН-2\n', 'privacy'], ['شاشة-٢', 'privacy'], ['صفحه-۱', 'prices'], ['SCREEN – 1', 'prices'],
+    ['/prices', 'prices'], ['/privacy', 'privacy'], ['Here it is: SCREEN-1', 'prices +'], ['All of it: `/privacy`', 'privacy +'],
+    ['/հարցը գների մասին է/Ձեր պատասխան`SCREEN-1 📋', 'prices'], ['/question/ SCREEN-2', 'privacy'], ['SCREEN-1 📋', 'prices'], ['`SCREEN-2` tells you all', 'privacy +'],
+    ['Screen 1', null], ['SCREEN-3', null], ['1', null], ['COVID-19', null], ['A picture costs $0.27. More: SCREEN-1', null], ['/topup', null], [`${'x'.repeat(170)} SCREEN-1`, null], ['', null],
+  ]) assert.equal(shows(text), which, text);
+  assert.equal(readable('See SCREEN-1 or SCREEN-2, not SCREEN-12'), 'See /prices or /privacy, not SCREEN-12');
 });

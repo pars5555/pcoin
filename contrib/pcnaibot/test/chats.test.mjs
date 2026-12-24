@@ -11,10 +11,13 @@ import { readFileSync } from 'node:fs';
 
 import {
   HISTORY_MAX, HISTORY_MAX_CHARS, KEPT_CHATS, NOTE, normalizeHistory, currentChat, loadHistory, titleOf, quoted, ownWords, appendHistory, noteFor,
-  newChat, listChats, openChat, deleteChat,
+  newChat, listChats, openChat, deleteChat, forgetUser,
 } from '../lib/chats.mjs';
 import { immediate } from '../lib/db.mjs';
-import { freshDb } from './fixtures.mjs';
+import { reconcile } from '../lib/deposits.mjs';
+import { createProposal } from '../lib/jobs.mjs';
+import { ownItem, recentItems } from '../lib/studio.mjs';
+import { addItem, freshDb, imageSpec, paidVideo, PICTURE, user as account } from './fixtures.mjs';
 
 const user = (content) => ({ role: 'user', content });
 const bot = (content) => ({ role: 'assistant', content });
@@ -242,6 +245,60 @@ test('deleting a chat: gone at once; deleting the current one leaves a fresh sta
   assert.equal(current(db), null);
   assert.deepEqual(loadHistory(db, 7), []);
   assert.equal(count(db), 1);
+});
+
+// Every text column of the database, joined: what is not in it is not kept.
+const allText = (db) => db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()
+  .flatMap(({ name }) => db.prepare(`SELECT * FROM "${name}"`).all()).flatMap((r) => Object.values(r)).filter((v) => typeof v === 'string').join('\n');
+
+test('"Delete my data": nothing this user wrote or asked for is left anywhere; the books and everybody else stay', () => {
+  const db = freshDb({ chats: [7, 8] });
+  const secret = 'purple walrus';
+  for (const who of [7, 8]) {
+    const mark = who === 7 ? secret : 'green heron';
+    chatAt(db, `${mark} one`, 100, who);
+    currentChat(db, who);
+    appendHistory(db, who, [user(`${mark} two`), bot(`${mark} it is`)]);
+    db.prepare('INSERT INTO conversations (chat_id, history, updated_at) VALUES (?,?,1)').run(who, JSON.stringify([user(mark)]));
+    db.prepare("INSERT INTO agent_sessions (chat_id, session_id, model, created_at, last_used_at) VALUES (?,?,'m',1,1)").run(who, `s${who}`);
+    db.prepare("INSERT INTO agent_files (session_id, name, origin) VALUES (?,?,'produced')").run(`s${who}`, `${mark}.png`);
+    const { proposal } = createProposal(db, who, imageSpec({ prompt: mark, summary: mark }), { priceMicro: 270_000n, apiModel: PICTURE });
+    db.prepare('UPDATE proposals SET message_id = 55 WHERE id = ?').run(proposal.id);
+    addItem(db, { chatId: who, summary: mark, fileId: `${mark} file`, messageId: 500, url: `https://x.example/${mark}` });
+    const clip = paidVideo(db, { chatId: who });
+    db.prepare('UPDATE items SET prompt = ? WHERE id = ?').run(mark, clip);
+    db.prepare("UPDATE media_jobs SET error = ? WHERE chat_id = ?").run(`refused: ${mark}`, who);
+    db.prepare("INSERT INTO reservations (chat_id, req_key, model, micro_usd, state, created_at, note) VALUES (?,?,'m',1,'released',1,?)").run(who, `r${who}`, `media: ${mark}`);
+  }
+  const before = account(db);
+  const others = allText(db).split('green heron').length;
+  assert.deepEqual(forgetUser(db, 7), { cards: [55] });
+  assert.ok(!allText(db).includes(secret));
+  assert.equal(allText(db).split('green heron').length, others, 'the other user has lost something');
+  assert.deepEqual([listChats(db, 7), current(db), recentItems(db, 7), account(db)], [[], null, [], before]);
+  assert.equal(reconcile(db).ok, true);
+  const { id } = db.prepare('SELECT id FROM items WHERE chat_id = 7').get();
+  assert.equal(ownItem(db, 7, id), null, 'an old number still opens it');
+  assert.deepEqual(db.prepare('SELECT state FROM proposals WHERE chat_id = 7').all(), [{ state: 'cancelled' }]);
+  assert.deepEqual(forgetUser(db, 7), { cards: [] }, 'a second tap');
+  // The same photo, seen again: it is theirs once more, under a new number.
+  assert.notEqual(addItem(db, { messageId: 500, fileId: 'again' }), id);
+});
+
+test('"Delete my data" waits while something is being made or has not arrived', () => {
+  const db = freshDb();
+  const chat = chatAt(db, 'my words', 100);
+  const item = paidVideo(db);
+  const stays = () => { assert.equal(forgetUser(db, 7), null); assert.equal(listChats(db, 7)[0].id, chat); assert.ok(ownItem(db, 7, item)); };
+  db.prepare("UPDATE media_jobs SET state = 'running'").run();
+  stays();
+  db.prepare("UPDATE media_jobs SET state = 'done'").run();
+  db.prepare('UPDATE items SET delivered_at = NULL').run();
+  stays();
+  // Given up and refunded: nothing is on its way any more.
+  db.prepare("UPDATE items SET outcome = 'refunded'").run();
+  assert.deepEqual(forgetUser(db, 7), { cards: [] });
+  assert.equal(count(db), 0);
 });
 
 test('a history that cannot be read is an empty one, not a crash', () => {

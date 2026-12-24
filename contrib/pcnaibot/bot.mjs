@@ -50,9 +50,9 @@ import {
   extractChatModels, paidChoices, freeModelName, modelName, seesPictures, answerBudget, usageMicro, typicalMicro, smallMoney,
   MAX_ANSWER_TOKENS, FREE_ANSWER_TOKENS,
 } from './lib/chat-models.mjs';
-import { currentChat, appendHistory, loadHistory, noteFor, newChat, listChats, openChat, deleteChat, quoted } from './lib/chats.mjs';
+import { currentChat, appendHistory, loadHistory, noteFor, newChat, listChats, openChat, deleteChat, forgetUser, quoted } from './lib/chats.mjs';
 import {
-  chatTurn, chatGate, testChatModel, priceLines, priceFacts, buildRequest, picturesToSee, validateProposal, ownItem, idsIn, DEFAULT_CHAT_PROMPT,
+  chatTurn, chatGate, testChatModel, priceLines, priceFacts, buildRequest, picturesToSee, validateProposal, ownItem, idsIn, DEFAULT_CHAT_PROMPT, readable, screenCode, screenIn,
 } from './lib/studio.mjs';
 import { recordingOf, listen, speechHealth, VOICE_MAX_MINUTES, VOICE_MAX_MB } from './lib/voice.mjs';
 import { EXAMPLES, GO_ON } from './lib/examples.mjs';
@@ -102,16 +102,16 @@ function botFacts(s, L = 'en') {
   const m = marginE6();
   const b = buttonNames(L);
   const paid = paidChoices(catalog, s).map((p) => `${p.name} about ${smallMoney(typicalMicro(p.price, m))}`);
-  const drawers = mediaChoices(offer, 'image').map((id) => MEDIA_MODELS[id].name);
+  const drawers = pictureRows(offer, m).map((r) => `${r.name} (${r.price} a picture${r.edit ? `, ${r.edit} to change one` : ''})`);
   const on = priceFacts(offer, s, m);
   const examples = [on.picture ? b.picture : null, on.video ? b.video : null].filter(Boolean).join(' or ');
   const under = [offer[s.videoModel]?.i2v ? `${b.animate} under a picture` : null, on.change ? `${b.longer} under a video` : null, `${b.again} and ${b.original} under both (24 hours)`];
   const facts = [
     `Buttons under the text field: ${QUICK_ROWS.flat().map((k) => t(L, `kb.${k}`)).join(' | ')}. The same as commands: /picture /video /new /chats /models /balance /topup /help. `
-      + 'And /invite gives a personal invite link, /language changes the language of the menus.',
+      + 'And /prices shows the whole price list, /invite gives a personal invite link, /language changes the language of the menus.',
     `A picture or video begins when the user writes or says what they want, sends a photo to be changed${examples ? `, or taps an example under ${examples}` : ''}. `
       + `Buttons under a finished one: ${under.filter(Boolean).join(', ')}.`,
-    `Voice messages of up to ${VOICE_MAX_MINUTES} minutes are written down free of charge and answered like text. A long piece of code arrives as a file. PDF and other files cannot be opened.`,
+    `Voice messages of up to ${VOICE_MAX_MINUTES} minutes are understood, free of charge. Every answer comes in writing, never as a voice message. A long piece of code arrives as a file. PDF and other files cannot be opened.`,
     `Who answers in the chat: ${freeModelName(catalog, s)} is free.`
       + (paid.length ? ` Under ${b.models} or /models the user can choose a stronger model, paid by use. What a typical message costs: ${paid.join(', ')}. A long text or a long chat costs more, and every paid answer shows its price.` : ''),
     drawers.length ? `Who makes the pictures: ${drawers.join(', ')} — the user chooses under /models too; now it is ${MEDIA_MODELS[s.pictureModel]?.name ?? s.pictureModel}.` : null,
@@ -129,6 +129,8 @@ function botFacts(s, L = 'en') {
       ? `When an invited NEW user tops up at least $${Number(s.inviteMinTopupUsd)} and after that a video of theirs is delivered (one made before the top-up does not count)`
       : "When an invited NEW user's first video is delivered"}, the inviter gets $${Number(s.inviteRewardUsd)} on their balance.`);
   }
+  facts.push("Saved under the user's Telegram ID, without their name: their chats, what pictures and videos were asked for, balance and payments. "
+    + 'What they write or send goes to the AI service that answers, which is not told who they are. The people who run the bot can read a chat when something has to be checked.');
   facts.push('Anything about a payment problem: send a message starting with SUPPORT and it goes to the people who run the bot.');
   return facts;
 }
@@ -455,6 +457,7 @@ function quickAction(text) {
   if (/^(🧠|🎨|🎬) Model:/u.test(text)) return 'models';
   return QUICK_BY_LABEL.get(text) ?? null;
 }
+const pricesButton = (L) => ({ text: t(L, 'btn.prices'), callback_data: 'nav:prices' });
 const backKeyboard = (L) => ({ inline_keyboard: [[{ text: t(L, 'btn.menu'), callback_data: 'nav:start' }]] });
 
 const balanceLabel = (micro) => `$${escapeHtml(trimZeros(microUsdToString(micro, 4)))}`;
@@ -490,7 +493,7 @@ function startScreen(u, fresh = null) {
   if (paidChoices(catalog, s).length) lines.push(t(L, 'start.models', { free: escapeHtml(freeModelName(catalog, s)), ...names }));
   // {picture} and {video} are prices here, not the two buttons.
   lines.push('', picture && video
-    ? t(L, 'start.prices', { ...names, picture: picture.price, seconds: video.seconds, video: video.price })
+    ? `${t(L, 'start.prices', { ...names, picture: picture.price, seconds: video.seconds, video: video.price })} /prices`
     : t(L, 'start.now', { prices: pricesNow(L, s) }));
   if (invitesRun(s)) lines.push('', t(L, 'start.invite', { reward: dollars(s.inviteRewardUsd) }));
   lines.push('', t(L, 'start.balance', { balance: balanceLabel(u.balance_micro_usd), ...names }));
@@ -534,9 +537,9 @@ function helpScreen(u) {
   }
   lines.push(
     '',
-    t(L, 'help.know_title'), t(L, 'help.know_2', names), t(L, 'help.know_3', names), t(L, 'help.know_4'),
+    t(L, 'help.know_title'), t(L, 'help.know_2', names), t(L, 'help.know_3', names), t(L, 'help.know_4'), t(L, 'help.know_5'),
     '',
-    t(L, 'start.now', { prices: pricesNow(L, s) }),
+    `${t(L, 'start.now', { prices: pricesNow(L, s) })} /prices`,
     '',
     `<i>${t(L, 'terms.studio')}</i>`,
   );
@@ -634,23 +637,27 @@ function canPay(u, pick, ctx) {
   return answerBudget({ body, price: pick.price, marginE6: deps.marginE6, balanceMicro: deps.balanceMicro }) !== null;
 }
 
+// Who answers in the chat and what a message costs, a line each: the free model, then the paid ones.
+function chatRows(L, s, catalog) {
+  const noPhotos = (name, sees) => (sees ? name : `${name} · ${t(L, 'models.no_photos')}`);
+  // Nothing is said about the photos of a free model that is not in the list now.
+  const freeSees = seesPictures(catalog, s.chatModel) || !catalog.some((x) => x.id === s.chatModel);
+  const m = marginE6();
+  return [
+    noPhotos(t(L, 'models.free', { name: escapeHtml(freeModelName(catalog, s)) }), freeSees),
+    ...menuModels(s, catalog).map((p) => noPhotos(t(L, 'models.paid', { name: escapeHtml(p.name), price: escapeHtml(smallMoney(typicalMicro(p.price, m))) }), p.vision)),
+  ];
+}
+
 function modelsScreen(u) {
   const L = langOfUser(u);
   const offer = currentOffer();
   const catalog = chatCatalog();
   const s = settingsFor(u, offer, settings());
-  const m = marginE6();
   const pick = pickOf(u, s, catalog);
   const free = freeModelName(catalog, s);
-  const noPhotos = (name, sees) => (sees ? name : `${name} · ${t(L, 'models.no_photos')}`);
   const paid = menuModels(s, catalog);
-  // Nothing is said about the photos of a free model that is not in the list now.
-  const freeSees = seesPictures(catalog, s.chatModel) || !catalog.some((x) => x.id === s.chatModel);
-  const lines = [
-    t(L, 'models.title'), t(L, 'models.now', { name: escapeHtml(pick?.name ?? free) }), '',
-    noPhotos(t(L, 'models.free', { name: escapeHtml(free) }), freeSees),
-    ...paid.map((p) => noPhotos(t(L, 'models.paid', { name: escapeHtml(p.name), price: escapeHtml(smallMoney(typicalMicro(p.price, m))) }), p.vision)),
-  ];
+  const lines = [t(L, 'models.title'), t(L, 'models.now', { name: escapeHtml(pick?.name ?? free) }), '', ...chatRows(L, s, catalog)];
   if (paid.length) lines.push('', t(L, 'models.note'));
   if (pick && !canPay(u, pick, { s, offer, catalog, lang: L })) {
     lines.push('', t(L, 'models.low', { balance: balanceLabel(balanceNow(u.chat_id)), free: escapeHtml(free) }));
@@ -664,7 +671,54 @@ function modelsScreen(u) {
     keyboard: {
       inline_keyboard: [
         ...inPairs(buttons),
-        [{ text: t(L, 'btn.pick_picture'), callback_data: 'nav:models_pic' }],
+        [{ text: t(L, 'btn.pick_picture'), callback_data: 'nav:models_pic' }, pricesButton(L)],
+        [{ text: t(L, 'btn.menu'), callback_data: 'nav:start' }],
+      ],
+    },
+  };
+}
+
+// The picture models on sale and what each costs, as figures. One without a price is left out.
+function pictureRows(offer, m) {
+  return mediaChoices(offer, 'image').flatMap((id) => {
+    const price = (inputs) => priceLabel(usdToMicro(priceFor(offer[id], { kind: 'image', inputs }).usd, m));
+    const n = maxInputs(offer[id]);
+    try { return [{ id, n, name: MEDIA_MODELS[id].name, price: price(0), edit: n > 0 ? price(1) : null }]; } catch { return []; }
+  });
+}
+
+// 💵 Prices: all the bot sells and what it costs right now, in one message. The chat model shows it too, by writing
+// /prices as its answer (systemPrompt), so no figure of the list ever passes through a model.
+function pricesScreen(u) {
+  const L = langOfUser(u);
+  const offer = currentOffer();
+  const catalog = chatCatalog();
+  const s = settingsFor(u, offer, settings());
+  const m = marginE6();
+  const line = (x) => `• ${escapeHtml(x.charAt(0).toLocaleUpperCase(LANGS[L].locale) + x.slice(1))}`;
+  const videos = priceLines(offer, s, m, L).slice(1);
+  const seconds = s.videoSeconds;
+  try {
+    const usd = priceFor(offer[s.videoModel], { kind: 'video', seconds, resolution: s.videoResolution, fromImage: true }).usd;
+    videos.splice(1, 0, t(L, 'prices.video_photo', { seconds, price: priceLabel(usdToMicro(usd, m)) }));
+  } catch { /* the video model cannot start from a photo right now */ }
+  const pictures = pictureRows(offer, m).map((r) => {
+    const vars = { name: escapeHtml(r.name), price: r.price, note: '' };
+    return (r.edit ? t(L, 'pic.row', { ...vars, edit: r.edit }) : t(L, 'pic.row_make', vars)).trimEnd();
+  });
+  const promo = promoLine(L);
+  return {
+    html: [
+      t(L, 'prices.title'),
+      '', t(L, 'help.chat_title'), ...chatRows(L, s, catalog), ...(menuModels(s, catalog).length ? [t(L, 'models.note')] : []),
+      '', t(L, 'help.pic_title'), ...(pictures.length ? pictures : [line(t(L, 'price.picture_off'))]),
+      '', t(L, 'help.vid_title'), ...videos.map(line),
+      '', `<i>${t(L, 'prices.pay', buttonNames(L))}</i>`,
+      ...(promo ? ['', promo] : []),
+    ].join('\n'),
+    keyboard: {
+      inline_keyboard: [
+        [{ text: t(L, 'btn.topup'), callback_data: 'nav:topup' }, { text: t(L, 'kb.models'), callback_data: 'nav:models' }],
         [{ text: t(L, 'btn.menu'), callback_data: 'nav:start' }],
       ],
     },
@@ -679,18 +733,16 @@ function pictureModelsScreen(u) {
   const offer = currentOffer();
   const m = marginE6();
   const mine = settingsFor(u, offer, settings()).pictureModel;
-  const price = (id, inputs) => priceLabel(usdToMicro(priceFor(offer[id], { kind: 'image', inputs }).usd, m));
   const rows = [];
   const buttons = [];
-  for (const id of mediaChoices(offer, 'image')) {
-    const name = MEDIA_MODELS[id].name;
-    const n = maxInputs(offer[id]);
-    try {
-      const vars = { name: escapeHtml(name), price: price(id, 0), note: n > 1 && PICTURE_NOTES[id] ? t(L, PICTURE_NOTES[id], { n }) : '' };
-      rows.push((n > 0 ? t(L, 'pic.row', { ...vars, edit: price(id, 1) }) : t(L, 'pic.row_make', vars)).trimEnd());
-      buttons.push({ text: ticked(id === mine, name), callback_data: `mp:${id}` });
-    } catch (e) { log.warn('a picture model without a price is not shown', { model: id, ...errFields(e) }); }
+  const priced = pictureRows(offer, m);
+  for (const { id, n, name, price, edit } of priced) {
+    const vars = { name: escapeHtml(name), price, note: n > 1 && PICTURE_NOTES[id] ? t(L, PICTURE_NOTES[id], { n }) : '' };
+    rows.push((edit ? t(L, 'pic.row', { ...vars, edit }) : t(L, 'pic.row_make', vars)).trimEnd());
+    buttons.push({ text: ticked(id === mine, name), callback_data: `mp:${id}` });
   }
+  const missing = mediaChoices(offer, 'image').filter((id) => !priced.some((r) => r.id === id));
+  if (missing.length) log.warn('a picture model without a price is not shown', { model: missing.join() });
   return {
     html: [t(L, 'pic.title'), '', ...(rows.length ? rows : [t(L, 'price.picture_off')])].join('\n'),
     keyboard: {
@@ -762,7 +814,7 @@ function excerpt(text, max) {
 function openedScreen(chat, L) {
   const lines = [t(L, 'chats.opened', { title: escapeHtml(chat.title ?? '') })];
   for (const m of chat.last) {
-    const text = excerpt(m.content, m.role === 'user' ? 300 : 500);
+    const text = excerpt(m.role === 'user' ? m.content : readable(m.content), m.role === 'user' ? 300 : 500);
     if (text) lines.push('', m.role === 'user' ? t(L, 'chats.you', { text }) : t(L, 'chats.me', { text }));
   }
   return lines.join('\n');
@@ -784,7 +836,7 @@ function tapChat(chatId, id, { remove, messageId, L }) {
 
 // The "/" menu, in one language; admins also see /stats.
 function commandsFor(L, admin = false) {
-  const list = ['start', 'picture', 'video', 'new', 'chats', 'models', 'balance', 'topup', 'invite', 'language', 'help', 'paysupport']
+  const list = ['start', 'picture', 'video', 'new', 'chats', 'models', 'prices', 'balance', 'topup', 'invite', 'language', 'help', 'paysupport', 'privacy']
     .map((c) => ({ command: c, description: t(L, `cmd.${c}`) }));
   return admin ? [...list, { command: 'stats', description: 'Admin: rail and studio status' }] : list;
 }
@@ -1090,6 +1142,18 @@ async function wpcnReviews() {
   } catch (e) { log.error('wpcn: the payments waiting for a person could not be handled', errFields(e)); } finally { reviewsBusy = false; }
 }
 
+const twoRows = (...buttons) => ({ inline_keyboard: buttons.map(([text, callback_data]) => [{ text, callback_data }]) });
+const privacyScreen = (L) => ({ html: t(L, 'privacy.text'), keyboard: twoRows([t(L, 'btn.forget'), 'nav:forget'], [t(L, 'btn.menu'), 'nav:start']) });
+
+async function deleteMyData(chatId, L) {
+  const gone = forgetUser(db, chatId);
+  if (!gone) return t(L, 'privacy.busy');
+  log.info('a user deleted their data', { chat: chatTag(chatId) });
+  // A card that was still open can no longer be made: its buttons go.
+  for (const id of gone.cards) await tg.call('editMessageReplyMarkup', { chat_id: chatId, message_id: id, reply_markup: { inline_keyboard: [] } }).catch(() => undefined);
+  return t(L, 'privacy.done');
+}
+
 // One screen, sent with its buttons. The text is what the slash command would have returned;
 // the keyboard is what makes it a menu.
 async function sendScreen(chatId, html, keyboard) {
@@ -1127,7 +1191,7 @@ async function showScreen(chatId, u, which, fresh = null, messageId = null) {
       return null;
     case 'help':
       await sendScreen(chatId, helpScreen(u), {
-        inline_keyboard: [[{ text: t(L, 'kb.language'), callback_data: 'nav:language' }], [{ text: t(L, 'btn.menu'), callback_data: 'nav:start' }]],
+        inline_keyboard: [[pricesButton(L), { text: t(L, 'kb.language'), callback_data: 'nav:language' }], [{ text: t(L, 'btn.menu'), callback_data: 'nav:start' }]],
       });
       return null;
     case 'picture':
@@ -1147,9 +1211,24 @@ async function showScreen(chatId, u, which, fresh = null, messageId = null) {
     case 'models_pic':
       await drawScreen(chatId, pictureModelsScreen(u), messageId);
       return null;
+    case 'prices': {
+      const s = pricesScreen(u);
+      await sendScreen(chatId, s.html, s.keyboard);
+      return null;
+    }
     case 'chats':
     case 'chats_del':
       await drawScreen(chatId, chatsScreen(chatId, L, { deleting: which === 'chats_del' }), messageId);
+      return null;
+    // What is saved, then "are you sure?", then done: one message, redrawn.
+    case 'privacy':
+      await drawScreen(chatId, privacyScreen(L), messageId);
+      return null;
+    case 'forget':
+      await drawScreen(chatId, { html: t(L, 'privacy.sure'), keyboard: twoRows([t(L, 'btn.forget_yes'), 'nav:forget_yes'], [t(L, 'btn.back'), 'nav:privacy']) }, messageId);
+      return null;
+    case 'forget_yes':
+      await drawScreen(chatId, { html: await deleteMyData(chatId, L), keyboard: backKeyboard(L) }, messageId);
       return null;
     case 'invite': {
       const s = inviteScreen(chatId, L);
@@ -1161,7 +1240,7 @@ async function showScreen(chatId, u, which, fresh = null, messageId = null) {
       return null;
     case 'balance':
       await sendScreen(chatId, balanceScreen(u), {
-        inline_keyboard: [[{ text: t(L, 'btn.topup'), callback_data: 'nav:topup' }], ...inviteRow(L), [{ text: t(L, 'btn.menu'), callback_data: 'nav:start' }]],
+        inline_keyboard: [[{ text: t(L, 'btn.topup'), callback_data: 'nav:topup' }, pricesButton(L)], ...inviteRow(L), [{ text: t(L, 'btn.menu'), callback_data: 'nav:start' }]],
       });
       return null;
     case 'topup': {
@@ -1920,7 +1999,7 @@ async function deliverAnswer(turn, r, quote, foot, balanceMicro = null) {
   if (r.spec && quote) {
     const created = createProposal(db, chatId, r.spec, quote, { ttlSec: s.cardTtlHours * 3600 });
     // Without words of the model's own, what goes under them stands on the card: one message, not two.
-    const told = !said || await say(mdToHtml(said));
+    const told = !said || await say(mdToHtml(readable(said)));
     sent = arrived(await sendCard(jobDeps(), created, { balanceMicro, foot: said ? null : feet || null }));
     const p = created.proposal;
     const what = p.mode === 'edit' ? 'a change of a video' : p.mode === 'extend' ? `${p.seconds} s more of a video` : p.kind === 'video' ? `video ${p.seconds} s, ${p.shape}` : `picture, ${p.shape}`;
@@ -1943,11 +2022,15 @@ async function deliverAnswer(turn, r, quote, foot, balanceMicro = null) {
   } else {
     // A long piece of code is no use in a message: it comes as a file, after the text.
     const { md, files } = said && !r.cut ? longCode(said) : { md: said, files: [] };
+    const own = said ? screenIn(said) : null;
+    const screen = own && (own.which === 'prices' ? pricesScreen(ensureUser(chatId)) : privacyScreen(L));
+    const words = md && !own?.alone ? mdToHtml(readable(md)) : null;
+    if (own?.alone) said = screenCode(own.which);
     // Words about the card on the user's screen go out as a reply to it: that is where the button is.
     const at = r.aboutCard?.message_id ? { reply_parameters: { message_id: r.aboutCard.message_id, allow_sending_without_reply: true } } : {};
     // What it proposed with these words was not accepted: the user would wait for it.
     const failed = r.failed === 'invalid' ? t(L, 'chat.invalid') : null;
-    sent = await say([md ? mdToHtml(md) : null, failed].filter(Boolean).join('\n\n') || t(L, 'chat.ask'), feet, at);
+    sent = await say([words, screen?.html, failed].filter(Boolean).join('\n\n') || t(L, 'chat.ask'), feet, { ...at, ...(screen ? { reply_markup: screen.keyboard } : {}) });
     for (const f of files) sent = await sendCode(chatId, f) && sent;
     if (!sent) await tellLost();
     // Kept, or the model believes its own words.
@@ -2173,7 +2256,7 @@ async function relaySupport(chatId, msg, text) {
 // Commands and the screen each of them shows (showScreen).
 const SCREEN_OF = new Map(Object.entries({
   help: 'help', balance: 'balance', new: 'clear', clear: 'clear', chats: 'chats', invite: 'invite', language: 'language', lang: 'language', models: 'models',
-  model: 'models', topup: 'topup', pcn: 'topup_pcn', topup_pcn: 'topup_pcn', wpcn: 'topup_wpcn', topup_wpcn: 'topup_wpcn',
+  model: 'models', prices: 'prices', price: 'prices', pricelist: 'prices', privacy: 'privacy', topup: 'topup', pcn: 'topup_pcn', topup_pcn: 'topup_pcn', wpcn: 'topup_wpcn', topup_wpcn: 'topup_wpcn',
 }));
 // Those that say what is wanted, under the names other bots have taught people: with words they are a request.
 const WISH_OF = new Map(Object.entries({

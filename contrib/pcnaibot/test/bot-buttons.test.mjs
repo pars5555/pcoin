@@ -11,7 +11,7 @@ import { DICTS, LANG_CODES } from '../lib/i18n.mjs';
 import { createProposal } from '../lib/jobs.mjs';
 import { DEFAULT_SETTINGS } from '../lib/settings.mjs';
 import { addItem, JPEG, LISTING, mp4, PNG, user, VIDEO, videoSpec } from './fixtures.mjs';
-import { buttonsOf, FORWARDED, FREE, GOT_CLIP, GOT_PHOTO, idIn, inOrder, OPUS, OPUS_USAGE, OWNER, picturesIn, proposes, scene, sentTo, SKIP, START, textOf } from './bot-world.mjs';
+import { buttonsOf, FORWARDED, FREE, GOT_CLIP, GOT_PHOTO, hold, idIn, inOrder, OPUS, OPUS_USAGE, OWNER, picturesIn, proposes, scene, sentTo, SKIP, START, textOf } from './bot-world.mjs';
 
 const EN = DICTS.en;
 const NOT_NOW = EN['again.unavailable'];
@@ -378,13 +378,64 @@ describe('bot.mjs, commands', { ...SKIP, concurrency: 4 }, () => {
     assert.equal(s.heard(7, from).length, 1, 'no start screen');
   });
 
+  it('/privacy: what is saved, and "Delete my data": the chats, the open card and the pictures are gone, the money is not', async (t) => {
+    const s = await scene(t);
+    await s.hears(7, 'Copilot heard: a purple walrus', s.write(7, 'a purple walrus'));
+    const picture = await makes(s, await cardFrom(s, 'ex:p1'), 'sendPhoto');
+    const old = idIn(picture.text);
+    const open = await cardFrom(s, 'ex:p3');
+    await noted(s, open.row.id);
+    const money = user(s.db);
+
+    const told = await s.gets(7, EN['privacy.text'], s.write(7, '/privacy'));
+    assert.deepEqual(dataOf(told), ['nav:forget', 'nav:start']);
+    const sure = await taps(s, 'nav:forget', { id: told.id });
+    assert.deepEqual([sure.m.method, sure.m.id, sure.m.text, dataOf(sure.m)], ['editMessageText', told.id, EN['privacy.sure'], ['nav:forget_yes', 'nav:privacy']]);
+    assert.equal(s.historyOf(s.chatOf()).length > 0, true, 'asked only, and already deleted');
+    const done = await taps(s, 'nav:forget_yes', { id: told.id });
+    assert.deepEqual([done.m.text, dataOf(done.m)], [EN['privacy.done'], ['nav:start']]);
+
+    // The card that was open cannot be made any more, and shows no button for it.
+    await s.wait(() => s.calls.some((c) => c.method === 'editMessageReplyMarkup' && c.message_id === open.m.id && c.reply_markup.inline_keyboard.length === 0), () => 'the card kept its buttons');
+    await s.tap(7, `sc:${open.row.id}`, open.m.id);
+    assert.equal(s.cards().at(-1).state, 'cancelled');
+    // The buttons under the old picture have nothing to work with.
+    for (const data of [`ag:${old}`, `an:${old}`]) assert.equal(dataOf((await taps(s, data)).m).some((d) => d.startsWith('sc:')), false, data);
+    assert.deepEqual([user(s.db), s.made.length], [money, 1]);
+
+    // And the model starts from nothing.
+    s.asked.length = 0;
+    await s.hears(7, 'Copilot heard: What did I say?', s.write(7, 'What did I say?'));
+    assert.equal(s.asked[0].messages.length, 1);
+    assert.ok(!JSON.stringify(s.asked[0]).includes('walrus') && !JSON.stringify(s.asked[0].messages).includes(`#${old}`), JSON.stringify(s.asked[0].messages));
+    assert.match(s.asked[0].system, /Saved under the user's Telegram ID, without their name/);
+    assert.equal(reconcile(s.db).ok, true);
+  });
+
+  it('"Delete my data" while a picture is being made: they read why nothing was deleted, and it still arrives', async (t) => {
+    const s = await scene(t);
+    const card = await cardFrom(s, 'ex:p1');
+    await noted(s, card.row.id);
+    const wait = hold();
+    s.slow = wait.until;
+    const from = s.said.length;
+    await s.tap(7, `sc:${card.row.id}`, card.m.id);
+    await s.wait(() => s.made.length === 1, () => 'nothing is being made');
+    assert.equal((await taps(s, 'nav:forget_yes')).m.text, EN['privacy.busy']);
+    assert.ok(s.historyOf(s.chatOf()).length > 0);
+    wait.open();
+    await s.wait(() => s.said.slice(from).some((m) => m.method === 'sendPhoto'), () => 'the picture never came');
+    await s.settled();
+    assert.equal((await taps(s, 'nav:forget_yes')).m.text, EN['privacy.done']);
+  });
+
   it('the "/" menu lists both, in every language', async (t) => {
     const s = await scene(t);
     const lists = () => s.calls.filter((c) => c.method === 'setMyCommands' && !c.scope?.chat_id);
     await s.wait(() => new Set(lists().map((c) => c.language_code)).size >= LANG_CODES.length, () => `only ${lists().length} lists were set`);
     for (const c of lists()) {
       const lang = c.language_code || 'en';
-      for (const k of ['picture', 'video']) assert.equal(c.commands.find((x) => x.command === k)?.description, DICTS[lang][`cmd.${k}`], `${lang} /${k}`);
+      for (const k of ['picture', 'video', 'privacy']) assert.equal(c.commands.find((x) => x.command === k)?.description, DICTS[lang][`cmd.${k}`], `${lang} /${k}`);
     }
   });
 });

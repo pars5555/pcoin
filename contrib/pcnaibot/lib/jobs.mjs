@@ -989,7 +989,7 @@ const hasTier = (entry, tier) => entry?.pricing?.tiers?.[tier] !== undefined;
 // Never charges by itself. null = it cannot be repeated (now).
 export function againSpec(db, { chatId, itemId, settings, offer = {} }) {
   const it = item(db, itemId);
-  if (!it || it.chat_id !== chatId || it.kind === 'upload') return null;
+  if (!it || it.chat_id !== chatId || it.kind === 'upload' || it.forgotten_at) return null;
   const p = it.proposal_id ? db.prepare('SELECT * FROM proposals WHERE id = ?').get(it.proposal_id) : null;
   if (!p) return null;
   const sources = parseIds(p.sources);

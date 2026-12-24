@@ -12,7 +12,7 @@ import { readdirSync } from 'node:fs';
 const TAG = /<\/?(b|i|code|a)\b[^>]*>/g;
 const VAR = /\{(\w+)\}/g;
 // Things the bot matches literally or the user must type exactly: they may not be translated.
-const LITERALS = [/\/(invite|help|topup|paysupport|language|start|models|chats|new|picture|video|balance)\b/g, /\bSUPPORT\b/g, /#\{?\w+\}?/g, /\b0x\b/g, /\bPCN\b/g, /\bwPCN\b/g];
+const LITERALS = [/\/(invite|help|topup|paysupport|language|start|models|chats|new|picture|video|balance|prices|privacy)\b/g, /\bSUPPORT\b/g, /#\{?\w+\}?/g, /\b0x\b/g, /\bPCN\b/g, /\bwPCN\b/g];
 
 const sorted = (a) => [...a].sort();
 const all = (re, s) => [...String(s).matchAll(re)].map((m) => m[0]);
