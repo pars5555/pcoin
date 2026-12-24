@@ -425,6 +425,14 @@ def moderated_first():
     check(w.run() == 0 and not w.deleted and len(w.ops) == 1, "a moderator's link stays")
 
 
+def listed_pool():
+    """The site of an independent pool we list stays, a look-alike of it goes."""
+    w = World()
+    w.say(CHAT, "see https://koboldpool.com/")
+    fakes = [w.say(CHAT, "see " + link) for link in ("https://koboldpool.com.evil.example/", "https://evilkoboldpool.com/")]
+    check(w.run() == 0 and w.deleted == fakes, "only the look-alikes are deleted (%d)" % len(w.deleted))
+
+
 # ---- one message must not stop the rest --------------------------------------
 def crafted_reports():
     """No length and no choice of characters stops a report or a relay."""
@@ -555,7 +563,7 @@ def looking_changes_nothing():
 
 for fn in (refused_everywhere, discord_is_down, discord_hangs, down_and_refused, too_slow_for_all, one_channel_refused,
            history_hidden, nothing_to_read_yet, only_links_are_consumed, one_card_per_question, private_messages,
-           moderated_first, crafted_reports, telegram_refuses, telegram_is_down, telegram_stays_down, half_an_emoji,
+           moderated_first, listed_pool, crafted_reports, telegram_refuses, telegram_is_down, telegram_stays_down, half_an_emoji,
            not_deleted, empty_bodies, looking_changes_nothing):
     scenario(fn)
 

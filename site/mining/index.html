@@ -324,10 +324,18 @@ sudo systemctl restart pcoind      # or: systemctl --user restart pcoind</code><
           <a href="https://pcoin.chatlab.rocks/">statistics</a></li>
       <li><code>pcn.rabidmining.com:6333</code> — Rabid Mining, 1% fee,
           <a href="https://pool.rabidmining.com/pcn">statistics</a></li>
+      <li><code>pcn.koboldpool.com:4060</code> — Kobold Pool, no fee until February 2027,
+          <a href="https://koboldpool.com/pcn/">statistics</a>. Its port for solo mining is
+          <code>4070</code>.</li>
     </ul>
-    <p class="muted">Both accepted a login and gave out current work when we checked from outside on
-    22 December 2026. If you have no other reason to prefer one, take the smaller one; the chart below
+    <p class="muted">All three accepted a login and gave out current work when we checked from outside on
+    24 December 2026. If you have no other reason to prefer one, take the smallest one; the chart below
     shows which that is.</p>
+    <p class="muted">They do not pay in the same way. ChatLab and Rabid Mining pay their miners inside the
+    block itself. On port 4060 Kobold Pool takes the whole block to its own address and pays its miners
+    from there later, so until then it holds your coins. Its page says: payments every 30 minutes, once a
+    block has 120 confirmations and you have at least 1&nbsp;PCN. On its solo port the block pays straight
+    to the miner who found it.</p>
     <div class="note"><strong>Our own pools, <code>pool.pc.am</code> and <code>pool2.pc.am</code>, take
     no new miners for now.</strong> They closed to new addresses on 5 December 2026, because together
     they had found just over half of the blocks in 30 days, and a pool above half of the network is a

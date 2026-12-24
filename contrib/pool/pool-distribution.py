@@ -20,7 +20,8 @@ The attribution rules are the same as contrib/seed-monitoring/pcoin-concentratio
 with ONE deliberate tightening: a block counts as a named pool's only if that
 pool's address is the FEE output (a round percentage of the coinbase), not merely
 if the address appears anywhere in it. Appearing anywhere is something anybody
-can arrange for one satoshi.
+can arrange for one satoshi. And one addition: a pool that takes the whole block on
+an address its operator published (WHOLE_BLOCK) is named; the watcher shows the address.
 """
 import argparse
 import base64
@@ -34,7 +35,7 @@ import os
 import sys
 import urllib.request
 
-TOOL_VERSION = "1"
+TOOL_VERSION = "2"          # 2: WHOLE_BLOCK pools
 
 # The public treasury address that pool.pc.am and pool2.pc.am pay their fee to.
 # Both pools pay the SAME address and their coinbases carry no tag, so the chain
@@ -65,6 +66,18 @@ KNOWN = {
         "address the project paid the independent-pool bounty to on 2026-09-30 (block 10241, tx 6cc641b2...); "
         "it turned from solo mining into a pool fee output on 2026-09-18, the day the pool opened, and "
         "matches the blocks listed on pool.rabidmining.com"),
+}
+
+# Pools that take the WHOLE block on one address of their own and pay their miners from it
+# later. Such a block looks exactly like a solo miner's, so only an address its operator
+# published can tell them apart. Kept apart from KNOWN on purpose: an address in KNOWN is a
+# fee address, and the same address alone in a coinbase stays a solo block (Rabid Mining's
+# mined solo before it became a pool's).
+WHOLE_BLOCK = {
+    "pc1q0e04zykd2pjk49l0q7kw35r509r9j45z07p8pq": (
+        "Kobold Pool",
+        "address posted by the operator in github.com/pars5555/pcoin/issues/12; the pool takes the whole block "
+        "on it and pays its miners from there"),
 }
 
 # How a pool's fee output is recognised: a round percentage of the coinbase
@@ -166,7 +179,7 @@ def classify(paying, known):
     """-> (kind, label, fee_address, payout_address).
 
     kind is one of
-      pool            a pool whose fee output is a known, named address
+      pool            a pool whose fee output is a known, named address, or a WHOLE_BLOCK pool
       pool_unlabelled a pool by its fee output; nobody has published that address
       pool_unknown    pool-shaped (3+ outputs) but no recognisable fee output
       solo            one miner paid directly (1-2 outputs, no fee output)
@@ -183,6 +196,8 @@ def classify(paying, known):
         if len(paying) >= 3:
             return "pool_unknown", "pool-shaped, no recognisable fee output", "", ""
     addr = paying[0][1] or ""
+    if len(paying) == 1 and addr in WHOLE_BLOCK:
+        return "pool", WHOLE_BLOCK[addr][0], addr, ""
     if addr == TREASURY:
         return "solo", "project miners (solo, paid straight to the treasury address)", "", addr
     return "solo", "solo miners", "", addr
@@ -269,6 +284,7 @@ def main():
         with open(a.labels, encoding="utf-8") as fh:
             for addr, v in json.load(fh).items():
                 known[addr] = (v[0], v[1] if len(v) > 1 else "--labels")
+    named = {**WHOLE_BLOCK, **known}
 
     rpc = connect(a)
     lo, hi, how, note, tip, tip_hash = resolve_window(rpc, a)
@@ -327,15 +343,15 @@ def main():
             shown = label if label != "solo miners" else "solo miners (%d distinct addresses)" % len(solo_addrs)
             addrs = fee_addrs[label]
             addr_cell = "; ".join(addrs) if addrs else r["fee_address"]
-            if addrs and all(fa in known for fa in addrs):
+            if addrs and all(fa in named for fa in addrs):
                 bases = []
                 for fa in addrs:
-                    b = known[fa][1]
+                    b = named[fa][1]
                     if b not in bases:
                         bases.append(b)
                 basis = "; ".join(bases)
             else:
-                basis = known[r["fee_address"]][1] if r["fee_address"] in known else (
+                basis = named[r["fee_address"]][1] if r["fee_address"] in named else (
                     "fee output = round percentage of the coinbase; nobody has published this address" if r["kind"] == "pool_unlabelled" else
                     "the coinbase pays only the treasury address: a project machine mining solo" if label.startswith("project miners") else
                     "coinbase pays 1-2 addresses, no fee output" if r["kind"] == "solo" else
@@ -360,7 +376,7 @@ def main():
         "window_note": note or "block timestamps are not monotonic, so the first and last few blocks of a "
                                "time-based window can differ by a handful from another node's run",
         "node_tip_height": tip, "node_tip_hash": tip_hash,
-        "labels_used": {addr: {"name": v[0], "source": v[1]} for addr, v in known.items()},
+        "labels_used": {addr: {"name": v[0], "source": v[1]} for addr, v in named.items()},
         "method": "see POOL-DISTRIBUTION.md",
     }
     with open(os.path.join(a.out_dir, "meta.json"), "w", encoding="utf-8") as fh:

@@ -668,7 +668,7 @@ def _rate_problem(text):
 # typed, and it publishes itself ten minutes later: when in doubt, hold.
 _OUR_TG_HANDLES = {"pcoinpcn", "pcoinpcnchat", "pcoinpcnbot", "pcoinaibot", "mywebsitebuilderbot"}
 _OUR_EMAILS = {"pcoin@pc.am", "pcoinpcn@gmail.com"}
-_ALLOWED_POOL_DOMAINS = ("chatlab.rocks", "aioncore.pro")
+_ALLOWED_POOL_DOMAINS = ("chatlab.rocks", "aioncore.pro", "koboldpool.com")
 # Private services must never appear even under *.pc.am / *.oonak.ai.
 _PRIVATE_HOSTS = ("checker.pc.am", "3dmodels.pc.am", "3dmodel.oonak.ai", "admin.pc.am", "root.pc.am")
 

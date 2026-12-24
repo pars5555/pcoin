@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""The pool's watchers when the alert does not get through, and when it does.
+"""The pool's watchers when the alert does not get through, and when it does; and which
+pool gets the credit for a block.
 
-    python watchers-test.py            the four scripts in this folder
+    python watchers-test.py            the scripts in this folder
     POOL_DIR=<dir> python watchers-test.py    the copies in that directory
 
 An alert that Telegram refused used to be recorded as sent: the watcher then stayed
@@ -10,6 +11,8 @@ reported at all. Here pcoin-notify is a fake that refuses or accepts on demand, 
 clock is ours, and nothing leaves this machine.
 """
 import contextlib
+import csv
+import decimal
 import importlib.machinery
 import importlib.util
 import io
@@ -276,8 +279,78 @@ def failover(tmp):
           and "could not be delivered" not in got[0][1], "back on the primary, told at once")
 
 
+class Node:
+    """A node whose chain is the blocks we give it: [[(PCN, address), ...], ...]."""
+    def __init__(self, blocks):
+        self.blocks = [{"time": 1_790_000_000 + 600 * h, "tx": [{"vout": vout(outs)}]} for h, outs in enumerate(blocks)]
+
+    def call(self, method, *p):
+        if method == "getblockcount":
+            return len(self.blocks) - 1
+        if method == "getblockhash":
+            return "%064x" % p[0]
+        return self.blocks[int(p[0], 16)]        # getblockheader and getblock
+
+    def batch(self, method, params):
+        return [self.call(method, *p) for p in params]
+
+
+def vout(outs):
+    """What the node says about a coinbase, the empty witness commitment included."""
+    return [{"value": decimal.Decimal(v), "scriptPubKey": {"address": a}} for v, a in outs] + [
+        {"value": decimal.Decimal(0), "scriptPubKey": {"type": "nulldata"}}]
+
+
+def distribution(tmp):
+    print("pool-distribution and pcoin-pool-live")
+    # In the repo they end in .py, on the server they are called pcoin-pool-distribution and pcoin-pool-live.
+    here = [n for n in ("pool-distribution.py", "pcoin-pool-distribution", "pcoin-pool-live.py", "pcoin-pool-live")
+            if os.path.exists(os.path.join(SRC, n))]
+    os.environ["POOL_DISTRIBUTION"] = os.path.join(SRC, here[0])
+    live = load(here[1])
+    gen = live.gen
+    kobold = "pc1q0e04zykd2pjk49l0q7kw35r509r9j45z07p8pq"
+    chatlab = "pc1qrqzj8amev57ecsu7txcg69zthdwrhx45q0lkum"
+    rabid = "pc1q85lry2j8n5yphq44mk86vc6u3rwygwlnc5ryc7"
+    one, two = "pc1qminerone", "pc1qminertwo"
+    cases = [
+        ("the whole block to Kobold's address is Kobold's", [("50", kobold)], ("pool", "Kobold Pool", "kobold")),
+        ("the whole block to anybody else is a solo block", [("50", one)], ("solo", "solo miners", "solo")),
+        ("a 1% fee to ChatLab", [("31.2", one), ("18.3", two), ("0.5", chatlab)], ("pool", "ChatLab pool", "chatlab")),
+        ("a 1% fee to Rabid Mining", [("31.2", one), ("18.3", two), ("0.5", rabid)], ("pool", "Rabid Mining pool", "rabid")),
+        ("Rabid Mining's address alone is still a solo block", [("50", rabid)], ("solo", "solo miners", "solo")),
+        ("the treasury alone is the project's own machine", [("50", gen.TREASURY)],
+         ("solo", "project miners (solo, paid straight to the treasury address)", "own")),
+        ("one satoshi to Kobold names nobody", [("49.99999999", one), ("0.00000001", kobold)], ("solo", "solo miners", "solo")),
+        ("a fee to an address nobody has claimed", [("31.2", one), ("18.3", two), ("0.5", "pc1qnobody")],
+         ("pool_unlabelled", "unlabelled pool, fee address pc1qnobody...nobody", "other")),
+    ]
+    for what, outs, want in cases:
+        kind, label, _, _ = gen.classify(gen.coinbase_outputs({"tx": [{"vout": vout(outs)}]}), gen.KNOWN)
+        got = (kind, label, live.party_id(kind, label))
+        check(got == want, what if got == want else "%s (got %r)" % (what, got))
+    names = {v[0] for v in list(gen.KNOWN.values()) + list(gen.WHOLE_BLOCK.values())}
+    check(all(live.party_id("pool", n) != "other" for n in names) and
+          {live.party_id("pool", n) for n in names} <= set(live.COLOR), "every named pool has its own line in the chart")
+
+    gen.connect = lambda a: Node([outs for _, outs, _ in cases] * 7)
+    rc = run(gen, ["--from-height", "0", "--to-height", "55", "--out-dir", tmp])
+    with open(os.path.join(tmp, "summary.csv"), encoding="utf-8", newline="") as f:
+        row = {r["party"]: r for r in csv.DictReader(f)}.get("Kobold Pool", {})
+    check(rc == 0 and row.get("blocks") == "7" and row.get("kind") == "pool" and row.get("fee_address") == kobold
+          and "issues/12" in row.get("attribution", ""), "the report counts Kobold's blocks and says where the name is from")
+    check("issues/12" in state(os.path.join(tmp, "meta.json"))["labels_used"].get(kobold, {}).get("source", ""),
+          "and so does meta.json")
+    rc = run(live, ["--out-dir", tmp])
+    doc = state(os.path.join(tmp, "distribution.json"))
+    check(rc == 0 and {p["id"]: p["blocks"] for p in doc["parties"]} ==
+          {"solo": 21, "kobold": 7, "chatlab": 7, "rabid": 7, "own": 7, "other": 7}, "the chart's numbers are the same")
+    with open(os.path.join(tmp, "distribution-bars.svg"), encoding="utf-8") as f:
+        check("Kobold Pool" in f.read(), "and Kobold is in the picture")
+
+
 def main():
-    for t in (submit_watch, share_watch, window_watch, failover):
+    for t in (submit_watch, share_watch, window_watch, failover, distribution):
         tmp = tempfile.mkdtemp(prefix="pool-watchers-")
         try:
             t(tmp)

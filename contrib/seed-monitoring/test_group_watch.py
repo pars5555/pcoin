@@ -282,6 +282,14 @@ def two_channels_are_two_senders():
     check(sum("outside link from a regular" in t for t in w.tg.to(OPS)) == 1, "and the regular's is reported as such")
 
 
+def listed_pool():
+    """The site of an independent pool we list stays, a look-alike of it goes."""
+    w = World()
+    for i, link in enumerate(("https://koboldpool.com/", "https://koboldpool.com.evil.example/", "https://evilkoboldpool.com/")):
+        w.tg.add(message=msg(11 + i, "see " + link, link=link, frm=person(60 + i, "New")))
+    check(w.run() == 0 and w.tg.deleted() == [12, 13], "only the look-alikes are deleted (deleted: %s)" % w.tg.deleted())
+
+
 def admin_list_unreadable():
     """No admin list: people are left alone as before, a channel is not on it anyway."""
     w = World()
@@ -582,7 +590,7 @@ def looking_changes_nothing():
 
 
 for fn in (phishing_as_a_channel, question_as_a_channel, passed_over, foreign_automatic_copy, two_channels_are_two_senders,
-           admin_list_unreadable, members_and_bots, command_with_a_question, crafted_lengths, html_refused, words_refused,
+           listed_pool, admin_list_unreadable, members_and_bots, command_with_a_question, crafted_lengths, html_refused, words_refused,
            first_in_line, held_for_long, code_trips, half_an_emoji, not_deleted, press_survives_a_locked_queue,
            press_that_never_works, two_presses_one_lock, presses_that_need_no_retry, words_of_a_decision, broken_state,
            looking_changes_nothing):

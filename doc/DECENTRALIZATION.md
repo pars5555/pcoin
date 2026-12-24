@@ -55,7 +55,8 @@ share matters even though the machines are not ours.
 - **2026-09-10** — the Windows and Linux installers mine **solo** by default, so new hashrate
   does not land on our pool unless the miner chooses it.
 - **September 2026** — a bounty of 500 PCN for running a pool that is not ours
-  (<https://pc.am/bounty/>). Three independent pools are listed on the home page.
+  (<https://pc.am/bounty/>). By the end of the month three independent pools were listed on the
+  home page: AionCore, ChatLab and Rabid Mining.
 - **2026-11-06** — the block report, its method and the live charts were published, and new
   miners were asked to **start solo**. This is a request, not a restriction: nobody is blocked
   from our pools and nothing changed for current miners.
@@ -67,6 +68,10 @@ share matters even though the machines are not ours.
   for the largest miners on our pools to spread part of their hashrate to solo mining or
   independent pools. Both pools will reopen to new addresses (`pcoin-pool-close-new --reopen`)
   once the 30-day block share drops back comfortably below **45%**.
+- **2026-12-24** — Kobold Pool, an independent pool that found its first block on 16 December, was
+  added to the lists on the home page and on <https://pc.am/mining/#pools>. They now name ChatLab,
+  Rabid Mining and Kobold Pool. AionCore has not answered our checks since 8 December and was taken
+  off the lists on 23 December.
 
 ## The line, and what happens at it
 

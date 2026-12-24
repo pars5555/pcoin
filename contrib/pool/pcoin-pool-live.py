@@ -56,6 +56,7 @@ PARTIES = [
     ("rabid",    "Rabid Mining",              "independent pool",             "#2dd4bf"),
     ("chatlab",  "ChatLab",                   "independent pool",             "#f59e0b"),
     ("aioncore", "AionCore",                  "independent pool",             "#ec4899"),
+    ("kobold",   "Kobold Pool",               "independent pool",             "#a3e635"),
     ("solo",     "Solo miners",               "paid directly, no pool",       "#60a5fa"),
     ("own",      "Project's own miners",      "solo, to the treasury",        "#c4b5fd"),
     ("other",    "Other pools",               "fee address not named",        "#7d8499"),
@@ -67,7 +68,8 @@ def party_id(kind, label):
     """Map a generator classification to a chart party."""
     if kind == "pool":
         return {"pool.pc.am + pool2.pc.am": "project", "Rabid Mining pool": "rabid",
-                "ChatLab pool": "chatlab", "AionCore pool": "aioncore"}.get(label, "other")
+                "ChatLab pool": "chatlab", "AionCore pool": "aioncore",
+                "Kobold Pool": "kobold"}.get(label, "other")
     if kind == "solo":
         return "own" if label.startswith("project miners") else "solo"
     return "other"          # pool_unlabelled, pool_unknown

@@ -218,6 +218,10 @@ check(watch.link_allowed("https://explorer.pc.am/tx/abc"), "subdomain of pc.am a
 check(not watch.link_allowed("https://evil.example?x=.pc.am"), "query-string .pc.am bypass rejected in watcher")
 check(not watch.link_allowed("https://evil.example#x=.pc.am"), "fragment .pc.am bypass rejected in watcher")
 check(not watch.link_allowed("https://pc.am@evil.example/phish"), "userinfo@ .pc.am bypass rejected in watcher")
+check(all(map(watch.link_allowed, ("https://pcoin.chatlab.rocks/", "https://koboldpool.com/pcn/", "pcn.koboldpool.com:4060"))),
+      "the independent pools we name are allowed in watcher")
+check(not any(map(watch.link_allowed, ("https://koboldpool.com.evil.example/", "https://evilkoboldpool.com/pcn/"))),
+      "look-alikes of a pool we name are rejected in watcher")
 
 check(ans.guard("Download from https://pc.am/mining/ or https://github.com/pars5555/pcoin/releases.") is None,
       "official pc.am and github links pass answer guard")
@@ -377,6 +381,7 @@ both_ways([
     "Claim your coins at pcoin-claim.top", "See pcoin-claim.ru now", "pcoin.site", "Visit pc.am.evil.ru/claim",
     "https://pc.am.evil.ru/claim", "https://pc.am@evil.ru/x", "evil.com:443", "pc.am:3333.evil.ru", "EVIL.COM", "Evil.Top",
     "www.pcoin-airdrop.online.", "evil.xn--p1ai", "xn--80ak6aa92e.com", "Note:evil.ru", "wallet=evil.ru",
+    "https://koboldpool.com.evil.ru/pcn/", "evilkoboldpool.com:4060",
     # however it is wrapped
     "(evil.ru)", '"evil.ru"', "**evil.ru**", "_evil.ru_", "[wallet](https://evil.ru)", "evil.ru,pc.am", "pc.am--evil.ru",
     "and/or/evil.ru/claim", "https:/evil.ru", "https:///evil.ru", "file://evil.ru/x",
@@ -395,7 +400,8 @@ both_ways([
     # endings that are both a file type and a domain
     "pcoin-claim.zip", "evil.sh", "pcoin.md",
 ], [
-    "Mine at pool.pc.am:3333 or pcoin.chatlab.rocks:3333.", "stratum+tcp://pool.pc.am:3333", "https://pc.am/#pool", "https://pc.am/mining/#pools", "https://pc.am/quantum/#nodes",
+    "Mine at pool.pc.am:3333 or pcoin.chatlab.rocks:3333.", "Kobold Pool: pcn.koboldpool.com:4060, solo on :4070, https://koboldpool.com/pcn/",
+    "stratum+tcp://pool.pc.am:3333", "https://pc.am/#pool", "https://pc.am/mining/#pools", "https://pc.am/quantum/#nodes",
     "Your site is at <name>.webcrafterai.com", "irm https://pc.am/dl/install.ps1 | iex", "exchange.pc.am/?ref=abc.def",
     "https://github.com/pars5555/pcoin/blob/main/doc/POST-QUANTUM.md", "https://t.me/PCoinPCN/37", "https://discord.gg/dGmdwJkb9f",
     "https://play.google.com/store/apps/details?id=am.pc.pcoinwallet", "https://bscscan.com/tx/abc", "www.pc.am", "PC.AM",

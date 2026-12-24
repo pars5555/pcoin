@@ -22,7 +22,8 @@ shares moved day by day.
   machines of one person, or a small pool that takes no fee.
 * **A pool that takes no fee.** Its coinbase has no fee output to recognise, so it
   is counted with the solo miners (1–2 outputs) or as "pool-shaped, no
-  recognisable fee output" (3+ outputs).
+  recognisable fee output" (3+ outputs). The one exception is a pool that takes the
+  whole block on an address its operator published (rule 3 below).
 
 ## Running it
 
@@ -53,11 +54,18 @@ commitment) are ignored. Then, in order:
      address**. Nothing is guessed.
 2. **Three or more outputs but no fee output** → "pool-shaped, no recognisable
    fee output". Reported as its own line, never folded into any named pool.
-3. **One or two outputs, no fee output → solo.** Reported as a single line with
+3. **One output, to the published address of a pool that takes the whole block →
+   that pool.** Such a pool pays its miners later, from its own wallet, so its block
+   looks exactly like a solo miner's. Only the address tells them apart, and nobody
+   gives 50 PCN away to be counted as somebody else. These addresses are in a table
+   of their own, `WHOLE_BLOCK`. A pool's *fee* address alone in a coinbase stays a
+   solo block: Rabid Mining's address mined solo before the pool opened, and those
+   blocks are counted as solo.
+4. **One or two outputs, no fee output → solo.** Reported as a single line with
    the number of distinct addresses; the addresses themselves are in `blocks.csv`.
    A coinbase paying only the project treasury address is shown separately as
    *project miners*: those are the project's own machines.
-4. **No paying output** → unreadable, and left out of every denominator.
+5. **No paying output** → unreadable, and left out of every denominator.
 
 `pool.pc.am` and `pool2.pc.am` pay the same treasury address and their coinbases
 carry no tag, so the chain cannot tell them apart; they are one line.
@@ -66,22 +74,32 @@ These are the rules of `contrib/seed-monitoring/pcoin-concentration-watch`, with
 one tightening: a block counts as a named pool's only if that address is the
 **fee output**, not merely if it appears somewhere in the coinbase. Appearing
 anywhere is something any miner can arrange for one satoshi. On the 4,301 blocks
-ending 2026‑11‑06 the two classifiers agreed on every block.
+ending 2026‑11‑06 the two classifiers agreed on every block. The concentration watcher
+does not have rule 3: it shows such a pool as a solo address, with the same number of
+blocks.
+
+**Kobold Pool, the only pool under rule 3 so far.** It opened on 16 December 2026 and has
+two ports. A block found on its shared (PPLNS) port pays all 50 PCN to the pool's address
+and is counted as the pool's. A block found on its solo port pays the miner who found it,
+directly, so here it is a solo block. That is why this report shows fewer blocks for
+Kobold than the pool's own page: of the 56 blocks it had found up to block 22,379
+(24 December 2026), 34 pay its address and 22 pay two solo miners.
 
 ## Where a name comes from
 
 A name is attached to a fee address only when the pool's operator published that
 address themselves **or gave it to the project** (for the independent-pool bounty).
-The source is written next to every name, in the `KNOWN` table and in `meta.json`,
-and it says which of the two it is. Two pools were named from a public post by their
-operator (ChatLab, AionCore). One, Rabid Mining, is named on the strength of a payment:
+The source is written next to every name, in the `KNOWN` and `WHOLE_BLOCK` tables and in
+`meta.json`, and it says which of the two it is. Three pools were named from a public post
+by their operator (ChatLab, AionCore, Kobold Pool). One, Rabid Mining, is named on the
+strength of a payment:
 the project paid that address the independent-pool bounty on 2026-09-30, the address
 turned from solo mining into a pool fee output on the day the pool opened, and it
 matches the blocks the pool lists on its own site. Anyone can check each of those on
 the chain; if the operator posts the address publicly the source will say so instead.
 
 Operators who want to be named, or think a row is wrong, can open an issue with their
-fee address; anyone can add or correct entries with `--labels file.json`.
+fee address; anyone can add or correct fee addresses with `--labels file.json`.
 
 ## Other limits
 

@@ -742,7 +742,7 @@ def is_pool_link(text, url):
 # a bounty for somebody standing up a pool that is not ours; deleting the link to
 # one is deleting the thing we asked for. Alec's UI link was removed twice on
 # Discord that morning because it named no pool word.
-INDEPENDENT_POOLS = ("chatlab.rocks", "aioncore.pro")
+INDEPENDENT_POOLS = ("chatlab.rocks", "aioncore.pro", "koboldpool.com")
 
 # A REGULAR is somebody first seen at least a day before this message, with a
 # few messages behind them. An outside link from a regular is REPORTED, not
