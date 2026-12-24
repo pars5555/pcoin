@@ -221,7 +221,7 @@ case "${UNIT%.service}" in
         TODO="nothing." ;;
     pcoin-deposit-watch)
         NAME="Payment-rail watcher"; SEV_BROKE="🔴"
-        WHAT="checks that every service taking PCN (checker, webbuilderbot, aicontrol, webai ...) is crediting deposits"
+        WHAT="checks that every service taking PCN (checker, webbuilderbot, webai ...) is crediting deposits"
         IMPACT_BROKE="nobody is checking that PCN payments get credited until it runs again (the services themselves keep working)." ;;
     pcoin-payment-report)
         NAME="Payment reporter"

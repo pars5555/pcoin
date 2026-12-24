@@ -263,7 +263,7 @@ export function jobsPage(dataDir) {
     note('A setInterval inside a Node process cannot be discovered from outside it, so these ' +
          'are DECLARED in /etc/pcoin/inprocess.json rather than measured &mdash; a written ' +
          'record, like the Telegram directory. They matter more than anything else on this ' +
-         'page: webai and aicontrol both credit real money from a 60-second setInterval that ' +
+         'page: webai credits real money from a 60-second setInterval that ' +
          'appears in no systemctl, no crontab and no docker inspect.'));
 
   return head + hostCard + ignoredCard + failCard + runningCard + dockerCard + inprocCard +

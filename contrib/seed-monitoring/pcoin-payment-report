@@ -10,7 +10,7 @@
 # Local products only -- no SSH between servers, same rule pcoin-deposit-watch
 # follows. Run one copy per host; each reports what lives on it:
 #     152.53.171.190 -> primary host rail
-#     116.203.221.42 -> aicontrol and secondary rail
+#     116.203.221.42 -> secondary rail
 #     89.58.3.44     -> webbuilderbot (moved there 2026-09-26)
 #     35.239.156.16  -> webai.pc.am
 #     178.105.3.51   -> pcnaibot (@PcoinAiBot)
@@ -57,7 +57,7 @@ mkdir -p "$SEEN" 2>/dev/null
 #
 # Set RAILS_EXPECTED in /etc/pcoin-payment-report.conf, space-separated, using
 # the product names this script emits (see rail sections below, including
-# "webbuilderbot", "aicontrol", "webai.pc.am", "pcnaibot"). Unset means
+# "webbuilderbot", "webai.pc.am", "pcnaibot"). Unset means
 # "do not check", so a host that has never declared anything is never silently
 # accused of losing a rail.
 CONF="${CONF:-/etc/pcoin-payment-report.conf}"
@@ -218,20 +218,6 @@ if [ -r "$WBB" ]; then
             IFNULL(d.credited_usd,0), IFNULL(d.credited_rate_usd,0), IFNULL(d.credited_usd,0),
             d.txid, IFNULL(d.block_height,0), IFNULL(d.confirmations_at_credit,0), IFNULL(d.credited_at,'')
        FROM pcn_deposits d
-      WHERE d.status='credited' AND d.credited_at IS NOT NULL" \
-    local_db
-  unset U P D
-fi
-
-# ── aicontrol (116.203.221.42) ────────────────────────────────────────────
-AIC=/var/www/ai-control-server/.env
-if [ -r "$AIC" ]; then
-  env_login "$AIC"
-  [ -n "$U" ] && run_rows "aicontrol" "USD credit" \
-    "SELECT d.id, IFNULL(u.email,CONCAT('user#',d.user_id)), d.address, d.amount_sat,
-            IFNULL(d.credited_usd,0), IFNULL(d.credited_rate_usd,0), IFNULL(d.credited_usd,0),
-            d.txid, IFNULL(d.block_height,0), IFNULL(d.confirmations_at_credit,0), IFNULL(d.credited_at,'')
-       FROM pcn_deposits d LEFT JOIN users u ON u.id=d.user_id
       WHERE d.status='credited' AND d.credited_at IS NOT NULL" \
     local_db
   unset U P D

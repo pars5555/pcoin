@@ -249,7 +249,7 @@ $4" "$1"
 # each one declares the rails it is RESPONSIBLE for and the union is what
 # covers the estate. That union is written down in this directory's README --
 # a per-host list nobody adds up is how a rail ends up owned by nobody.
-RAILS_EXPECTED="${RAILS_EXPECTED:-checker webbuilderbot aicontrol 3dmodels.pc.am webai pcnaibot}"
+RAILS_EXPECTED="${RAILS_EXPECTED:-checker webbuilderbot 3dmodels.pc.am webai pcnaibot}"
 RAILS_SEEN=""
 seen_rail() { RAILS_SEEN="$RAILS_SEEN $1"; }
 
@@ -452,7 +452,7 @@ tech: PCN deposit STUCK: $label (status seen or confirming). $detail" "stuck-$la
     # "no reorgs" on the other two forever:
     #
     #   checker, 3dmodels : column reorg_flagged_at (timestamp, NULL = clean)
-    #   aicontrol         : column reorg_flagged    (tinyint)
+    #   webai             : column reorg_flagged    (tinyint)
     #   webbuilderbot     : NO column -- it writes note LIKE 'REORG %' and
     #                       pings its admin directly (PcoinWatcher::recheckCredited)
     #
@@ -599,37 +599,8 @@ if [ -r "$WBB" ]; then
     unset u p db
 fi
 
-# ------------------------------------------------------------ aicontrol -----
-AIC=/var/www/ai-control-server/.env
-if [ -r "$AIC" ]; then
-    seen_rail aicontrol
-    env_login "$AIC"
-    if [ -n "$u" ]; then
-        hb=$(mysql_q "$u" "$p" "$db" \
-            "SELECT value FROM settings WHERE \`key\`='pcoin_watcher_heartbeat';")
-        last=$(hb_field "$hb" at)
-        okflag=$(hb_field "$hb" ok)
-        err=$(hb_field "$hb" last_error)
-        age=$(age_of "$last")
-        check_heartbeat "aicontrol" "$age" "In-process setInterval in pm2 'ai-control-server' -- pm2 restart revives it."
-        if [ "$okflag" = "False" ]; then
-            plain_reason "$err"
-            alert_persistent "aicontrol-erroring" "🟡 aicontrol: its PCN payment checker keeps failing" \
-                  "aicontrol's payment checker runs, but every run fails because $PR.
-Customers affected: yes, if anyone pays aicontrol in PCN now -- they wait. Nothing is lost; it credits once the checker succeeds." \
-                  "tech: PCN watcher ERRORING: aicontrol -- last tick threw: $err" "$PR_TODO"
-        elif [ "$okflag" = "True" ]; then
-            err_clear "aicontrol-erroring"
-        fi
-        check_deposits "aicontrol" "$u" "$p" "$db" pcn_deposits first_seen_at
-    else
-        broken "aicontrol" "Its database login could not be read." "No DB_USER/DB_NAME in $AIC"
-    fi
-    unset u p db
-fi
-
 # ---------------------------------------------------------------- webai -----
-# webai.pc.am. Same shape as aicontrol: Node, MySQL on the host, an in-process
+# webai.pc.am. Node, MySQL on the host, an in-process
 # watcher writing settings.pcoin_watcher_heartbeat. Runs in Docker, so the
 # heartbeat is the only pulse visible from outside the container.
 WEBAI=/var/www/webai-server/.env
@@ -829,7 +800,7 @@ Customers affected: yes, if anyone pays pcnaibot in PCN now -- they wait. Nothin
 
     # "Alive and crediting nothing." This rail gets a real log FILE for exactly
     # this reason: check_holding reads a file and journald is not a file, so every DB-heartbeat rail in this estate --
-    # checker, webbuilderbot, aicontrol, webai -- has NO holding
+    # checker, webbuilderbot, webai -- has NO holding
     # check at all. That gap is the 2026-08-30 three-and-a-half-day outage.
     check_holding "pcnaibot" "$PCNAI_LOG"
 

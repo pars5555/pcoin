@@ -26,7 +26,7 @@ from test_alert_delivery import (FAILS, SRC, YELLOW, check, find_bash, posix, re
                                  scenario, write)
 
 NOW = int(time.time())
-RAILS = "checker webbuilderbot aicontrol 3dmodels.pc.am webai pcnaibot"
+RAILS = "checker webbuilderbot 3dmodels.pc.am webai pcnaibot"
 
 # One fake for every client: the first rule whose words are all in the call wins.
 # A rule is "word|word<TAB>answer"; the answer "FAIL" is an error without output.
@@ -54,7 +54,6 @@ PATHS = {
     "pcoin-deposit-watch": [
         ("CHK=/var/www/checker_pc_am/config/config.json\n", "CHK=%s/checker.json\n"),
         ("WBB=${WBB-/var/www/ai-bots/bots/webbuilderbot/config.json}\n", "WBB=%s/wbb.json\n"),
-        ("AIC=/var/www/ai-control-server/.env\n", "AIC=%s/aic.env\n"),
         ("WEBAI=/var/www/webai-server/.env\n", "WEBAI=%s/webai.env\n"),
         ("M3D_LOG=/var/www/3dmodels.pc.am/logs/pcn.log\n", "M3D_LOG=%s/m3d.log\n"),
         ("M3D_DIR=/var/www/3dmodels.pc.am/code\n", "M3D_DIR=%s/m3d\n"),
@@ -62,7 +61,6 @@ PATHS = {
     "pcoin-payment-report": [
         ("CHK=/var/www/checker_pc_am/config/config.json\n", "CHK=%s/checker.json\n"),
         ("WBB=${WBB-/var/www/ai-bots/bots/webbuilderbot/config.json}\n", "WBB=%s/wbb.json\n"),
-        ("AIC=/var/www/ai-control-server/.env\n", "AIC=%s/aic.env\n"),
         ("M3D=/var/www/3dmodels.pc.am/code\n", "M3D=%s/m3d\n"),
         ("SEEN=/var/lib/pcoin-monitor/reported-credits\n", "SEEN=%s/seen\n"),
     ],
@@ -99,7 +97,7 @@ class Box:
         login = {"db_user": "app", "db_pass": "pw", "db_name": "appdb"}
         write(os.path.join(self.tmp, "checker.json"), json.dumps(login))
         write(os.path.join(self.tmp, "wbb.json"), json.dumps(login))
-        for f in ("aic.env", "webai.env"):
+        for f in ("webai.env",):
             write(os.path.join(self.tmp, f), "PORT=1\nDB_USER=app\nDB_PASS=pw=1\nDB_NAME=appdb\n")
         os.makedirs(os.path.join(self.tmp, "m3d"), exist_ok=True)
         tick = "[x] seen=17 recorded=0 credited=0\n"
@@ -189,11 +187,11 @@ def hostile_login(tmp):
 
 # ===================================================================== pcoin-deposit-watch
 def dw_healthy(tmp):
-    """All six rails healthy: nothing sent, exit 0, and it says how many it looked at"""
+    """All five rails healthy: nothing sent, exit 0, and it says how many it looked at"""
     b = deposit(tmp)
     b.run()
     check(b.sent == [] and b.rc == 0, "no alert, exit 0 (rc %s, %s)" % (b.rc, b.subjects()))
-    check("all PCN deposit watchers healthy (6 rails checked)" in b.log + b.out, "the log says 6 rails were checked")
+    check("all PCN deposit watchers healthy (5 rails checked)" in b.log + b.out, "the log says 5 rails were checked")
     check("PWD_ENV pw=1\n" in b.calls, "a password with '=' in it arrives whole")
 
 
@@ -212,10 +210,10 @@ def dw_unreadable(tmp):
     write(os.path.join(tmp, "checker.json"), "{not json")
     broken("checker.pc.am", "checker: settings file is not JSON")
     write(os.path.join(tmp, "checker.json"), login)
-    env = read(os.path.join(tmp, "aic.env"))
-    write(os.path.join(tmp, "aic.env"), "DB_PASS=x\n")
-    broken("aicontrol", "aicontrol: no database user in its settings")
-    write(os.path.join(tmp, "aic.env"), env)
+    env = read(os.path.join(tmp, "webai.env"))
+    write(os.path.join(tmp, "webai.env"), "DB_PASS=x\n")
+    broken("webai", "webai: no database user in its settings")
+    write(os.path.join(tmp, "webai.env"), env)
     b.rule("mysql|pcoin_watcher_heartbeat", "")
     broken("webai", "webai: the heartbeat is empty")
     b.rule("mysql|pcoin_watcher_heartbeat", json.dumps({"at": "soon", "ok": True}))
@@ -260,7 +258,7 @@ def dw_faults(tmp):
     b.rules = list(rules)
     b.rule("mysql|'seen','confirming'|COUNT(*)", 2)
     b.run()
-    check(len(b.sent) == 4 and all("2 PCN payment(s) stuck" in s for s in b.subjects()), "stuck payments on the four MySQL rails")
+    check(len(b.sent) == 3 and all("2 PCN payment(s) stuck" in s for s in b.subjects()), "stuck payments on the three MySQL rails")
     b.rules = list(rules)
     write(os.path.join(tmp, "m3d.log"), "[x] seen=17 credited=0 skipped=index_unhealthy\n" * 40)
     b.run()
@@ -330,7 +328,7 @@ def report(tmp):
     b.rules = []
     for words in ("mysql|-e", "docker|-e"):
         b.rule(words, "")
-    write(os.path.join(tmp, "conf"), 'RAILS_EXPECTED="checker.pc.am webbuilderbot aicontrol 3dmodels.pc.am"\n')
+    write(os.path.join(tmp, "conf"), 'RAILS_EXPECTED="checker.pc.am webbuilderbot 3dmodels.pc.am"\n')
     return b
 
 
@@ -355,11 +353,11 @@ def pr_blind(tmp):
     b = report(tmp)
     b.rule("mysql|-e", "FAIL")
     b.run()
-    check(sorted(s.split(" for ")[1] for s in b.subjects()) == ["aicontrol are missing", "checker.pc.am are missing", "webbuilderbot are missing"],
-          "three rails whose login stopped working are named (%s)" % b.subjects())
+    check(sorted(s.split(" for ")[1] for s in b.subjects()) == ["checker.pc.am are missing", "webbuilderbot are missing"],
+          "two rails whose login stopped working are named (%s)" % b.subjects())
     b.rule("docker|-e", "FAIL")
     b.run(notify_rc=1)
-    check(len(b.sent) == 4 and b.rc == 2, "a fourth, and Telegram refuses: exit 2 (rc %s, %d)" % (b.rc, len(b.sent)))
+    check(len(b.sent) == 3 and b.rc == 2, "a third, and Telegram refuses: exit 2 (rc %s, %d)" % (b.rc, len(b.sent)))
 
 
 PARTS = {

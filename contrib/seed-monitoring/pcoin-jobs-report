@@ -181,10 +181,10 @@ def inprocess():
 
     A setInterval cannot be discovered from outside the process that owns it, so
     this is a written record rather than a reading -- the same honest shape as
-    the Telegram directory. It matters because the two least visible things on
-    this estate are also two of the most important: webai's and aicontrol's PCN
-    deposit watchers are both 60-second setIntervals that credit real money and
-    appear in no systemctl, no crontab and no docker inspect.
+    the Telegram directory. It matters because the least visible thing on this
+    estate is also one of the most important: webai's PCN deposit watcher is a
+    60-second setInterval that credits real money and appears in no systemctl,
+    no crontab and no docker inspect.
 
     Each entry carries `verified` (a date) so a declaration that has drifted
     shows as OLD rather than being quietly believed. A missing file is reported

@@ -48,7 +48,7 @@ the rail runs, and no single host can read all of it. So each host declares the
 rails it is responsible for in `/etc/pcoin-deposit-watch.conf`:
 
 ```sh
-RAILS_EXPECTED="aicontrol 3dmodels.pc.am"
+RAILS_EXPECTED="3dmodels.pc.am"
 ```
 
 The old webbuilderbot host (116.203.221.42) also sets `WBB=""` there: it still
@@ -65,7 +65,6 @@ the failure is silent in exactly the way this table exists to prevent.
 |---|---|---|---|
 | `checker` | 152.53.171.190 | 152.53.171.190 | MySQL `settings.last_poll_at` |
 | `webbuilderbot` | 89.58.3.44 (moved from 116.203.221.42 on 2026-09-26) | same host | MySQL `settings.last_poll_at` |
-| `aicontrol` | 116.203.221.42 | same host | MySQL `pcoin_watcher_heartbeat` |
 | `3dmodels.pc.am` | 116.203.221.42 | same host | log mtime + docker db |
 | `webai` | the webai host (`gcp`, 35.239.156.16) | same host | MySQL `pcoin_watcher_heartbeat` |
 | `pcnaibot` | 178.105.3.51 | same host | SQLite -- the only SQLite rail, so it needed its own reader |
@@ -89,7 +88,7 @@ qualifies and nobody is told, which looks exactly like nobody qualifying.
 Host addresses are in `D:\pc.am\PCOIN-SERVERS.md` (off-repo). The rails sit behind
 Cloudflare, so their origin addresses are deliberately not written down here.
 
-Six rails, all assigned. Five as of 2026-08-29; `webai` added 2026-09-06;
+Five rails, all assigned (`aicontrol` left when AI Control closed on 2026-12-24). `webai` added 2026-09-06;
 `pcnaibot` added 2026-09-13 -- it had been live and CHECKED from 178.105.3.51 for
 some time, but was missing from this table, which is the one place the design
 depends on being right. A rail that is watched but undocumented is one careless

@@ -1,5 +1,5 @@
 [Unit]
-Description=PCN rails daily activity report (checker, webbuilderbot, aicontrol, webai)
+Description=PCN rails daily activity report (checker, webbuilderbot, webai)
 Documentation=file:///usr/local/bin/pcoin-rails-daily
 # If the report itself fails, that must page. A daily report that silently
 # stops running is indistinguishable from a quiet estate, which is the exact
@@ -12,6 +12,6 @@ ExecStart=/usr/local/bin/pcoin-rails-daily
 Nice=10
 MemoryMax=128M
 CPUQuota=20%
-# Four rails over SSH, measured at about 12s. Generous, but bounded: a hung
+# The rails over SSH, measured at about 12s. Generous, but bounded: a hung
 # SSH must not leave this unit running until the next day's trigger.
 TimeoutStartSec=300
