@@ -680,7 +680,7 @@ async function studioPage({ base, creds }) {
     + card('Price list (what users pay)', tbl(['Model', 'What', 'Price', 'Default'], prices, 'Nothing on sale.'))
     + card('Latest cards', jb.ok ? tbl(['Card', 'When (UTC)', 'User', 'What', 'Price', 'Card state', 'Job', 'Result'],
         jobs.map((j) => [`P${esc(j.id)}`, at(j.created_at), `<code>${esc(j.chat_id)}</code>`,
-          `${j.kind === 'video' ? '🎬' : '🎨'} ${esc(j.api_model)} ${what(j)}<br><span class="muted">${esc(String(j.summary || '').slice(0, 90))}</span>`,
+          `${j.kind === 'video' ? '🎬' : '🎨'} ${esc(j.api_model)} ${what(j)}<br><span class="muted">${j.summary ? esc(String(j.summary).slice(0, 90)) : 'the user deleted what it was'}</span>`,
           usd(j.price_micro, 3), esc(j.state), j.job_state ? `${esc(j.job_state)}${j.error ? ` <span class="bad">${esc(String(j.error).slice(0, 80))}</span>` : ''}` : DASH,
           j.item_id ? `#${esc(j.item_id)}` : DASH]), 'No cards yet.') : failed('the latest cards', jb.error));
 }
