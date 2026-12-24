@@ -65,7 +65,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   giftDailyCapUsd: 0,
   invitesEnabled: true,
   inviteRewardUsd: 2,
-  inviteMinTopupUsd: 1,
+  inviteMinTopupUsd: 5,
 });
 
 // `base` lets the process's own config supply a default (the margin lived in pcnaibot.conf before

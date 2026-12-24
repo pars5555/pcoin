@@ -303,7 +303,7 @@ What the process itself needs is in `pcnaibot.conf`; `pcnaibot.conf.example` exp
   (`referrals.referred_chat_id` UNIQUE: one inviter per person, for life; never yourself; never a
   stranger). Paid once — `inviteRewardUsd` ($2), a `referral` row for the inviter keyed
   `referral:<invited>` — when a VIDEO of the invited person is delivered AND they have topped up at least
-  `inviteMinTopupUsd` ($1) of their own money by then (deposits minus Stars refunds; never the gift). A video
+  `inviteMinTopupUsd` ($5 since 2026-12-24) of their own money by then (deposits minus Stars refunds; never the gift). A video
   delivered before the top-up does not count, the next one does. That the top-up is needed is the owner's choice
   (2026-09-26): an account that only lives on its gift earns its inviter nothing. No caps, by the owner's decision.
   The payout hook is `deliverItem` → `onDelivered` (lib/jobs.mjs), which can never cost the user their result.
