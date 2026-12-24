@@ -48,8 +48,9 @@ WATCHER_LOG=/var/log/pcnaibot/watcher.log
 
 # ---- money ---------------------------------------------------------------
 # Margin applied to OonaCode's own RETAIL prices in /v1/models: pictures, videos and the paid chat models. NOT
-# to any vendor list price. Only the default: what the admin sets on admin.pc.am -> PcoinAiBot wins.
-MARGIN=3.0
+# to any vendor list price. 1 = users pay exactly what OonaCode charges. Only the default: what the admin sets on
+# admin.pc.am -> PcoinAiBot wins.
+MARGIN=1
 # Confirmations before a PCN deposit is credited, and before a freshly mined one is.
 MIN_CONF=3
 MIN_CONF_COINBASE=100

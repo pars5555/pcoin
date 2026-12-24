@@ -14,8 +14,10 @@ import { reserve, settle } from '../lib/billing.mjs';
 
 export const MARGIN_E6 = parseScaled('3.0', 6);
 
-// OonaCode's list: the shape and limits as served on 2026-12-23. The media PRICES ARE ROUND ONES MADE UP
-// FOR THE TESTS ($0.27 a picture and $2.52 a 5 s video with our margin); LIVE_LISTING has the real ones.
+// A margin of the tests' own, so that a price without it is seen; the bot's is 1 (settings.test.mjs).
+// OonaCode's list: the shape and limits as served on 2026-12-23. The media prices and that of GPT-6.2 Astra ARE
+// ROUND ONES MADE UP FOR THE TESTS ($0.27 a picture and $2.52 a 5 s video with this margin); LIVE_LISTING has the
+// real ones for pictures and videos.
 const image = (id, tiers, input_image, input_images, extra = {}) => ({ id, modality: 'image', available: true,
   pricing: { currency: 'USD', unit: 'image', tiers, ...(input_image ? { input_image } : {}) }, limits: { input_images, ...extra } });
 const chat = (id, name, input, output, { vision = true, read = null, write = null } = {}) => ({ id, modality: 'chat', available: true, display_name: name,
@@ -23,8 +25,7 @@ const chat = (id, name, input, output, { vision = true, read = null, write = nul
   pricing: { currency: 'USD', input_per_mtok: input, output_per_mtok: output, cache_read_per_mtok: read, cache_write_per_mtok: write } });
 const CHAT_LISTING = [
   chat('copilot-auto', 'Copilot Auto', 0.24, 1.44),
-  chat('claude-opus-5-6', 'Claude Opus 5.6', 0.48, 2.4, { read: 0.024, write: 0.6 }),
-  chat('claude-haiku-5-5', 'Claude Haiku 5.5', 0.06, 0.3, { read: 0.003, write: 0.075 }),
+  chat('gpt-6.2-astra', 'GPT-6.2 Astra', 0.48, 2.4, { read: 0.024, write: 0.6 }),
   chat('grok-4.7', 'Grok 4.7', 0.48, 1.44, { read: 0.12 }),
   chat('deepseek-v4-pro', 'DeepSeek V4 Pro (preview)', 0.24, 0.48, { vision: false }),
   chat('gpt-6-luna', 'GPT-6 Luna', 0.02, 0.1),
@@ -64,7 +65,7 @@ export const CATALOG = extractChatModels(LISTING);
 export const PICTURE = 'grok-imagine-image-2.0';
 export const VIDEO = 'grok-imagine-video-1.5-lite';
 export const VIDEO_EDIT = 'grok-imagine-video';
-export const SETTINGS = { ...DEFAULT_SETTINGS };
+export const SETTINGS = { ...DEFAULT_SETTINGS, margin: 3 };
 
 export const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('PNGBODY')]);
 export const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from('JPEGBODY')]);

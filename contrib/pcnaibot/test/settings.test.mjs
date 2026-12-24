@@ -35,6 +35,13 @@ test('with a video model that is gone go the length and quality chosen for it, a
   assert.deepEqual(read({ ...mine, pictureModel: 'gpt-image-2' }), { ...DEFAULT_SETTINGS, ...mine });
 });
 
+test('out of the box: OonaCode\'s own prices, nothing on top, and no Claude model', () => {
+  assert.equal(DEFAULT_SETTINGS.margin, 1);
+  const { chatModel, chatModelFallbacks, userChatModels } = DEFAULT_SETTINGS;
+  assert.ok(userChatModels.length > 0);
+  for (const id of [chatModel, ...chatModelFallbacks, ...userChatModels]) assert.ok(!id.startsWith('claude-'), id);
+});
+
 test('changing clips, once switched off, stays off', () => {
   const read = reader();
   assert.equal(read({ videoEditModel: '' }).videoEditModel, '');

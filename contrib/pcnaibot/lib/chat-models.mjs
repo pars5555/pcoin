@@ -2,7 +2,7 @@
 //
 // ONE IS FREE, THE OTHERS ARE PAID BY USE (owner, 2026-12-23: "good models to chose by users, all paid
 // and copilot free", "all should be charged with api prices"). Paid means: OonaCode's price per token x
-// our margin, on the tokens the model itself reports for the answer.
+// our margin (1: nothing on top), on the tokens the model itself reports for the answer.
 //
 // HOW A PAID MESSAGE IS CHARGED (bot.mjs runChat):
 //   * before the call the worst case is reserved -- the text we send plus the longest answer we allow --
@@ -53,7 +53,7 @@ export function extractChatModels(all) {
   return out;
 }
 
-// "Claude Sonnet 5.6 (preview)" -> "Claude Sonnet 5.6": the name on a button.
+// "DeepSeek V4 Pro (preview)" -> "DeepSeek V4 Pro": the name on a button.
 export const modelName = (row) => String(row?.label ?? row?.id ?? '').replace(/\s*\([^)]*\)/g, '').trim() || String(row?.id ?? '');
 
 // Prices per million tokens as whole numbers (x 1e9), or null when the model has none -- then it cannot

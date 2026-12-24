@@ -6,15 +6,14 @@ import assert from 'node:assert/strict';
 
 import { kvSetJson } from '../lib/db.mjs';
 import { DICTS, LANG_CODES } from '../lib/i18n.mjs';
-import { DEFAULT_SETTINGS } from '../lib/settings.mjs';
-import { LISTING, user } from './fixtures.mjs';
-import { APPLE, buttonsOf, CLOSED, FORWARDED, FREE, hold, inOrder, OPUS, OPUS_COST, OPUS_USAGE, OWNER, PDF, piece, pieceOf, proposes, says, scene, SKIP, START, textOf,
+import { LISTING, LIVE_LISTING, user, SETTINGS } from './fixtures.mjs';
+import { APPLE, buttonsOf, CLOSED, FORWARDED, FREE, hold, inOrder, ASTRA, ASTRA_COST, ASTRA_USAGE, OWNER, PDF, piece, pieceOf, proposes, says, scene, SKIP, START, textOf,
   wordsIn } from './bot-world.mjs';
 
 const EN = DICTS.en;
 // The lines under an answer: what it cost, and why the free model gave it.
-const PAID = textOf('chat.foot', { model: 'Claude Opus 5.6', price: '$0.0088' });
-const freeFor = (why) => textOf(`chat.foot_${why}`, { free: 'Copilot Auto', model: 'Claude Opus 5.6' });
+const PAID = textOf('chat.foot', { model: 'GPT-6.2 Astra', price: '$0.0088' });
+const freeFor = (why) => textOf(`chat.foot_${why}`, { free: 'Copilot Auto', model: 'GPT-6.2 Astra' });
 // A card of something that does not exist: not accepted.
 const BAD_CARD = { ...APPLE, sources: [999] };
 const PAGE = `<!doctype html>\n${'<p>One more line of the page.</p>\n'.repeat(100)}</html>`;
@@ -74,7 +73,7 @@ describe('bot.mjs, answers', { ...SKIP, concurrency: 4 }, () => {
   it('the price list: written by the bot, for /prices and for the question in the chat', async (t) => {
     const s = await scene(t);
     const list = await s.gets(7, EN['prices.title'], s.write(7, '/prices'));
-    inOrder(list.text, [EN['help.chat_title'], '🆓 <b>Copilot Auto</b> — free', '💎 <b>Claude Opus 5.6</b> — about $0.0087 a message', EN['models.note'],
+    inOrder(list.text, [EN['help.chat_title'], '🆓 <b>Copilot Auto</b> — free', '💎 <b>GPT-6.2 Astra</b> — about $0.0087 a message', EN['models.note'],
       EN['help.pic_title'], '<b>Grok Imagine</b> — $0.27 a picture, $0.30 to change one.', '<b>Qwen Image 3.0 Pro</b> — $0.144 a picture',
       EN['help.vid_title'], '• A 5-second video costs $2.52', '• A 5-second video from your photo costs $', '• Changing a 5-second video costs $3.30, adding 6 seconds costs $3.90',
       'before you press ✅ Make it']);
@@ -108,14 +107,27 @@ describe('bot.mjs, answers', { ...SKIP, concurrency: 4 }, () => {
     assert.equal(await s.hears(7, 'More under', s.write(7, 'how much is a picture?')), 'A picture costs $0.27. More under /prices');
   });
 
+  it('with a margin of 1 everything is shown and charged at the price OonaCode lists', async (t) => {
+    const s = await scene(t, { conf: { MARGIN: 1 }, listing: LIVE_LISTING });
+    const list = await s.gets(7, EN['prices.title'], s.write(7, '/prices'));
+    // 4,000 tokens x $0.48 and 400 x $2.40 per million; a picture at $0.0084, and $0.0012 more for each photo put in;
+    // five seconds of a clip at $0.0036.
+    inOrder(list.text, ['<b>GPT-6.2 Astra</b> — about $0.0029 a message', '<b>Grok Imagine</b> — $0.0084 a picture, $0.0096 to change one.',
+      '• A 5-second video costs $0.018', '• A 5-second video from your photo costs $0.0192', '• Changing a 5-second video costs $0.048, adding 6 seconds costs $0.0564']);
+    s.choose(ASTRA);
+    assert.match(await s.hears(7, 'Astra heard: Hello', s.write(7, 'Hello')), /GPT-6\.2 Astra · \$0\.003</);
+    await s.settled();
+    assert.deepEqual(user(s.db), { b: START - ASTRA_COST / 3, r: 0 });
+  });
+
   it('an answer that was cut at its greatest length stays text, its program too, and is paid', async (t) => {
     const s = await scene(t);
-    s.choose(OPUS);
-    s.reply = () => ({ ...says(`${PROGRAM} Then you`, OPUS_USAGE), stop_reason: 'max_tokens' });
+    s.choose(ASTRA);
+    s.reply = () => ({ ...says(`${PROGRAM} Then you`, ASTRA_USAGE), stop_reason: 'max_tokens' });
     const from = s.write(7, 'Make me a web page');
     await s.hears(7, `${EN['chat.foot_cut']}\n${PAID}`, from);
     await s.settled();
-    assert.deepEqual(user(s.db), { b: START - OPUS_COST, r: 0 });
+    assert.deepEqual(user(s.db), { b: START - ASTRA_COST, r: 0 });
     assert.equal(linesIn(s.heard(7, from)), 100);
     assert.ok(!s.said.some((m) => m.method === 'sendDocument'));
   });
@@ -123,28 +135,28 @@ describe('bot.mjs, answers', { ...SKIP, concurrency: 4 }, () => {
   it('a long paid answer: a part that got lost comes once more, and all of it is paid once; one that is refused makes it free', async (t) => {
     const s = await scene(t, { chats: [7, 8, OWNER] });
     const [one, two, three] = ['one', 'two', 'three'].map((name) => piece(name, 3000));
-    s.reply = () => says([one, two, three].join('\n\n'), OPUS_USAGE);
+    s.reply = () => says([one, two, three].join('\n\n'), ASTRA_USAGE);
     let lost = 0;
     s.refuses = (text, m) => text === two && (m.chat === 8 ? 'not enough rights to send text messages' : lost++ === 0 && 'lost');
-    for (const chat of [7, 8]) s.choose(OPUS, chat);
+    for (const chat of [7, 8]) s.choose(ASTRA, chat);
     await s.hears(7, PAID, s.write(7, 'Tell me a long story'));
     await s.hears(8, 'did not finish its answer', s.write(8, 'Tell me a long story'));
     await s.settled();
-    assert.deepEqual([s.heard(7), s.heard(8)], [[one, two, `${three}\n\n${PAID}`], [one, textOf('chat.paid_lost', { model: 'Claude Opus 5.6' })]]);
-    assert.deepEqual([user(s.db, 7), user(s.db, 8)], [{ b: START - OPUS_COST, r: 0 }, { b: START, r: 0 }]);
+    assert.deepEqual([s.heard(7), s.heard(8)], [[one, two, `${three}\n\n${PAID}`], [one, textOf('chat.paid_lost', { model: 'GPT-6.2 Astra' })]]);
+    assert.deepEqual([user(s.db, 7), user(s.db, 8)], [{ b: START - ASTRA_COST, r: 0 }, { b: START, r: 0 }]);
   });
 
   it('Telegram says "too many": the answer waits as long as it is told to, comes once and is paid once; not twice in a row', async (t) => {
     const s = await scene(t, { chats: [7, 8, OWNER] });
-    for (const chat of [7, 8]) s.choose(OPUS, chat);
+    for (const chat of [7, 8]) s.choose(ASTRA, chat);
     const tries = { 7: 0, 8: 0 };
-    s.refuses = (text, m) => text.startsWith('Opus heard: Hello') && (++tries[m.chat] === 1 || m.chat === 8) && 0;
+    s.refuses = (text, m) => text.startsWith('Astra heard: Hello') && (++tries[m.chat] === 1 || m.chat === 8) && 0;
     s.write(8, 'Hello');
-    await s.hears(7, 'Opus heard: Hello', s.write(7, 'Hello'));
+    await s.hears(7, 'Astra heard: Hello', s.write(7, 'Hello'));
     await s.kept(2, 8);
     await s.settled();
-    assert.deepEqual([tries, s.heard(7).length, s.heard(8)], [{ 7: 2, 8: 2 }, 1, [textOf('chat.paid_lost', { model: 'Claude Opus 5.6' })]]);
-    assert.deepEqual([user(s.db, 7), user(s.db, 8)], [{ b: START - OPUS_COST, r: 0 }, { b: START, r: 0 }]);
+    assert.deepEqual([tries, s.heard(7).length, s.heard(8)], [{ 7: 2, 8: 2 }, 1, [textOf('chat.paid_lost', { model: 'GPT-6.2 Astra' })]]);
+    assert.deepEqual([user(s.db, 7), user(s.db, 8)], [{ b: START - ASTRA_COST, r: 0 }, { b: START, r: 0 }]);
   });
 
   it('another language chosen while the answer is being written: it brings the keyboard in that one', async (t) => {
@@ -185,8 +197,8 @@ describe('bot.mjs, answers', { ...SKIP, concurrency: 4 }, () => {
 
   it('a card that Telegram refuses: that is said, nothing is charged, and it is not the open card', async (t) => {
     const s = await scene(t);
-    s.choose(OPUS);
-    s.reply = () => proposes(APPLE, 'An apple, with pleasure.', OPUS_USAGE);
+    s.choose(ASTRA);
+    s.reply = () => proposes(APPLE, 'An apple, with pleasure.', ASTRA_USAGE);
     s.refuses = (text, m) => !!m.keyboard?.inline_keyboard && 'BUTTON_DATA_INVALID';
     const from = s.write(7, 'An apple, please');
     await s.hears(7, EN['chat.nocard'], from);
@@ -194,14 +206,14 @@ describe('bot.mjs, answers', { ...SKIP, concurrency: 4 }, () => {
     assert.deepEqual([s.heard(7, from).length, s.cards().map((c) => c.state)], [2, ['failed']], JSON.stringify(s.heard(7, from)));
     assert.deepEqual(user(s.db), { b: START, r: 0 });
     s.reply = null;
-    await s.hears(7, 'Opus heard: Where is it?', s.write(7, 'Where is it?'));
+    await s.hears(7, 'Astra heard: Where is it?', s.write(7, 'Where is it?'));
     assert.match(s.asked.at(-1).system, /\nNo card is open\.\n/);
   });
 
   it('a card that is refused twice: the words that came with it, then that nothing was set up, and no charge', async (t) => {
     const s = await scene(t);
-    s.choose(OPUS);
-    s.reply = () => proposes(BAD_CARD, 'An apple, with pleasure.', OPUS_USAGE);
+    s.choose(ASTRA);
+    s.reply = () => proposes(BAD_CARD, 'An apple, with pleasure.', ASTRA_USAGE);
     assert.equal(await s.hears(7, 'An apple', s.write(7, 'An apple, please')), `An apple, with pleasure.\n\n${EN['chat.invalid']}`);
     assert.equal((await s.kept(2))[1], 'An apple, with pleasure.\n\n(No card was shown.)');
     await s.settled();
@@ -225,32 +237,32 @@ describe('bot.mjs, answers', { ...SKIP, concurrency: 4 }, () => {
 
   it('a paid model that gave no answer five times today rests for this user, and the free one answers', async (t) => {
     const s = await scene(t, { chats: [7, 8, OWNER] });
-    for (const chat of [7, 8]) s.choose(OPUS, chat);
+    for (const chat of [7, 8]) s.choose(ASTRA, chat);
     const NOTHING = [
-      [{ content: [{ type: 'thinking', thinking: 'First', signature: 'x' }], stop_reason: 'max_tokens', usage: OPUS_USAGE }, EN['chat.lost_thread']],
-      [says('', OPUS_USAGE), EN['chat.ask']],
-      [proposes(BAD_CARD, null, OPUS_USAGE), EN['chat.invalid']],
+      [{ content: [{ type: 'thinking', thinking: 'First', signature: 'x' }], stop_reason: 'max_tokens', usage: ASTRA_USAGE }, EN['chat.lost_thread']],
+      [says('', ASTRA_USAGE), EN['chat.ask']],
+      [proposes(BAD_CARD, null, ASTRA_USAGE), EN['chat.invalid']],
     ];
     for (const i of [0, 1, 2, 0, 1]) {
       const [answer, told] = NOTHING[i];
       s.reply = () => answer;
       await s.hears(7, told, s.write(7, 'Explain it to me'));
     }
-    assert.ok(s.asked.every((b) => b.model === OPUS), 'until then it was asked');
+    assert.ok(s.asked.every((b) => b.model === ASTRA), 'until then it was asked');
     s.reply = null;
     const n = s.asked.length;
     assert.equal(await s.hears(7, 'heard: And now?', s.write(7, 'And now?')), `Copilot heard: And now?\n\n${freeFor('rest')}`);
     assert.deepEqual(s.asked.slice(n).map((b) => b.model), [FREE]);
     assert.deepEqual(user(s.db), { b: START, r: 0 });
     // Another paid model of theirs still answers, and so does this one to somebody else.
-    s.choose('claude-haiku-5-5');
-    await s.hears(7, 'Claude Haiku 5.5 · ', s.write(7, 'Hello'));
-    await s.hears(8, 'Opus heard: Hello', s.write(8, 'Hello'));
+    s.choose('gpt-6-luna');
+    await s.hears(7, 'GPT-6 Luna · ', s.write(7, 'Hello'));
+    await s.hears(8, 'Astra heard: Hello', s.write(8, 'Hello'));
   });
 
   it('a balance too low for the paid model, and enough free answers for this hour: only that is said', async (t) => {
-    const s = await scene(t, { balanceMicro: 100, before: (db) => kvSetJson(db, 'studio:settings', { ...DEFAULT_SETTINGS, chatPerHour: 1 }) });
-    s.choose(OPUS);
+    const s = await scene(t, { balanceMicro: 100, before: (db) => kvSetJson(db, 'studio:settings', { ...SETTINGS, chatPerHour: 1 }) });
+    s.choose(ASTRA);
     await s.hears(7, freeFor('low'), s.write(7, 'One'));
     const from = s.write(7, 'Two');
     await s.hears(7, 'That is 1 messages this hour. The free assistant goes on in ', from);
@@ -271,11 +283,11 @@ describe('bot.mjs, answers', { ...SKIP, concurrency: 4 }, () => {
 
   it('a balance for a short answer only, and the model needs more: the free one answers, for nothing', async (t) => {
     const s = await scene(t, { balanceMicro: 45_000 });
-    s.choose(OPUS);
-    s.reply = (b) => (b.model === OPUS ? { content: [{ type: 'thinking', thinking: 'First', signature: 'x' }], stop_reason: 'max_tokens', usage: OPUS_USAGE } : null);
+    s.choose(ASTRA);
+    s.reply = (b) => (b.model === ASTRA ? { content: [{ type: 'thinking', thinking: 'First', signature: 'x' }], stop_reason: 'max_tokens', usage: ASTRA_USAGE } : null);
     assert.equal(await s.hears(7, 'Copilot heard', s.write(7, 'Explain it to me')),
       `Copilot heard: Explain it to me\n\n${freeFor('low')}`);
-    assert.deepEqual(s.asked.map((b) => b.model), [OPUS, FREE]);
+    assert.deepEqual(s.asked.map((b) => b.model), [ASTRA, FREE]);
     assert.ok(s.asked[0].max_tokens < 8000, `${s.asked[0].max_tokens} would have been the usual answer`);
     await s.settled();
     assert.deepEqual(user(s.db), { b: 45_000, r: 0 });
@@ -285,8 +297,8 @@ describe('bot.mjs, answers', { ...SKIP, concurrency: 4 }, () => {
   for (const [what, listing, input] of [['of something that does not exist', LISTING, BAD_CARD], ['that has no price', unpriced, APPLE]]) {
     it(`a card ${what} is not shown, and the answer costs nothing`, async (t) => {
       const s = await scene(t, { listing });
-      s.choose(OPUS);
-      s.reply = () => proposes(input, null, OPUS_USAGE);
+      s.choose(ASTRA);
+      s.reply = () => proposes(input, null, ASTRA_USAGE);
       const from = s.write(7, 'An apple, please');
       await s.wait(() => s.heard(7, from).length, () => 'nothing was said');
       await s.settled();

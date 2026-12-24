@@ -9,9 +9,8 @@ import { reconcile } from '../lib/deposits.mjs';
 import { EXAMPLES, GO_ON } from '../lib/examples.mjs';
 import { DICTS, LANG_CODES } from '../lib/i18n.mjs';
 import { createProposal } from '../lib/jobs.mjs';
-import { DEFAULT_SETTINGS } from '../lib/settings.mjs';
-import { addItem, JPEG, LISTING, mp4, PNG, user, VIDEO, videoSpec } from './fixtures.mjs';
-import { buttonsOf, FORWARDED, FREE, GOT_CLIP, GOT_PHOTO, hold, idIn, inOrder, OPUS, OPUS_USAGE, OWNER, picturesIn, proposes, scene, sentTo, SKIP, START, textOf } from './bot-world.mjs';
+import { addItem, JPEG, LISTING, mp4, PNG, user, VIDEO, videoSpec, SETTINGS } from './fixtures.mjs';
+import { buttonsOf, FORWARDED, FREE, GOT_CLIP, GOT_PHOTO, hold, idIn, inOrder, ASTRA, ASTRA_USAGE, OWNER, picturesIn, proposes, scene, sentTo, SKIP, START, textOf } from './bot-world.mjs';
 
 const EN = DICTS.en;
 const NOT_NOW = EN['again.unavailable'];
@@ -130,7 +129,7 @@ describe('bot.mjs, the keyboard and its screens', { ...SKIP, concurrency: 4 }, (
     const { m } = await taps(s, 'nav:language');
     assert.deepEqual(dataOf(m).filter((d) => d.startsWith('lang:')), LANG_CODES.map((c) => `lang:${c}`));
 
-    kvSetJson(s.db, 'studio:settings', { ...DEFAULT_SETTINGS, invitesEnabled: false });
+    kvSetJson(s.db, 'studio:settings', { ...SETTINGS, invitesEnabled: false });
     assert.deepEqual(await invites(), [undefined, undefined]);
   });
 });
@@ -138,7 +137,7 @@ describe('bot.mjs, the keyboard and its screens', { ...SKIP, concurrency: 4 }, (
 describe('bot.mjs, cards made by a tap', { ...SKIP, concurrency: 4 }, () => {
   it('an example: a card at once, in their language and with their picture model; ✅ makes it for exactly its price', async (t) => {
     const s = await scene(t, { before: (db) => db.prepare("UPDATE users SET lang = 'hy', picture_model = 'qwen-image-3.0-pro' WHERE chat_id = 7").run() });
-    s.choose(OPUS);
+    s.choose(ASTRA);
     s.credits = 48;                                       // $0.048 at OonaCode, three times that here
     const card = await cardFrom(s, 'ex:p2');
     const label = DICTS.hy['ex.p2'];
@@ -259,7 +258,7 @@ describe('bot.mjs, cards made by a tap', { ...SKIP, concurrency: 4 }, () => {
       return dataOf(await s.gets(7, '#', s.write(7, null, CLIP))).map((d) => d.split(':')[0]);
     };
     assert.deepEqual([await got(12), await got(1)], [['lo'], []], 'too long to change, and too short to go on');
-    kvSetJson(s.db, 'studio:settings', { ...DEFAULT_SETTINGS, videoEditModel: '' });
+    kvSetJson(s.db, 'studio:settings', { ...SETTINGS, videoEditModel: '' });
     assert.equal((await taps(s, 'lo:1')).m.text, NOT_NOW);
     assert.equal(s.cards().length, 1, 'only the one it was made from');
   });
@@ -282,7 +281,7 @@ describe('bot.mjs, cards made by a tap', { ...SKIP, concurrency: 4 }, () => {
 
   it('🎬 Bring it to life: the free model looks at the picture and shows a card, and only the card costs', async (t) => {
     const s = await scene(t);
-    s.choose(OPUS);
+    s.choose(ASTRA);
     s.files.set('PH1', JPEG);
     const got = await s.gets(7, GOT_PHOTO, s.write(7, null, PHOTO));
     const id = idIn(got.text);
@@ -292,7 +291,7 @@ describe('bot.mjs, cards made by a tap', { ...SKIP, concurrency: 4 }, () => {
     s.files.set('PH2', PNG);
     await s.hears(7, GOT_PHOTO, s.write(7, null, { photo: [{ file_id: 'PH2' }] }));
 
-    s.reply = () => proposes({ kind: 'video', prompt: 'the woman smiles and waves', summary: 'She smiles and waves', shape: 'same', sources: [id] }, 'Here it is.', OPUS_USAGE);
+    s.reply = () => proposes({ kind: 'video', prompt: 'the woman smiles and waves', summary: 'She smiles and waves', shape: 'same', sources: [id] }, 'Here it is.', ASTRA_USAGE);
     const { from } = await taps(s, `an:${id}`, { id: got.id });
     const card = await s.gets(7, 'She smiles and waves', from);
     assert.match(card.text, new RegExp(`Starts from #${id}\\.`));
@@ -301,11 +300,11 @@ describe('bot.mjs, cards made by a tap', { ...SKIP, concurrency: 4 }, () => {
     assert.ok(sentTo(s.asked[0]).includes(`(The user pressed 🎬 Bring it to life under #${id}:`), sentTo(s.asked[0]));
     await s.settled();
     // Nobody wonders who answered: they pressed a button.
-    for (const text of s.heard(7, from)) assert.ok(!/Copilot|Opus/.test(text), text);
+    for (const text of s.heard(7, from)) assert.ok(!/Copilot|Astra/.test(text), text);
     assert.deepEqual(user(s.db), { b: START, r: 0 });
     // What they write themselves is answered by the model they chose.
     s.reply = null;
-    await s.hears(7, 'Opus heard: Thank you', s.write(7, 'Thank you'));
+    await s.hears(7, 'Astra heard: Thank you', s.write(7, 'Thank you'));
     // Under an album there is no button: which of them should move?
     const album = s.write(7, null, { ...PHOTO, media_group_id: 'g' });
     s.write(7, null, { ...PHOTO, media_group_id: 'g' });

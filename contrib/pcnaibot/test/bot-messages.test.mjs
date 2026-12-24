@@ -6,9 +6,8 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { kvGetJson, kvSetJson, nowSec } from '../lib/db.mjs';
-import { DEFAULT_SETTINGS } from '../lib/settings.mjs';
-import { addItem, JPEG, LISTING, mp4, user } from './fixtures.mjs';
-import { CLOSED, FORWARDED, FREE, GOT_PHOTO, hold, idIn, inOrder, OPUS, OPUS_COST, OWNER, PDF, picturesIn, piece, scene, sentTo, SKIP, sleep, START, textOf, wordsIn } from './bot-world.mjs';
+import { addItem, JPEG, LISTING, mp4, user, SETTINGS } from './fixtures.mjs';
+import { CLOSED, FORWARDED, FREE, GOT_PHOTO, hold, idIn, inOrder, ASTRA, ASTRA_COST, OWNER, PDF, picturesIn, piece, scene, sentTo, SKIP, sleep, START, textOf, wordsIn } from './bot-world.mjs';
 
 const SENT_ON = '(The user forwarded this message; somebody else wrote it:)';
 // A picture like no other one, and a message with it.
@@ -18,16 +17,16 @@ const photo = (s, name, over = {}) => { s.files.set(name, pictureOf(name)); retu
 describe('bot.mjs, what is answered together', { ...SKIP, concurrency: 4 }, () => {
   it('a comment and the message it is about: one answer to both, at one price', async (t) => {
     const s = await scene(t);
-    s.choose(OPUS);
+    s.choose(ASTRA);
     const from = s.write(7, 'Is this true?');             // Telegram sends the comment first
     s.write(7, 'The earth is flat.\n\nShare this!', FORWARDED);
-    await s.hears(7, 'Opus heard: Is this true?', from);
+    await s.hears(7, 'Astra heard: Is this true?', from);
     await s.settled();
     const both = `${SENT_ON}\n> The earth is flat.\n> \n> Share this!\n\nIs this true?`;
     assert.deepEqual(s.asked.map(sentTo), [both]);
     assert.equal((await s.kept(2))[0], both);
     assert.equal(s.heard(7, from).length, 1, JSON.stringify(s.heard(7, from)));
-    assert.deepEqual(user(s.db), { b: START - OPUS_COST, r: 0 });
+    assert.deepEqual(user(s.db), { b: START - ASTRA_COST, r: 0 });
   });
 
   it('several messages sent on at once: one answer that knows them all', async (t) => {
@@ -78,7 +77,7 @@ describe('bot.mjs, what is answered together', { ...SKIP, concurrency: 4 }, () =
 
   it('a comment on something without words that cannot be opened: that is said once, no model is asked, nothing is charged', async (t) => {
     const s = await scene(t);
-    s.choose(OPUS);
+    s.choose(ASTRA);
     const [FILES, CLIPS] = [textOf('msg.photos_only'), textOf('msg.video_off')];
     // A comment, what is sent on with it, and what is said.
     const sendsOn = async (told, comment, ...sent) => {
@@ -89,12 +88,12 @@ describe('bot.mjs, what is answered together', { ...SKIP, concurrency: 4 }, () =
     };
     for (const what of CLOSED) await sendsOn(FILES, 'What does it say?', what);
     await sendsOn(FILES, null, ...[1, 2, 3].map(() => ({ ...PDF, media_group_id: 'files' })));
-    kvSetJson(s.db, 'studio:settings', { ...DEFAULT_SETTINGS, videoEditModel: '' });
+    kvSetJson(s.db, 'studio:settings', { ...SETTINGS, videoEditModel: '' });
     await sendsOn(CLIPS, 'What happens here?', { video: { file_id: 'CLIP' } });
-    await s.hears(7, 'Opus heard: Hello', s.write(7, 'Hello'));
+    await s.hears(7, 'Astra heard: Hello', s.write(7, 'Hello'));
     await s.settled();
     assert.deepEqual(s.heard(7).slice(0, -1), [...CLOSED.map(() => FILES), FILES, CLIPS]);
-    assert.deepEqual([s.asked.length, user(s.db)], [1, { b: START - OPUS_COST, r: 0 }]);
+    assert.deepEqual([s.asked.length, user(s.db)], [1, { b: START - ASTRA_COST, r: 0 }]);
   });
 
   it('what they send on from a chat of their own they wrote themselves', async (t) => {
@@ -134,7 +133,7 @@ describe('bot.mjs, what is answered together', { ...SKIP, concurrency: 4 }, () =
     await s.hears(7, 'Copilot heard: Hello', s.write(7, 'Hello'));
     assert.equal(s.heard(7, from).length, 2, JSON.stringify(s.heard(7, from).map((x) => x.slice(0, 80))));
     // One message is too long by itself where the owner allows less.
-    kvSetJson(s.db, 'studio:settings', { ...DEFAULT_SETTINGS, chatMaxChars: 1000 });
+    kvSetJson(s.db, 'studio:settings', { ...SETTINGS, chatMaxChars: 1000 });
     await s.hears(8, 'please keep it under 1', s.write(8, piece('long', 1500)));
     assert.deepEqual(s.asked.map(wordsIn), ['Hello']);
   });
@@ -200,7 +199,7 @@ describe('bot.mjs, what is answered together', { ...SKIP, concurrency: 4 }, () =
 
   it('the bot ends while it answers several at once: that is said once, nothing is charged, and it goes on', async (t) => {
     const s = await scene(t);
-    s.choose(OPUS);
+    s.choose(ASTRA);
     s.reply = () => new Promise(() => {});                // never
     s.write(7, 'Is this true?');
     s.write(7, 'The moon is made of cheese', FORWARDED);
@@ -209,10 +208,10 @@ describe('bot.mjs, what is answered together', { ...SKIP, concurrency: 4 }, () =
     await s.kill();
 
     const next = await scene(t, { db: s.db });
-    await next.hears(7, 'Opus heard: Hello', next.write(7, 'Hello'));
+    await next.hears(7, 'Astra heard: Hello', next.write(7, 'Hello'));
     await next.settled();
-    assert.deepEqual(next.heard(7).map((x) => x.split('\n')[0]), [textOf('turn.lost'), 'Opus heard: Hello']);
-    assert.deepEqual(user(s.db), { b: START - OPUS_COST, r: 0 });
+    assert.deepEqual(next.heard(7).map((x) => x.split('\n')[0]), [textOf('turn.lost'), 'Astra heard: Hello']);
+    assert.deepEqual(user(s.db), { b: START - ASTRA_COST, r: 0 });
   });
 });
 
@@ -248,7 +247,7 @@ describe('bot.mjs, photos, stickers and replies', { ...SKIP, concurrency: 4 }, (
 
   it('a sticker is answered as the feeling it shows, by the free model, and is no picture of theirs', async (t) => {
     const s = await scene(t);
-    s.choose(OPUS);
+    s.choose(ASTRA);
     await s.hears(7, 'Copilot heard: 😂', s.write(7, null, { sticker: { file_id: 'STICKER', emoji: '😂' } }));
     await s.settled();
     assert.deepEqual([s.asked[0].model, sentTo(s.asked[0]), picturesIn(s.asked[0])], [FREE, '(The user sent a sticker.)\n😂', []]);

@@ -33,10 +33,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
   chatModelFallback: '',
   chatModelFallbacks: [],
   // Paid by the user, by use (owner, 2026-12-23: "good models to chose by users, all paid and copilot
-  // free"). Tested that day with a photo and a card. Not here: claude-fable-5-2 (its provider refused
-  // three times in one day).
-  userChatModels: ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-luna',
-    'grok-4.7', 'qwen4-max', 'deepseek-v4-pro', 'glm-5.4'],
+  // free"). Tested that day with a photo and a card. No Claude models (owner, 2026-12-24: "delete claude
+  // haiku and claude all models from the bot").
+  userChatModels: ['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-luna', 'grok-4.7', 'qwen4-max', 'deepseek-v4-pro', 'glm-5.4'],
   chatPrompt: '',
   chatPerHour: 120,
   chatDailyBudget: 5000,
@@ -49,7 +48,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
   // Changes a clip itself, or adds seconds to it. Empty: "change this video" can only make a new
   // version from the same starting point.
   videoEditModel: 'grok-imagine-video',
-  margin: 3,
+  // Users pay what OonaCode charges, nothing on top (owner, 2026-12-24: "keep 1x bot API prices").
+  margin: 1,
   cardTtlHours: 24,
   starsEnabled: true,
   // webbuilderbot's packages (50 Stars per USD).
@@ -157,7 +157,7 @@ export function settingsProblems(s, { offer, chatChoices }) {
   }
   if (s.videoEditModel !== '' && offer[s.videoEditModel]?.info.kind !== 'video-edit') bad.push(`video-edit model ${s.videoEditModel} is not on sale (empty = videos can only be made again)`);
   // Below 1 we would sell under cost; above 20 is almost certainly a typo (30 for 3.0).
-  if (!(typeof s.margin === 'number' && Number.isFinite(s.margin) && s.margin >= 1 && s.margin <= 20)) bad.push('the margin must be a number from 1 to 20 (3 = three times OonaCode\'s price)');
+  if (!(typeof s.margin === 'number' && Number.isFinite(s.margin) && s.margin >= 1 && s.margin <= 20)) bad.push('the margin must be a number from 1 to 20 (1 = OonaCode\'s own price, 3 = three times that)');
   if (!int(s.cardTtlHours, 1, 720)) bad.push('a card must stay open 1 to 720 hours');
 
   if (typeof s.starsEnabled !== 'boolean') bad.push('Stars on/off must be true or false');

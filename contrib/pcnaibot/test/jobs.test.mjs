@@ -137,7 +137,7 @@ test('✅ while a paid answer is being written: the card waits for the money set
   const db = freshDb({ balanceMicro: 300_000 });
   const p = card(db, imageSpec());
   const press = () => beginJob(db, { chatId: 7, proposalId: p.id, offer: OFFER, marginE6: MARGIN_E6 });
-  const answer = reserve(db, { chatId: 7, updateId: 501, model: 'claude-opus-5-6', microUsd: 60_000n });
+  const answer = reserve(db, { chatId: 7, updateId: 501, model: 'gpt-6.2-astra', microUsd: 60_000n });
   const waits = press();
   assert.equal(waits.refused, 'writing');
   assert.match(refusalText(waits), /still writing an answer.*Press ✅ again when the answer is here/);
@@ -148,7 +148,7 @@ test('✅ while a paid answer is being written: the card waits for the money set
   // Without the answer it would be too little as well: then that is what is said.
   const poor = freshDb({ balanceMicro: 300_000 });
   const q = card(poor, videoSpec());
-  reserve(poor, { chatId: 7, updateId: 502, model: 'claude-opus-5-6', microUsd: 60_000n });
+  reserve(poor, { chatId: 7, updateId: 502, model: 'gpt-6.2-astra', microUsd: 60_000n });
   assert.deepEqual(beginJob(poor, { chatId: 7, proposalId: q.id, offer: OFFER, marginE6: MARGIN_E6 }).short, { needMicro: 2_520_000n, haveMicro: 240_000n });
 });
 
@@ -522,7 +522,7 @@ test('every kind of card says what it will make', () => {
   assert.doesNotMatch(longer, /Starts from|Changes/);
 
   // What the answer it came with cost, when that had no words of its own; under a status, if there is one.
-  assert.match(cardText(card(db, imageSpec()), { foot: '<i>Claude Opus 5.6 · $0.0088</i>' }), /Price: <b>\$0\.27<\/b>\n\n<i>Claude Opus 5\.6 · \$0\.0088<\/i>$/);
+  assert.match(cardText(card(db, imageSpec()), { foot: '<i>GPT-6.2 Astra · $0.0088</i>' }), /Price: <b>\$0\.27<\/b>\n\n<i>GPT-6\.2 Astra · \$0\.0088<\/i>$/);
 
   // Rows of before, and anything the model could have invented: never printed as HTML.
   assert.match(cardText({ ...card(db, imageSpec()), shape: '<b>', model: '<i>x' }), /· &lt;b&gt; · &lt;i&gt;x\n/);

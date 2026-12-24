@@ -41,7 +41,7 @@ const MIN_DEPOSIT_SAT = BigInt(cfg.int('MIN_DEPOSIT_PCN', 1)) * 100000000n;
 const CORROBORATE_ABOVE_MICRO = BigInt(Math.round(cfg.num('CORROBORATE_ABOVE_USD', 250) * 1e6));
 const CAP_USER_MICRO = BigInt(Math.round(cfg.num('CAP_30D_USD_PER_USER', 2000) * 1e6));
 const CAP_GLOBAL_MICRO = BigInt(Math.round(cfg.num('CAP_30D_USD_GLOBAL', 20000) * 1e6));
-const MARGIN = cfg.num('MARGIN', 3.0);
+const MARGIN = cfg.num('MARGIN', 1);
 
 const DROP_AFTER_KNOWN_TICKS = 60; // ~1h of ticks in which the mempool WAS readable
 

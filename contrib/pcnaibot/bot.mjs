@@ -162,7 +162,7 @@ const media = new MediaClient(cfg.strOr('OONACODE_BASE', 'https://api.oonacode.o
 
 // EVERY STUDIO KNOB IS THE ADMIN'S (admin.pc.am → PcoinAiBot), read fresh on each use. The margin
 // lived in pcnaibot.conf before; that value is now only the default until the admin sets one.
-const SETTINGS_BASE = { margin: cfg.num('MARGIN', 3.0) };
+const SETTINGS_BASE = { margin: cfg.num('MARGIN', DEFAULT_SETTINGS.margin) };
 const settings = () => getSettings(db, SETTINGS_BASE);
 const marginE6 = () => parseScaled(String(settings().margin), 6);
 const ALLOWED_CHATS = new Set(cfg.intList('ALLOWLIST_CHAT_IDS'));

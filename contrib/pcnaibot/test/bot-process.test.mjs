@@ -10,10 +10,9 @@ import { parseScaled } from '../lib/money.mjs';
 import { reconcile } from '../lib/deposits.mjs';
 import { kvGetJson, kvSetJson } from '../lib/db.mjs';
 import { newChat } from '../lib/chats.mjs';
-import { DEFAULT_SETTINGS } from '../lib/settings.mjs';
 import { DICTS, LANG_CODES } from '../lib/i18n.mjs';
-import { freshDb, JPEG, LISTING, mp4, paidVideo, user } from './fixtures.mjs';
-import { APPLE, freePort, GOT_CLIP, GOT_PHOTO, idIn, isCheck, launch, OPUS, OPUS_COST, OPUS_USAGE, OWNER, pieceOf, proposes, says, SKIP, START, textOf } from './bot-world.mjs';
+import { freshDb, JPEG, LISTING, mp4, paidVideo, user, SETTINGS } from './fixtures.mjs';
+import { APPLE, freePort, GOT_CLIP, GOT_PHOTO, idIn, isCheck, launch, ASTRA, ASTRA_COST, ASTRA_USAGE, OWNER, pieceOf, proposes, says, SKIP, START, textOf } from './bot-world.mjs';
 
 const PAY_TO = `0x${'aa'.repeat(20)}`;
 const SENDER = `0x${'bb'.repeat(20)}`;
@@ -133,7 +132,7 @@ test('bot.mjs: the free model, a paid one, saved chats, photos and clips', SKIP,
     asked.push(body);
     const special = reply?.(body);
     if (special) return special;
-    return body.model === OPUS ? says('**Opus** here.', OPUS_USAGE) : says('Copilot here.');
+    return body.model === ASTRA ? says('**Astra** here.', ASTRA_USAGE) : says('Copilot here.');
   };
   const linkPort = await freePort();
   const bot = await launch(t, db, world, { CLIP_LINK_BASE: 'https://clips.test/c', CLIP_LINK_PORT: linkPort });
@@ -150,7 +149,7 @@ test('bot.mjs: the free model, a paid one, saved chats, photos and clips', SKIP,
     assert.equal(await hears(7, 'Copilot', write(7, 'Hello there')), 'Copilot here.');
     assert.equal(asked.at(-1).model, 'copilot-auto');
     assert.match(asked.at(-1).system, /Copilot Auto is free/);
-    assert.match(asked.at(-1).system, /Claude Opus 5\.6 about \$0\.0087/);
+    assert.match(asked.at(-1).system, /GPT-6\.2 Astra about \$0\.0087/);
     assert.equal(asked.at(-1).messages.length, 1);
     assert.deepEqual(balance(), { b: START, r: 0 });
   });
@@ -158,78 +157,78 @@ test('bot.mjs: the free model, a paid one, saved chats, photos and clips', SKIP,
   await t.test('the menu names the models with their prices, and a tap chooses', async () => {
     const menu = await gets(7, 'Who answers you', write(7, '/models'));
     assert.match(menu.text, /Now: <b>Copilot Auto<\/b>/);
-    assert.match(menu.text, /💎 <b>Claude Opus 5\.6<\/b> — about \$0\.0087 a message\n/);
+    assert.match(menu.text, /💎 <b>GPT-6\.2 Astra<\/b> — about \$0\.0087 a message\n/);
     assert.match(menu.text, /<b>DeepSeek V4 Pro<\/b> — about \$0\.0035 a message · cannot look at photos/);
     assert.ok(!menu.text.includes('Your balance is'));
     const buttons = menu.keyboard.inline_keyboard.flat();
     assert.equal(buttons.find((b) => b.callback_data === 'mc:copilot-auto').text, '✓ Copilot Auto');
-    // The fixture's list has five of the ten on the menu; the others are not served, so not offered.
-    assert.deepEqual(buttons.filter((b) => b.callback_data.startsWith('mc:')).length, 6);
+    // The fixture's list has four of the seven on the menu; the others are not served, so not offered.
+    assert.deepEqual(buttons.filter((b) => b.callback_data.startsWith('mc:')).length, 5);
     // Labels of the keyboard, the old one included, open the same screen.
     for (const label of ['🧠 AI models', '🧠 Model: mimo-v2.5']) await hears(7, 'Who answers you', write(7, label));
 
     const from = said.length;
-    assert.equal(await tap(7, `mc:${OPUS}`, menu.id), 'Now Claude Opus 5.6 answers');
-    const redrawn = await gets(7, 'Now: <b>Claude Opus 5.6</b>', from);
+    assert.equal(await tap(7, `mc:${ASTRA}`, menu.id), 'Now GPT-6.2 Astra answers');
+    const redrawn = await gets(7, 'Now: <b>GPT-6.2 Astra</b>', from);
     assert.deepEqual([redrawn.method, redrawn.id], ['editMessageText', menu.id], 'in place, not a second menu');
     assert.equal(await tap(7, 'mc:gpt-6.2-sol'), 'That model is not offered any more');
-    assert.equal(db.prepare('SELECT chat_model m FROM users WHERE chat_id = 7').get().m, OPUS);
+    assert.equal(db.prepare('SELECT chat_model m FROM users WHERE chat_id = 7').get().m, ASTRA);
   });
 
   await t.test('a paid answer: its exact price under it, on the balance and in the ledger', async () => {
-    const text = await hears(7, 'Opus', write(7, 'And now?'));
-    assert.equal(text, '<b>Opus</b> here.\n\n<i>Claude Opus 5.6 · $0.0088</i>');
+    const text = await hears(7, 'Astra', write(7, 'And now?'));
+    assert.equal(text, '<b>Astra</b> here.\n\n<i>GPT-6.2 Astra · $0.0088</i>');
     await idle();
-    assert.deepEqual(balance(), { b: START - OPUS_COST, r: 0 });
+    assert.deepEqual(balance(), { b: START - ASTRA_COST, r: 0 });
     assert.deepEqual(db.prepare("SELECT delta_micro_usd d, note FROM ledger WHERE chat_id = 7 AND kind = 'ai_turn'").all(),
-      [{ d: -OPUS_COST, note: `chat ${OPUS} in=4000 out=400 cached=1000` }]);
+      [{ d: -ASTRA_COST, note: `chat ${ASTRA} in=4000 out=400 cached=1000` }]);
     assert.equal(asked.at(-1).max_tokens, 8000);
     // It goes on with what was said to the other model, and the price line is not part of the conversation.
     assert.deepEqual(asked.at(-1).messages.map((m) => m.content), ['Hello there', 'Copilot here.', 'And now?']);
-    assert.equal(historyOf(chatOf()).at(-1).content, '**Opus** here.');
+    assert.equal(historyOf(chatOf()).at(-1).content, '**Astra** here.');
     assert.match(await hears(7, 'Recent activity', write(7, '/balance')), /· 🧠 chat ×1 −\$0\.0088/);
   });
 
   await t.test('the paid model is down: the free one answers, and nothing is charged', async () => {
-    reply = (b) => (b.model === OPUS ? { http: 503, json: { type: 'error', error: { type: 'overloaded_error', message: 'busy' } } } : null);
+    reply = (b) => (b.model === ASTRA ? { http: 503, json: { type: 'error', error: { type: 'overloaded_error', message: 'busy' } } } : null);
     assert.equal(await hears(7, 'Copilot', write(7, 'Still there?')),
-      'Copilot here.\n\n<i>Copilot Auto (free) answered: Claude Opus 5.6 did not respond just now. Nothing was charged.</i>');
+      'Copilot here.\n\n<i>Copilot Auto (free) answered: GPT-6.2 Astra did not respond just now. Nothing was charged.</i>');
     await idle();
-    assert.equal(balance().b, START - OPUS_COST);
-    assert.equal(db.prepare('SELECT chat_model m FROM users WHERE chat_id = 7').get().m, OPUS, 'the choice stays');
+    assert.equal(balance().b, START - ASTRA_COST);
+    assert.equal(db.prepare('SELECT chat_model m FROM users WHERE chat_id = 7').get().m, ASTRA, 'the choice stays');
   });
 
   await t.test('the answer is lost on the way: told so, not charged, and not answered twice', async () => {
     const n = asked.length;
     reply = () => 'lost';
-    await hears(7, 'Claude Opus 5.6 did not finish its answer. <b>Nothing was charged</b>', write(7, 'One more'));
+    await hears(7, 'GPT-6.2 Astra did not finish its answer. <b>Nothing was charged</b>', write(7, 'One more'));
     reply = null;
     await idle();
-    assert.equal(balance().b, START - OPUS_COST);
-    assert.deepEqual(asked.slice(n).map((b) => b.model), [OPUS]);
+    assert.equal(balance().b, START - ASTRA_COST);
+    assert.deepEqual(asked.slice(n).map((b) => b.model), [ASTRA]);
     assert.match(historyOf(chatOf()).at(-1).content, /One more/);
   });
 
   await t.test('it speaks of a card that is not there: the user reads so, and pays for one answer', async () => {
     const before = balance().b;
     const n = asked.length;
-    reply = () => says('The card is ready, press ✅ to make it.', OPUS_USAGE);
+    reply = () => says('The card is ready, press ✅ to make it.', ASTRA_USAGE);
     const text = await hears(7, 'The card is ready', write(7, 'Talk about a card'));
     assert.ok(text.includes('\n\n<i>No card is open right now.'), text);
-    assert.match(text, /Claude Opus 5\.6 · \$0\.0088/);
+    assert.match(text, /GPT-6\.2 Astra · \$0\.0088/);
     assert.equal(asked.length, n + 2, 'it was asked once more, which is on us');
     // Written down after it was sent, so a moment after it was heard.
     await bot.wait(() => historyOf(chatOf()).at(-1).content.includes('(No card was shown.)'), () => `kept: ${historyOf(chatOf()).at(-1).content}`);
     reply = null;
     await idle();
-    assert.deepEqual(balance(), { b: before - OPUS_COST, r: 0 });
+    assert.deepEqual(balance(), { b: before - ASTRA_COST, r: 0 });
   });
 
   await t.test('no words, no readable count of them, or a send that Telegram refuses: not charged', async () => {
     const before = balance().b;
-    reply = () => ({ content: [], stop_reason: 'end_turn', usage: OPUS_USAGE });
+    reply = () => ({ content: [], stop_reason: 'end_turn', usage: ASTRA_USAGE });
     assert.equal(await hears(7, 'I have no answer', write(7, 'Say nothing')), 'I have no answer to that — could you say it another way?');
-    reply = () => says('UNSENDABLE', OPUS_USAGE);
+    reply = () => says('UNSENDABLE', ASTRA_USAGE);
     bot.refuses = (text) => text.includes('UNSENDABLE');
     write(7, 'And this?');
     await bot.wait(() => db.prepare("SELECT 1 FROM reservations WHERE note = 'the answer could not be sent'").get(), () => 'it was not given back');
@@ -244,19 +243,19 @@ test('bot.mjs: the free model, a paid one, saved chats, photos and clips', SKIP,
 
   await t.test('a balance that is too low: the free one answers, and the screens say why', async () => {
     const from = said.length;
-    await tap(8, `mc:${OPUS}`, 5);
+    await tap(8, `mc:${ASTRA}`, 5);
     await hears(8, '⚠️ Your balance is $0.001. Copilot Auto answers until you top up: /topup', from);
     assert.equal(await hears(8, 'Copilot', write(8, 'Hi')),
-      'Copilot here.\n\n<i>Copilot Auto (free) answered: your balance is too low for Claude Opus 5.6. /topup</i>');
+      'Copilot here.\n\n<i>Copilot Auto (free) answered: your balance is too low for GPT-6.2 Astra. /topup</i>');
     assert.deepEqual(balance(8), { b: 1000, r: 0 });
     assert.equal(db.prepare('SELECT COUNT(*) n FROM reservations WHERE chat_id = 8').get().n, 0);
   });
 
   await t.test('the owner takes the model off the list: the free one goes on, said once', async () => {
-    kvSetJson(db, 'studio:settings', { ...DEFAULT_SETTINGS, userChatModels: ['grok-4.7'] });
-    assert.match(await hears(8, 'Copilot', write(8, 'Hi again')), /Claude Opus 5\.6 is not offered any more\. \/models/);
+    kvSetJson(db, 'studio:settings', { ...SETTINGS, userChatModels: ['grok-4.7'] });
+    assert.match(await hears(8, 'Copilot', write(8, 'Hi again')), /GPT-6\.2 Astra is not offered any more\. \/models/);
     assert.equal(await hears(8, 'Copilot', write(8, 'And again')), 'Copilot here.');
-    kvSetJson(db, 'studio:settings', { ...DEFAULT_SETTINGS });
+    kvSetJson(db, 'studio:settings', { ...SETTINGS });
   });
 
   await t.test('chats are kept: a new one starts empty, the old one goes on where it stopped', async () => {
@@ -425,11 +424,11 @@ test('bot.mjs: the free model, a paid one, saved chats, photos and clips', SKIP,
 
   await t.test('the owner sees it, and can change the lists', async () => {
     const st = (await admin('/admin/settings')).data;
-    assert.deepEqual([st.stats.paidChatDay, st.stats.paidChatMicroDay, st.stats.videosDay], [2, 2 * OPUS_COST, 0], 'clips users sent are not ours');
+    assert.deepEqual([st.stats.paidChatDay, st.stats.paidChatMicroDay, st.stats.videosDay], [2, 2 * ASTRA_COST, 0], 'clips users sent are not ours');
     assert.deepEqual(st.choices.videoEdit.map((v) => [v.id, v.resolutions.at(-1)]),
       [['grok-imagine-video', { id: '720P', perSecond: '$0.66', addedPerSecond: '$0.60', readPerSecond: '$0.06' }]]);
     assert.equal(st.choices.picture[0].editPrice, '$0.30');
-    assert.equal(st.choices.chatCatalog.find((m) => m.id === OPUS).pricing.output_per_mtok, 2.4);
+    assert.equal(st.choices.chatCatalog.find((m) => m.id === ASTRA).pricing.output_per_mtok, 2.4);
     // The list of cards says what was to be done to a clip, and how long that clip is.
     const change = (await admin('/admin/jobs?limit=20')).data.jobs.find((j) => j.kind === 'video');
     assert.deepEqual([change.mode, change.seconds, change.source_seconds], ['edit', null, 7.04]);
@@ -439,14 +438,14 @@ test('bot.mjs: the free model, a paid one, saved chats, photos and clips', SKIP,
     const save = async (body) => (await admin('/admin/settings', body)).data;
     assert.equal((await save({ historyMax: 30 })).ok, true);
     // A list that was changed has to be right.
-    const wrong = await save({ userChatModels: [OPUS, 'nobody-knows-it'] });
+    const wrong = await save({ userChatModels: [ASTRA, 'nobody-knows-it'] });
     assert.match(JSON.stringify(wrong), /nobody-knows-it is not one of/);
     // A new one is tried first: one that calls no tool does not get in.
     mute = 'mimo-v2.6-flash';
-    assert.match(JSON.stringify(await save({ userChatModels: [OPUS, mute] })), /mimo-v2\.6-flash did not propose anything/);
+    assert.match(JSON.stringify(await save({ userChatModels: [ASTRA, mute] })), /mimo-v2\.6-flash did not propose anything/);
     mute = null;
-    assert.equal((await save({ userChatModels: [OPUS, 'mimo-v2.6-flash'] })).ok, true);
-    assert.deepEqual(kvGetJson(db, 'studio:settings').userChatModels, [OPUS, 'mimo-v2.6-flash']);
+    assert.equal((await save({ userChatModels: [ASTRA, 'mimo-v2.6-flash'] })).ok, true);
+    assert.deepEqual(kvGetJson(db, 'studio:settings').userChatModels, [ASTRA, 'mimo-v2.6-flash']);
   });
 
   // The door for clips that are too big to send is open, and shows nothing.

@@ -15,23 +15,23 @@ import { LIVE_LISTING, CATALOG, SETTINGS, MARGIN_E6 } from './fixtures.mjs';
 
 const LIVE = extractChatModels(LIVE_LISTING);
 const row = (id) => LIVE.find((m) => m.id === id);
-const OPUS = priceRow(row('claude-opus-5-6'));
+const ASTRA = priceRow(row('gpt-6.2-astra'));
 const use = (input_tokens, output_tokens, more = {}) => ({ input_tokens, output_tokens, ...more });
-const ask = (text) => ({ model: 'claude-opus-5-6', max_tokens: 8000, system: 'Be kind.', messages: [{ role: 'user', content: text }] });
+const ask = (text) => ({ model: 'gpt-6.2-astra', max_tokens: 8000, system: 'Be kind.', messages: [{ role: 'user', content: text }] });
 
-test('a message costs what it used: 4,000 tokens in and 400 out on Claude Opus 5.6', () => {
+test('a message costs what it used: 4,000 tokens in and 400 out on GPT-6.2 Astra', () => {
   // (4000 x $0.48 + 400 x $2.40) / 1M = $0.00288, x 3
-  assert.equal(usageMicro(use(4000, 400), OPUS, MARGIN_E6), 8640n);
+  assert.equal(usageMicro(use(4000, 400), ASTRA, MARGIN_E6), 8640n);
   assert.equal(smallMoney(8640n), '$0.0087', 'rounded up: nobody pays more than they were told');
-  assert.equal(typicalMicro(OPUS, MARGIN_E6), 8640n, 'the figure in the menu is this very message');
-  assert.equal(usageMicro(use(0, 0), OPUS, MARGIN_E6), 0n);
-  assert.equal(usageMicro(use(1, 0), OPUS, MARGIN_E6), 2n, 'rounded up to a whole micro-dollar');
+  assert.equal(typicalMicro(ASTRA, MARGIN_E6), 8640n, 'the figure in the menu is this very message');
+  assert.equal(usageMicro(use(0, 0), ASTRA, MARGIN_E6), 0n);
+  assert.equal(usageMicro(use(1, 0), ASTRA, MARGIN_E6), 2n, 'rounded up to a whole micro-dollar');
 });
 
 test('text the provider kept from an earlier message has its own price, beside the rest', () => {
   // 10,000 read at $0.024 and 2,000 written at $0.60 per 1M, x 3, on top of the message itself.
-  assert.equal(usageMicro(use(4000, 400, { cache_read_input_tokens: 10000, cache_creation_input_tokens: 2000 }), OPUS, MARGIN_E6), 8640n + 720n + 3600n);
-  assert.equal(usageMicro(use(4000, 400, { cache_read_input_tokens: null }), OPUS, MARGIN_E6), 8640n);
+  assert.equal(usageMicro(use(4000, 400, { cache_read_input_tokens: 10000, cache_creation_input_tokens: 2000 }), ASTRA, MARGIN_E6), 8640n + 720n + 3600n);
+  assert.equal(usageMicro(use(4000, 400, { cache_read_input_tokens: null }), ASTRA, MARGIN_E6), 8640n);
   // A model that names no such price: that text costs the ordinary one.
   const grok = priceRow(row('grok-4.7'));
   assert.equal(grok.write, grok.input);
@@ -42,13 +42,13 @@ test('text the provider kept from an earlier message has its own price, beside t
 test('a use that cannot be read is not a number', () => {
   for (const bad of [undefined, null, {}, { input_tokens: 5 }, { output_tokens: 5 }, use('4000', 400), use(4000, -1), use(1.5, 1), use(NaN, 1),
     use(1, 1, { cache_read_input_tokens: 'x' }), use(1, 1, { cache_creation_input_tokens: -3 })]) {
-    assert.equal(usageMicro(bad, OPUS, MARGIN_E6), null, JSON.stringify(bad));
+    assert.equal(usageMicro(bad, ASTRA, MARGIN_E6), null, JSON.stringify(bad));
   }
 });
 
 test('the budget: the longest answer when the balance allows it, a shorter one, or none', () => {
   const body = ask('Tell me about foxes.');
-  const budget = (balanceMicro) => answerBudget({ body, price: OPUS, marginE6: MARGIN_E6, balanceMicro });
+  const budget = (balanceMicro) => answerBudget({ body, price: ASTRA, marginE6: MARGIN_E6, balanceMicro });
   const full = budget(3_000_000n);
   assert.equal(full.maxTokens, MAX_ANSWER_TOKENS);
   assert.deepEqual(budget(full.microUsd), full, 'exactly enough is enough');
@@ -69,13 +69,13 @@ test('the budget: the longest answer when the balance allows it, a shorter one, 
 test('what is reserved covers the worst case: every token of the request and the longest answer', () => {
   for (const text of ['hi', 'Բարեւ, ինչպե՞ս ես', '你好，你今天怎么样', '🦊🦊🦊', 'x'.repeat(20000), 'a "quoted"\nline '.repeat(500)]) {
     const body = ask(text);
-    const b = answerBudget({ body, price: OPUS, marginE6: MARGIN_E6, balanceMicro: 10_000_000n });
+    const b = answerBudget({ body, price: ASTRA, marginE6: MARGIN_E6, balanceMicro: 10_000_000n });
     // One token a character is more than any of these models counts for ordinary text; a CJK or Armenian
     // character can be two or three. estimateTokens allows half a token for every byte.
     const tokens = Math.ceil(Buffer.byteLength(text) / 2);
     assert.ok(estimateTokens(body) >= tokens);
     for (const usage of [use(tokens, b.maxTokens), use(0, b.maxTokens, { cache_creation_input_tokens: tokens }), use(0, b.maxTokens, { cache_read_input_tokens: tokens })]) {
-      assert.ok(usageMicro(usage, OPUS, MARGIN_E6) <= b.microUsd, text.slice(0, 20));
+      assert.ok(usageMicro(usage, ASTRA, MARGIN_E6) <= b.microUsd, text.slice(0, 20));
     }
   }
 });
@@ -99,10 +99,10 @@ test('only a model with a price can be paid for', () => {
 });
 
 test('the menu: the admin\'s list in its order, less what is free, gone, unpriced or not served', () => {
-  const s = { ...SETTINGS, userChatModels: ['grok-4.7', 'copilot-auto', 'retired-model', 'deepseek-v4-pro', 'claude-opus-5-6'] };
+  const s = { ...SETTINGS, userChatModels: ['grok-4.7', 'copilot-auto', 'retired-model', 'deepseek-v4-pro', 'gpt-6.2-astra'] };
   assert.deepEqual(paidChoices(CATALOG, s).map((m) => [m.id, m.name, m.vision]),
-    [['grok-4.7', 'Grok 4.7', true], ['deepseek-v4-pro', 'DeepSeek V4 Pro', false], ['claude-opus-5-6', 'Claude Opus 5.6', true]]);
-  const altered = CATALOG.map((m) => (m.id === 'grok-4.7' ? { ...m, available: false } : m.id === 'claude-opus-5-6' ? { ...m, pricing: undefined } : m));
+    [['grok-4.7', 'Grok 4.7', true], ['deepseek-v4-pro', 'DeepSeek V4 Pro', false], ['gpt-6.2-astra', 'GPT-6.2 Astra', true]]);
+  const altered = CATALOG.map((m) => (m.id === 'grok-4.7' ? { ...m, available: false } : m.id === 'gpt-6.2-astra' ? { ...m, pricing: undefined } : m));
   assert.deepEqual(paidChoices(altered, s).map((m) => m.id), ['deepseek-v4-pro']);
   assert.deepEqual(paidChoices([], s), [], 'nothing known, nothing sold');
   assert.deepEqual(paidChoices(null, s), []);
@@ -130,9 +130,9 @@ test('names and sight, also of a model the list does not have', () => {
   assert.equal(freeModelName(CATALOG, SETTINGS), 'Copilot Auto');
   assert.equal(freeModelName([], SETTINGS), 'copilot-auto');
   assert.equal(freeModelName(null, SETTINGS), 'copilot-auto');
-  assert.equal(seesPictures(CATALOG, 'claude-opus-5-6'), true);
+  assert.equal(seesPictures(CATALOG, 'gpt-6.2-astra'), true);
   assert.equal(seesPictures(CATALOG, 'deepseek-v4-pro'), false);
-  assert.equal(seesPictures(null, 'claude-opus-5-6'), false, 'not known is not yes');
+  assert.equal(seesPictures(null, 'gpt-6.2-astra'), false, 'not known is not yes');
 });
 
 test('small money is never shown as nothing', () => {

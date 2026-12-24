@@ -41,7 +41,8 @@ code rather than skim it.
 SQLite database. A user talks with it and confirms cards — in Telegram only; there is no other way in
 (the outside-Telegram API and its keys were removed on 2026-09-14). Everything is priced in USD at
 OonaCode's live price × the house margin and debited from an **integer micro-USD** balance: a picture or
-video at the price on its ✅ button, a paid answer at what it used. The user tops that up with Telegram
+video at the price on its ✅ button, a paid answer at what it used. **The margin is 1 since 2026-12-24** (owner:
+"keep 1x bot API prices"): users pay what OonaCode charges and nothing on top. The user tops the balance up with Telegram
 Stars, or by sending PCN to a deposit address that is **theirs forever**, taken from a pool derived
 offline.
 
@@ -164,7 +165,8 @@ lib/
   answers. A sticker and 🎬 Bring it to life go to the free model for everybody: nobody chose to pay for those.
 * **Paid models** (`userChatModels`, in the order of the menu). The user picks one with 🧠 AI models or `/models`
   (`users.chat_model`; empty = the free one). It is on offer only while OonaCode serves it with a price. When the
-  admin takes a chosen one off the list, the free model answers from then on, and says so once.
+  admin takes a chosen one off the list, the free model answers from then on, and says so once. No Claude models
+  (owner, 2026-12-24).
 * **The price is OonaCode's price per token × the margin**, on the tokens the model itself reports for that
   answer (`lib/chat-models.mjs`). Every paid answer says under it what it cost.
 * **Reserve, then settle.** Before the call the worst case is held: the text we send plus the longest answer

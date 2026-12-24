@@ -6,13 +6,12 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { kvSetJson } from '../lib/db.mjs';
-import { DEFAULT_SETTINGS } from '../lib/settings.mjs';
-import { JPEG, mp4, user } from './fixtures.mjs';
-import { APPLE, buttonsOf, FORWARDED, GOT_CLIP, GOT_PHOTO, FREE, OPUS, OPUS_COST, OPUS_USAGE, OWNER, PDF, picturesIn, pieceOf, proposes, says, scene, sentTo, SKIP, sleep, START, textOf } from './bot-world.mjs';
+import { JPEG, mp4, user, SETTINGS } from './fixtures.mjs';
+import { APPLE, buttonsOf, FORWARDED, GOT_CLIP, GOT_PHOTO, FREE, ASTRA, ASTRA_COST, ASTRA_USAGE, OWNER, PDF, picturesIn, pieceOf, proposes, says, scene, sentTo, SKIP, sleep, START, textOf } from './bot-world.mjs';
 
-const set = (over) => (db) => kvSetJson(db, 'studio:settings', { ...DEFAULT_SETTINGS, ...over });
+const set = (over) => (db) => kvSetJson(db, 'studio:settings', { ...SETTINGS, ...over });
 const isCard = (m) => buttonsOf(m).some((b) => /^sc:/.test(b.callback_data ?? ''));
-const LOST = textOf('chat.paid_lost', { model: 'Claude Opus 5.6' });
+const LOST = textOf('chat.paid_lost', { model: 'GPT-6.2 Astra' });
 // The only money of this user is the welcome gift.
 const onlyGift = (db) => {
   db.prepare('DELETE FROM ledger WHERE chat_id = 7').run();
@@ -22,14 +21,14 @@ const onlyGift = (db) => {
 describe('bot.mjs, when something is in the way', { ...SKIP, concurrency: 4 }, () => {
   it('a short answer and a card that got lost on the way come once more; the answer is paid once', async (t) => {
     const s = await scene(t);
-    s.choose(OPUS);
+    s.choose(ASTRA);
     let lost = 0;
-    s.refuses = (text) => text.startsWith('Opus heard: How far') && lost++ === 0 && 'lost';
-    await s.hears(7, 'Opus heard: How far', s.write(7, 'How far is the moon?'));
+    s.refuses = (text) => text.startsWith('Astra heard: How far') && lost++ === 0 && 'lost';
+    await s.hears(7, 'Astra heard: How far', s.write(7, 'How far is the moon?'));
     await s.settled();
-    assert.deepEqual([lost, user(s.db)], [2, { b: START - OPUS_COST, r: 0 }]);
+    assert.deepEqual([lost, user(s.db)], [2, { b: START - ASTRA_COST, r: 0 }]);
 
-    s.reply = () => proposes(APPLE, 'Here is the card.', OPUS_USAGE);
+    s.reply = () => proposes(APPLE, 'Here is the card.', ASTRA_USAGE);
     let cards = 0;
     s.refuses = (text, m) => isCard(m) && cards++ === 0 && 'lost';
     const card = await s.gets(7, 'A red apple', s.write(7, 'A red apple, please'));
@@ -39,8 +38,8 @@ describe('bot.mjs, when something is in the way', { ...SKIP, concurrency: 4 }, (
 
   it('an answer Telegram does not take at all: that is said, and nothing is charged', async (t) => {
     const s = await scene(t);
-    s.choose(OPUS);
-    s.refuses = (text) => text.startsWith('Opus heard') && 'something it does not like';
+    s.choose(ASTRA);
+    s.refuses = (text) => text.startsWith('Astra heard') && 'something it does not like';
     const from = s.write(7, 'How far is the moon?');
     await s.hears(7, LOST, from);
     await s.settled();
@@ -49,14 +48,14 @@ describe('bot.mjs, when something is in the way', { ...SKIP, concurrency: 4 }, (
 
   it('the chosen model does not respond and the free one has done enough for today: try it again, not "come back tomorrow"', async (t) => {
     const s = await scene(t, { before: (db) => { set({ chatDailyBudget: 0 })(db); onlyGift(db); } });
-    s.choose(OPUS);
-    s.reply = (b) => (b.model === OPUS ? { http: 503, json: { type: 'error', error: { type: 'overloaded_error', message: 'overloaded' } } } : null);
+    s.choose(ASTRA);
+    s.reply = (b) => (b.model === ASTRA ? { http: 503, json: { type: 'error', error: { type: 'overloaded_error', message: 'overloaded' } } } : null);
     const from = s.write(7, 'What is the capital of France?');
     await s.hears(7, LOST, from);
     s.reply = null;
-    await s.hears(7, 'Opus heard: Try again', s.write(7, 'Try again'));
+    await s.hears(7, 'Astra heard: Try again', s.write(7, 'Try again'));
     await s.settled();
-    assert.deepEqual([s.heard(7, from).length, s.asked.map((b) => b.model), user(s.db)], [2, [OPUS, OPUS], { b: START - OPUS_COST, r: 0 }]);
+    assert.deepEqual([s.heard(7, from).length, s.asked.map((b) => b.model), user(s.db)], [2, [ASTRA, ASTRA], { b: START - ASTRA_COST, r: 0 }]);
     // "Again" needs the question.
     assert.equal(s.historyOf(s.chatOf(7))[0], 'What is the capital of France?');
   });
@@ -157,34 +156,34 @@ describe('bot.mjs, when something is in the way', { ...SKIP, concurrency: 4 }, (
     const words = { reply_to_message: { message_id: 500, date: 1, chat: { id: 7, type: 'private' }, from: { id: 7 }, video: { file_id: 'LONG' } } };
     const NOTE = '(The user is replying to a video that could not be opened: you have not seen it.)';
     await s.hears(7, 'Copilot heard: Make it night', s.write(7, 'Make it night', words));
-    kvSetJson(s.db, 'studio:settings', { ...DEFAULT_SETTINGS, videoEditModel: '' });
+    kvSetJson(s.db, 'studio:settings', { ...SETTINGS, videoEditModel: '' });
     await s.hears(7, 'Copilot heard: And now?', s.write(7, 'And now?', words));
     assert.deepEqual(s.asked.map(sentTo), [`${NOTE}\nMake it night`, `${NOTE}\nAnd now?`]);
   });
 
   it('a picture file too big to be looked at: the free model says so, and nobody pays for that', async (t) => {
     const s = await scene(t);
-    s.choose(OPUS);
+    s.choose(ASTRA);
     s.files.set('BIG', Buffer.concat([JPEG, Buffer.alloc(5 * 1024 * 1024)]));
     const big = { document: { file_id: 'BIG', mime_type: 'image/jpeg' } };
     await s.hears(7, 'Copilot heard: What does it say?', s.write(7, null, { ...big, caption: 'What does it say?' }));
     assert.match(s.asked[0].system, /#1[^\n]*could not be opened|could not be opened[^\n]*#1/);
     // What follows is the chosen model's again.
-    await s.hears(7, 'Opus heard: Thank you', s.write(7, 'Thank you'));
+    await s.hears(7, 'Astra heard: Thank you', s.write(7, 'Thank you'));
     await s.settled();
-    assert.deepEqual([s.asked.map((b) => b.model), user(s.db)], [[FREE, OPUS], { b: START - OPUS_COST, r: 0 }]);
+    assert.deepEqual([s.asked.map((b) => b.model), user(s.db)], [[FREE, ASTRA], { b: START - ASTRA_COST, r: 0 }]);
     // One of several: the chosen model answers about the others.
     s.files.set('SMALL', JPEG);
     const from = s.write(7, null, { photo: [{ file_id: 'SMALL' }], caption: 'Which is better?', media_group_id: 'G' });
     s.write(7, null, { ...big, media_group_id: 'G' });
-    await s.hears(7, 'Opus heard: Which is better?', from);
+    await s.hears(7, 'Astra heard: Which is better?', from);
     await s.settled();
-    assert.deepEqual([s.asked.slice(2).map((b) => [b.model, picturesIn(b).length]), user(s.db)], [[[OPUS, 1]], { b: START - 2 * OPUS_COST, r: 0 }]);
+    assert.deepEqual([s.asked.slice(2).map((b) => [b.model, picturesIn(b).length]), user(s.db)], [[[ASTRA, 1]], { b: START - 2 * ASTRA_COST, r: 0 }]);
   });
 
   it("the server's own line breaks while a model writes: who asked is told all the same", async (t) => {
     const s = await scene(t, { chats: [7, 8, OWNER] });
-    s.choose(OPUS);
+    s.choose(ASTRA);
     s.reply = () => 'lost';
     const DOWN = textOf('chat.unavailable');
     const tries = {};
@@ -199,8 +198,8 @@ describe('bot.mjs, when something is in the way', { ...SKIP, concurrency: 4 }, (
 
   it('the words above a card do not arrive: that is said, and nothing is charged', async (t) => {
     const s = await scene(t);
-    s.choose(OPUS);
-    s.reply = () => proposes({ ...APPLE, answer: 'Because of anthocyanins.' }, null, OPUS_USAGE);
+    s.choose(ASTRA);
+    s.reply = () => proposes({ ...APPLE, answer: 'Because of anthocyanins.' }, null, ASTRA_USAGE);
     s.refuses = (text) => text.includes('anthocyanins') && 'something it does not like';
     const from = s.write(7, 'Why are apples red? And draw one');
     await s.hears(7, LOST, from);

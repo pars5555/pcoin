@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 
 import { kvGetJson, kvSetJson } from '../lib/db.mjs';
 import { user } from './fixtures.mjs';
-import { FORWARDED, FREE, hold, inOrder, OPUS, OPUS_COST, OWNER, scene, sentTo, SKIP, sleep, START, textOf, wordsIn } from './bot-world.mjs';
+import { FORWARDED, FREE, hold, inOrder, ASTRA, ASTRA_COST, OWNER, scene, sentTo, SKIP, sleep, START, textOf, wordsIn } from './bot-world.mjs';
 
 const SPOKEN = '(The user spoke this; a speech recogniser wrote it down, so a word may be wrong.)';
 const RECORDING = '(The user sent a recording, written down by a speech recogniser:)';
@@ -41,20 +41,20 @@ describe('bot.mjs, voice messages', { ...SKIP, concurrency: 4 }, () => {
 
   it('a voice message with words under it is one question, and costs one answer', async (t) => {
     const s = await scene(t);
-    s.choose(OPUS);
+    s.choose(ASTRA);
     hears(s, 'It is about the red bicycle.');
     const from = speaks(s, { caption: 'Write an advert for this' });
-    await s.hears(7, 'Opus heard', from);
+    await s.hears(7, 'Astra heard', from);
     await s.settled();
     assert.equal(s.asked.length, 1);
     inOrder(sentTo(s.asked[0]), [SPOKEN]);
     for (const words of ['It is about the red bicycle.', 'Write an advert for this']) assert.ok(sentTo(s.asked[0]).split('\n').includes(words), sentTo(s.asked[0]));
-    assert.deepEqual(user(s.db), { b: START - OPUS_COST, r: 0 });
+    assert.deepEqual(user(s.db), { b: START - ASTRA_COST, r: 0 });
   });
 
   it('a recording that cannot be used: one short message says why, no model is asked, nothing is charged', async (t) => {
     const s = await scene(t, { chats: [7, 8, OWNER] });
-    s.choose(OPUS);
+    s.choose(ASTRA);
     const words = () => ({ text: 'Never mind', usage: { seconds: 4 } });
     const first = s.said.length;
     const cases = [

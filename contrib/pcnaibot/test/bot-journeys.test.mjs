@@ -10,10 +10,9 @@ import assert from 'node:assert/strict';
 
 import { kvGetJson, kvSetJson } from '../lib/db.mjs';
 import { reconcile } from '../lib/deposits.mjs';
-import { DEFAULT_SETTINGS } from '../lib/settings.mjs';
 import { DICTS } from '../lib/i18n.mjs';
-import { addItem, JPEG, mp4, user } from './fixtures.mjs';
-import { APPLE, CLOSED, GOT_CLIP, hold, idIn, OPUS, OPUS_COST, OPUS_USAGE, OWNER, proposes, says, scene, sentTo, SKIP, START, wordsIn } from './bot-world.mjs';
+import { addItem, JPEG, mp4, user, SETTINGS } from './fixtures.mjs';
+import { APPLE, CLOSED, GOT_CLIP, hold, idIn, ASTRA, ASTRA_COST, ASTRA_USAGE, OWNER, proposes, says, scene, sentTo, SKIP, START, wordsIn } from './bot-world.mjs';
 
 describe('bot.mjs, what people do with it', { ...SKIP, concurrency: 3 }, () => {
   it('a new chat while the first answer is being written: both stay, each with its own words', async (t) => {
@@ -76,7 +75,7 @@ describe('bot.mjs, what people do with it', { ...SKIP, concurrency: 3 }, () => {
     assert.equal(s.asked.length, 1, 'the words under a file were not answered as if it had been read');
 
     // A reply to a text: "why?" goes along with what it is about -- without the line on model and price.
-    const mine = { message_id: 4000, chat: { id: 7 }, from: { id: 1, is_bot: true }, text: 'The first point.\nThe second point.\n\nClaude Opus 5.6 · $0.0088' };
+    const mine = { message_id: 4000, chat: { id: 7 }, from: { id: 1, is_bot: true }, text: 'The first point.\nThe second point.\n\nGPT-6.2 Astra · $0.0088' };
     const reply = async (text, over) => { await s.hears(7, `Copilot heard: ${text}`, s.write(7, text, over)); return sentTo(s.asked.at(-1)); };
     assert.equal(await reply('Why?', { reply_to_message: mine }), '(The user is replying to your message: "The first point. The second point.")\nWhy?');
     assert.equal(await reply('And why this?', { reply_to_message: mine, quote: { text: 'second point' } }), '(The user is replying to your message: "second point")\nAnd why this?');
@@ -143,15 +142,15 @@ describe('bot.mjs, what people do with it', { ...SKIP, concurrency: 3 }, () => {
     assert.ok(before < START);
 
     // A card without words: the price of the answer stands on it, and the balance is the one after paying.
-    s.choose(OPUS);
-    s.reply = () => proposes(APPLE, null, OPUS_USAGE);
+    s.choose(ASTRA);
+    s.reply = () => proposes(APPLE, null, ASTRA_USAGE);
     const from = s.write(7, 'An apple, please');
     const card = await s.gets(7, 'A red apple', from);
     await s.settled();
-    assert.equal(user(s.db).b, before - OPUS_COST);
-    const left = Math.floor((before - OPUS_COST) / 100) / 10_000;
+    assert.equal(user(s.db).b, before - ASTRA_COST);
+    const left = Math.floor((before - ASTRA_COST) / 100) / 10_000;
     assert.ok(card.text.includes(`Price: <b>$0.27</b> · your balance $${left}`), card.text);
-    assert.ok(card.text.endsWith('\n\n<i>Claude Opus 5.6 · $0.0088</i>'), card.text);
+    assert.ok(card.text.endsWith('\n\n<i>GPT-6.2 Astra · $0.0088</i>'), card.text);
     assert.equal(s.heard(7, from).length, 1, JSON.stringify(s.heard(7, from)));
     assert.equal(reconcile(s.db).ok, true);
   });
@@ -166,7 +165,7 @@ describe('bot.mjs, what people do with it', { ...SKIP, concurrency: 3 }, () => {
     const make = card.keyboard.inline_keyboard.flat().find((b) => b.callback_data.startsWith('sc:')).callback_data;
     const changed = addItem(s.db, { kind: 'video', proposalId: Number(make.slice(3)), fileId: 'MADE', messageId: 9000 });
 
-    kvSetJson(s.db, 'studio:settings', { ...DEFAULT_SETTINGS, videoEditModel: '' });
+    kvSetJson(s.db, 'studio:settings', { ...SETTINGS, videoEditModel: '' });
     const n = s.asked.length;
     let from = s.said.length;
     assert.equal(await s.tap(7, make, card.id), 'Not made');
@@ -179,7 +178,7 @@ describe('bot.mjs, what people do with it', { ...SKIP, concurrency: 3 }, () => {
     assert.deepEqual(user(s.db), { b: 20_000_000, r: 0 });
 
     // Back on: the card that stayed open still works as far as the money goes.
-    kvSetJson(s.db, 'studio:settings', { ...DEFAULT_SETTINGS });
+    kvSetJson(s.db, 'studio:settings', { ...SETTINGS });
     from = s.said.length;
     await s.tap(7, `ag:${changed}`);
     assert.match(await s.hears(7, 'The same, in the snow', from), /Changed video<\/b> · 5 s/);
@@ -187,18 +186,18 @@ describe('bot.mjs, what people do with it', { ...SKIP, concurrency: 3 }, () => {
 
   it('an answer that breaks on our side: the user is told, and pays nothing', async (t) => {
     const s = await scene(t);
-    s.choose(OPUS);
+    s.choose(ASTRA);
     // The card's table is gone by the time the model answers with a card.
-    s.reply = () => { s.db.exec('ALTER TABLE proposals RENAME TO proposals_gone'); return proposes(APPLE, null, OPUS_USAGE); };
+    s.reply = () => { s.db.exec('ALTER TABLE proposals RENAME TO proposals_gone'); return proposes(APPLE, null, ASTRA_USAGE); };
     await s.hears(7, 'Something went wrong handling that', s.write(7, 'An apple, please'));
     await s.settled();
     assert.deepEqual(user(s.db), { b: START, r: 0 });
     s.db.exec('ALTER TABLE proposals_gone RENAME TO proposals');
     s.reply = null;
     // And the next one is answered.
-    assert.match(await s.hears(7, 'Opus heard: Still there?', s.write(7, 'Still there?')), /\$0\.0088/);
+    assert.match(await s.hears(7, 'Astra heard: Still there?', s.write(7, 'Still there?')), /\$0\.0088/);
     await s.settled();
-    assert.equal(user(s.db).b, START - OPUS_COST);
+    assert.equal(user(s.db).b, START - ASTRA_COST);
   });
 
   it('the "/" list of everybody who chose a language is renewed at the start, once', async (t) => {

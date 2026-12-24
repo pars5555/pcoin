@@ -120,6 +120,8 @@ export async function launch(t, db, world, conf = {}, bot = {}) {
   const adminPort = await freePort();
   const adminToken = 'a'.repeat(40);
   writeFileSync(join(dir, 'bot.conf'), Object.entries({
+    // Three times the listed prices, so that one shown or charged without the margin is seen.
+    MARGIN: 3,
     TELEGRAM_TOKEN: '1:test', OONACODE_KEY: 'test', OPEN_TO_ALL: 1, ADMIN_CHAT_IDS: OWNER,
     DB_PATH: db.name, BOT_HEARTBEAT_FILE: join(dir, 'bot-heartbeat.json'), ADMIN_API_TOKEN: adminToken, ADMIN_API_PORT: adminPort, ...conf,
   }).map(([k, v]) => `${k}=${v}`).join('\n'));
@@ -176,11 +178,11 @@ export async function launch(t, db, world, conf = {}, bot = {}) {
 
 export const START = 1_000_000;
 export const FREE = 'copilot-auto';
-export const OPUS = 'claude-opus-5-6';
-// What an answer of Opus uses here, and what it costs at three times the prices in LISTING: 4,000 x $0.48 +
+export const ASTRA = 'gpt-6.2-astra';
+// What an answer of Astra uses here, and what it costs at three times the prices in LISTING: 4,000 x $0.48 +
 // 400 x $2.40 + 1,000 from the cache x $0.024, per million.
-export const OPUS_USAGE = { input_tokens: 4000, output_tokens: 400, cache_read_input_tokens: 1000 };
-export const OPUS_COST = 8712;
+export const ASTRA_USAGE = { input_tokens: 4000, output_tokens: 400, cache_read_input_tokens: 1000 };
+export const ASTRA_COST = 8712;
 export const APPLE = { kind: 'image', prompt: 'a red apple on a table', summary: 'A red apple', shape: 'square' };
 export const FORWARDED = { forward_origin: { type: 'user', date: 1, sender_user: { id: 5, is_bot: false, first_name: 'Anna' } } };
 // What cannot be opened here.
@@ -237,7 +239,7 @@ export async function scene(t, { chats = [7, OWNER], balanceMicro = START, conf 
     if (path !== '/v1/messages') return null;
     if (isCheck(body)) return proposes(APPLE);
     s.asked.push(body);
-    return (await s.reply?.(body)) ?? (body.model === OPUS ? says(`Opus heard: ${wordsIn(body)}`, OPUS_USAGE) : says(`Copilot heard: ${wordsIn(body)}`));
+    return (await s.reply?.(body)) ?? (body.model === ASTRA ? says(`Astra heard: ${wordsIn(body)}`, ASTRA_USAGE) : says(`Copilot heard: ${wordsIn(body)}`));
   };
   await launch(t, db, world, conf, s);
   s.choose = (model, chat = 7) => db.prepare('UPDATE users SET chat_model = ? WHERE chat_id = ?').run(model, chat);

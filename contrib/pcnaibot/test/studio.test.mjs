@@ -793,15 +793,15 @@ test('pictures go to a model that sees, numbered and before the words; another o
   const pictures = [{ id: a, mediaType: 'image/jpeg', data: 'AAAA' }, { id: b, mediaType: 'image/png', data: 'BBBB' }];
   const build = (model, over = {}) => buildRequest(turnDeps(db, null), { chatId: 7, userContent: '(The user sent a photo: #1.)\nwhat is it?', models: [model], pictures, ...over });
 
-  const seeing = build('claude-opus-5-6', { maxTokens: 777 });
-  assert.equal(seeing.body.model, 'claude-opus-5-6');
+  const seeing = build('gpt-6.2-astra', { maxTokens: 777 });
+  assert.equal(seeing.body.model, 'gpt-6.2-astra');
   assert.equal(seeing.body.max_tokens, 777);
   assert.equal(seeing.latest, 'what is it?');
   const last = seeing.body.messages.at(-1);
   assert.deepEqual(last.content.map((x) => x.type), ['image', 'image', 'text']);
   assert.deepEqual(last.content[0].source, { type: 'base64', media_type: 'image/jpeg', data: 'AAAA' });
   assert.match(last.content[2].text, new RegExp(`^\\(Attached: #${a}, #${b}\\.\\)\n\\(The user sent`));
-  assert.match(seeing.body.system, /You are running on Claude Opus 5\.6\./);
+  assert.match(seeing.body.system, /You are running on GPT-6\.2 Astra\./);
   assert.match(seeing.body.system, new RegExp(`Attached to this message, in this order: #${a}, #${b}\\.`));
 
   const blind = build('deepseek-v4-pro');
@@ -809,13 +809,13 @@ test('pictures go to a model that sees, numbered and before the words; another o
   assert.match(blind.body.system, /You are running on DeepSeek V4 Pro\./, 'the name on the button');
   assert.match(blind.body.system, new RegExp(`You cannot look at pictures or videos, so you do not see #${a}, #${b}\\.`));
   assert.match(blind.body.system, /another model under 🧠 AI models can/);
-  assert.match(build('claude-opus-5-6', { pictures: [] }).body.system, /None is attached to this message/);
+  assert.match(build('gpt-6.2-astra', { pictures: [] }).body.system, /None is attached to this message/);
 
   // One that could not be had from Telegram is asked for again, not for its number: that they gave already.
-  const missing = build('claude-opus-5-6', { pictures: [], lost: [b] }).body.system;
+  const missing = build('gpt-6.2-astra', { pictures: [], lost: [b] }).body.system;
   assert.match(missing, new RegExp(`#${b} could not be opened .*: tell the user, and ask for it once more, sent as a photo and not as a file\\.`));
   assert.doesNotMatch(missing, /None is attached|ask the user to name its number/);
-  assert.match(build('claude-opus-5-6', { pictures: [pictures[0]], lost: [b] }).body.system, new RegExp(`in this order: #${a}\\. #${b} could not be opened`));
+  assert.match(build('gpt-6.2-astra', { pictures: [pictures[0]], lost: [b] }).body.system, new RegExp(`in this order: #${a}\\. #${b} could not be opened`));
   assert.match(build('deepseek-v4-pro', { pictures: [pictures[0]], lost: [b] }).body.system, new RegExp(`you do not see #${a}, #${b}\\.`));
 });
 
@@ -823,7 +823,7 @@ test('a fallback model gets a request of its own: its name, and no pictures when
   const db = freshDb();
   const a = addItem(db, { kind: 'upload' });
   const deps = turnDeps(db, fakeOona([down(), textAnswer('A cat.')]));
-  const ctx = { chatId: 7, userContent: 'what is it?', models: ['claude-opus-5-6', 'deepseek-v4-pro'], pictures: [{ id: a, mediaType: 'image/png', data: 'AAAA' }] };
+  const ctx = { chatId: 7, userContent: 'what is it?', models: ['gpt-6.2-astra', 'deepseek-v4-pro'], pictures: [{ id: a, mediaType: 'image/png', data: 'AAAA' }] };
   const r = await chatTurn(deps, ctx);
   assert.equal(r.model, 'deepseek-v4-pro');
   const [first, second] = deps.oona.calls;
@@ -835,11 +835,11 @@ test('a fallback model gets a request of its own: its name, and no pictures when
 test('a request built beforehand is the one that is sent -- its price was reserved', async () => {
   const db = freshDb();
   const deps = turnDeps(db, fakeOona([textAnswer('Hello!')]));
-  const request = buildRequest(deps, { chatId: 7, userContent: 'hello', models: ['claude-opus-5-6'], maxTokens: 8000 });
+  const request = buildRequest(deps, { chatId: 7, userContent: 'hello', models: ['gpt-6.2-astra'], maxTokens: 8000 });
   request.body.max_tokens = 1234;
-  const r = await chatTurn(deps, { chatId: 7, userContent: 'hello', models: ['claude-opus-5-6'], request });
+  const r = await chatTurn(deps, { chatId: 7, userContent: 'hello', models: ['gpt-6.2-astra'], request });
   assert.equal(deps.oona.calls[0], request.body);
-  assert.equal(r.model, 'claude-opus-5-6');
+  assert.equal(r.model, 'gpt-6.2-astra');
 });
 
 test('a turn reads the chat it began in, not the one the user has opened since', () => {
