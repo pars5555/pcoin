@@ -187,6 +187,10 @@ def case_pool_from_the_settings():
     check("takes the address and the pool from miner.conf",
           pc.ended() and "pool %s %s 2 45" % (POOL, ADDRESS) in pc.calls(), pc)
     pc = Pc(conf=conf)
+    pc.run("--no-ui")
+    check("and the cores too, instead of a long benchmark",
+          pc.ended() and "pool %s %s 1 45" % (POOL, ADDRESS) in pc.calls(), pc)
+    pc = Pc(conf=conf)
     pc.run("-c", "2", "--pool", "", "--no-ui")
     check("--pool '' mines alone although miner.conf names a pool",
           pc.ended() and "solo %s 2 45" % ADDRESS in pc.calls(), pc)

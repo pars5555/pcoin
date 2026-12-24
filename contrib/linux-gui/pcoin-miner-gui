@@ -5,11 +5,15 @@ The Linux counterpart of the Windows tray. It does not mine anything itself and
 holds no key: it reads the node over RPC and drives the two systemd --user
 units, so closing this window -- or killing this process -- never stops mining.
 
+install-desktop.sh puts the node, those units and this program on a computer.
+MINCONF is the one settings file: whatever unit runs the miner must read it too,
+or a new address typed in here changes nothing.
+
 No dependency beyond what a KDE or GNOME desktop already has. GTK4 through
-PyGObject draws the window, and GLib's own GDBus speaks to the tray. There is no
-AppIndicator typelib on this machine, so the StatusNotifierItem interface that
-KDE's systray actually speaks is implemented directly below -- one D-Bus object
-and one registration call.
+PyGObject draws the window, and GLib's own GDBus speaks to the tray. AppIndicator
+is not on every desktop, so the StatusNotifierItem interface that KDE's systray
+actually speaks is implemented directly below -- one D-Bus object and one
+registration call.
 """
 import json
 import os
@@ -35,6 +39,10 @@ ICONDIR = os.path.join(HOME, ".local/share/icons")
 APP_ID = "am.pc.pcoin.miner"
 CORES = os.cpu_count() or 1
 
+NO_NODE = ("PCoin is not installed for this user. Open a terminal and run:\n"
+           "curl -fsSL https://pc.am/dl/install-desktop.sh | sh")
+NO_ADDRESS = "Paste your PCoin address below and press Set to start mining."
+
 # Headroom, in percent of one core, added to the node's CPU ceiling on top of
 # whatever the mining threads want. Without it the miners eat the entire quota
 # and bitcoind's own net and message-handling threads live on the remainder --
@@ -44,7 +52,8 @@ NODE_HEADROOM = 20
 # pc.am's own palette, so this looks like the project it belongs to.
 CSS = """
 window              { background:#0a0b10; }
-.card               { background:#11131d; border:1px solid #1b1f2e; border-radius:14px; }
+.card               { background:#11131d; border:1px solid #1b1f2e; border-radius:14px;
+                      padding:14px; }
 .title              { color:#e9ebf4; font-size:15px; font-weight:800; }
 .sub                { color:#6b7288; font-size:11px; }
 .key                { color:#6b7288; font-size:12px; }
@@ -58,7 +67,7 @@ window              { background:#0a0b10; }
 .pill.off           { background:#2b1a1a; color:#f87171; }
 .pill.sync          { background:#2b2410; color:#fbbf24; }
 scale trough        { background:#161a26; border:1px solid #232838; min-height:7px; }
-scale highlight     { background:#2dd4bf; }
+scale highlight     { background:#2dd4bf; border-color:#2dd4bf; }
 scale slider        { background:#e9ebf4; min-width:17px; min-height:17px;
                       border-radius:999px; margin:-7px; }
 scale value, scale marks label { color:#6b7288; font-size:10px; }
@@ -123,21 +132,34 @@ def read_conf():
 
 def write_conf(conf):
     """The one writer for miner.conf, so no caller drops a key another set."""
+    os.makedirs(os.path.dirname(MINCONF), exist_ok=True)
     with open(MINCONF, "w") as fh:
         fh.write("# PCoin miner. Written by the PCoin Miner app.\n")
         for key in ("PAYOUT_ADDRESS", "THREADS", "POOL_URL"):
             fh.write("%s=%s\n" % (key, conf.get(key, "")))
 
 
+def not_ready():
+    """Why there is nothing to start yet, or "". Without an address the service
+    would only give up and be started again, for ever."""
+    if not os.path.exists(CLI):
+        return NO_NODE
+    return "" if read_conf().get("PAYOUT_ADDRESS") else NO_ADDRESS
+
+
 def start_mining():
-    sysctl("start", "pcoin-miner")
+    why = not_ready()
+    if why:
+        return why
+    sysctl("enable", "--now", "pcoin-miner")
     return "Mining."
 
 
 def stop_mining():
-    # systemctl stop, NOT just stopmining: the supervisor polls every 30 s and
-    # would restart mining within half a minute.
-    sysctl("stop", "pcoin-miner")
+    # The service, NOT just stopmining: the supervisor polls every 30 s and
+    # would restart mining within half a minute. And switched off, not only
+    # stopped: off means off after a restart of the computer and an update too.
+    sysctl("disable", "--now", "pcoin-miner")
     cli("stopmining")
     return "Stopped. The node stays up and connected."
 
@@ -185,10 +207,14 @@ def apply_address(addr):
     if problem:
         return problem + " Nothing was changed."
     conf = read_conf()
+    first = not conf.get("PAYOUT_ADDRESS")
     conf["PAYOUT_ADDRESS"] = addr
     write_conf(conf)
-    sysctl("restart", "pcoin-miner")
-    return "Rewards now go to %s" % addr
+    if first:       # the installer leaves the service off until it knows this
+        sysctl("enable", "pcoin-miner")
+    # Somebody who pressed Stop did not ask for mining, only for a new address.
+    sysctl("restart" if first else "try-restart", "pcoin-miner")
+    return "Saved. Rewards now go to this address."
 
 
 def fast_requested():
@@ -210,6 +236,8 @@ def set_fast(on):
     It goes in pcoin.conf and not in the systemd drop-in, because this app
     rewrites that drop-in on every core change and would silently lose it.
     """
+    if not_ready() == NO_NODE:
+        return NO_NODE
     try:
         lines = open(PCONF).read().splitlines()
     except OSError:
@@ -227,8 +255,10 @@ def set_fast(on):
         if cli("getblockcount") is not None:
             break
         time.sleep(2)
-    sysctl("restart", "pcoin-miner")
-    return ("Fast mode on. The table takes a few seconds to build."
+    else:
+        return "Saved. The node needs longer than usual to come back."
+    sysctl("try-restart", "pcoin-miner")
+    return ("Fast mode on. The node builds its table first."
             if on else "Fast mode off - back to the slower light mode.")
 
 
@@ -238,7 +268,9 @@ def apply_pool(url):
     conf = read_conf()
     conf["POOL_URL"] = url
     write_conf(conf)
-    sysctl("restart", "pcoin-miner")
+    if not_ready():
+        return "Saved. " + not_ready()
+    sysctl("try-restart", "pcoin-miner")
     if not url:
         return ("Solo. This machine mines its own blocks and keeps the whole "
                 "reward on the rare occasions it finds one.")
@@ -281,11 +313,7 @@ def apply_cores(cores):
     exercised without a display.
     """
     if cores <= 0:
-        # systemctl stop, NOT just stopmining: the supervisor polls every 30 s
-        # and would restart mining within half a minute.
-        sysctl("stop", "pcoin-miner")
-        cli("stopmining")
-        return "Stopped. The node stays up and connected."
+        return stop_mining()
 
     cores = min(cores, CORES)
     quota = cores * 100 + NODE_HEADROOM
@@ -304,6 +332,9 @@ def apply_cores(cores):
     # Applies the new ceiling live, so the node is never restarted and never
     # drops the peers it has.
     sysctl("set-property", "pcoind.service", "CPUQuota=%d%%" % quota)
+    if not_ready():
+        return "Saved. " + not_ready()
+    sysctl("enable", "pcoin-miner")
     sysctl("restart", "pcoin-miner")
     return "%d of %d cores  -  %.0f%% of this machine." % (
         cores, CORES, share_pct(cores))
@@ -408,7 +439,7 @@ class Tray:
 class Win(Gtk.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title="PCoin Miner")
-        self.set_default_size(430, 660)
+        self.set_default_size(430, -1)
         self.history = []
         self.busy = False
         self.debounce = None
@@ -417,7 +448,11 @@ class Win(Gtk.ApplicationWindow):
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         for edge in ("top", "bottom", "start", "end"):
             getattr(root, "set_margin_" + edge)(14)
-        self.set_child(root)
+        # As tall as what is in it. On a small screen the rest scrolls.
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER,
+                                    propagate_natural_height=True)
+        scroll.set_child(root)
+        self.set_child(scroll)
 
         head = Gtk.Box(spacing=10)
         if os.path.exists(ICON):
@@ -455,7 +490,7 @@ class Win(Gtk.ApplicationWindow):
         root.append(card)
 
         # ---- cores ---------------------------------------------------------
-        pcard = self._card(pad=13)
+        pcard = self._card()
 
         # The one control most people want, where they can see it.
         self.onoff = Gtk.Button(label="Stop mining")
@@ -481,9 +516,16 @@ class Win(Gtk.ApplicationWindow):
         self.scale.set_round_digits(0)
         self.scale.set_margin_top(10)
         self.scale.set_margin_bottom(2)
-        for i in range(CORES + 1):
+        # At most ten labels: one for every core made the window 938 pixels wide
+        # on a computer with 64.
+        for i in [*range(0, CORES, -(-CORES // 8)), CORES]:
             self.scale.add_mark(i, Gtk.PositionType.BOTTOM,
                                 "Off" if i == 0 else str(i))
+        # The wheel scrolls the window. Over the slider it would change the cores.
+        wheels = self.scale.observe_controllers()
+        for i in range(wheels.get_n_items()):
+            if isinstance(wheels.get_item(i), Gtk.EventControllerScroll):
+                wheels.get_item(i).set_propagation_phase(Gtk.PropagationPhase.NONE)
         self.scale_handler = self.scale.connect("value-changed", self._slid)
         pcard.append(self.scale)
 
@@ -516,12 +558,13 @@ class Win(Gtk.ApplicationWindow):
 
         prow3 = Gtk.Box(spacing=6)
         prow3.set_margin_top(7)
-        # Pools that take new miners; both answered on 22 December 2026. Our own
-        # two refuse new addresses since 5 December. Whoever mines there already
-        # can type the address. The current list: https://pc.am/mining/#pools
+        # Pools that take new miners; all three answered on 24 December 2026. Our
+        # own two refuse new addresses since 5 December. Whoever mines there
+        # already can type the address. The list: https://pc.am/mining/#pools
         for name, url in (("solo", ""),
                           ("ChatLab", "pcoin.chatlab.rocks:3333"),
-                          ("Rabid Mining", "pcn.rabidmining.com:6333")):
+                          ("Rabid Mining", "pcn.rabidmining.com:6333"),
+                          ("Kobold", "pcn.koboldpool.com:4060")):
             preset = Gtk.Button(label=name)
             preset.add_css_class("ghost")
             preset.connect("clicked", self._pool_preset, url)
@@ -529,8 +572,10 @@ class Win(Gtk.ApplicationWindow):
         pcard.append(prow3)
 
         # ---- fast mode -----------------------------------------------------
-        self.fast = Gtk.CheckButton(label="Fast mode (about 2 GB more memory, "
-                                          "several times faster)")
+        self.fast = Gtk.CheckButton()
+        self.fast.set_child(Gtk.Label(
+            label="Fast mode (about 2 GB more memory, several times faster)",
+            xalign=0, wrap=True, hexpand=True))
         self.fast.set_margin_top(14)
         self.fast_handler = self.fast.connect("toggled", self._fast)
         pcard.append(self.fast)
@@ -541,28 +586,19 @@ class Win(Gtk.ApplicationWindow):
         pcard.append(self.fhint)
         root.append(pcard)
 
-        grid = Gtk.Grid(row_spacing=9, column_spacing=14)
-        self.rows = {}
-        labels = ("Threads", "CPU ceiling", "Mode", "Pool", "Pool state",
-                  "Shares", "Blocks found", "Chain", "Peers", "Difficulty")
-        for i, key in enumerate(labels):
-            klab = Gtk.Label(label=key, xalign=0)
-            klab.add_css_class("key")
-            vlab = Gtk.Label(label="-", xalign=1)
-            vlab.add_css_class("val")
-            vlab.set_hexpand(True)
-            grid.attach(klab, 0, i, 1, 1)
-            grid.attach(vlab, 1, i, 1, 1)
-            self.rows[key] = vlab
-        scard = self._card(pad=15)
-        scard.append(grid)
-        root.append(scard)
-
-        fcard = self._card(pad=13)
-        flab = Gtk.Label(label="PAID TO", xalign=0)
+        fcard = self._card()
+        # Copy is up here to leave room for the whole address: people compare its
+        # last letters.
+        frow = Gtk.Box(spacing=8)
+        frow.set_margin_bottom(6)
+        flab = Gtk.Label(label="PAID TO", xalign=0, hexpand=True)
         flab.add_css_class("herounit")
-        flab.set_margin_bottom(6)
-        fcard.append(flab)
+        frow.append(flab)
+        copy = Gtk.Button(label="Copy")
+        copy.add_css_class("ghost")
+        copy.connect("clicked", self._copy)
+        frow.append(copy)
+        fcard.append(frow)
         arow = Gtk.Box(spacing=8)
         self.addr = Gtk.Entry()
         self.addr.add_css_class("mono")
@@ -574,11 +610,6 @@ class Win(Gtk.ApplicationWindow):
         seta.set_valign(Gtk.Align.CENTER)
         seta.connect("clicked", self._addr)
         arow.append(seta)
-        copy = Gtk.Button(label="Copy")
-        copy.add_css_class("ghost")
-        copy.set_valign(Gtk.Align.CENTER)
-        copy.connect("clicked", self._copy)
-        arow.append(copy)
         fcard.append(arow)
         self.ahint = Gtk.Label(label="", xalign=0)
         self.ahint.add_css_class("sub")
@@ -594,17 +625,31 @@ class Win(Gtk.ApplicationWindow):
         fcard.append(note)
         root.append(fcard)
 
+        grid = Gtk.Grid(row_spacing=9, column_spacing=14)
+        self.rows = {}
+        labels = ("Threads", "CPU ceiling", "Mode", "Pool", "Pool state",
+                  "Shares", "Blocks found", "Chain", "Peers", "Difficulty")
+        for i, key in enumerate(labels):
+            klab = Gtk.Label(label=key, xalign=0)
+            klab.add_css_class("key")
+            vlab = Gtk.Label(label="-", xalign=1, wrap=True,
+                             justify=Gtk.Justification.RIGHT)
+            vlab.add_css_class("val")
+            vlab.set_hexpand(True)
+            grid.attach(klab, 0, i, 1, 1)
+            grid.attach(vlab, 1, i, 1, 1)
+            self.rows[key] = vlab
+        scard = self._card()
+        scard.append(grid)
+        root.append(scard)
+
         # Closing hides to the tray. Mining belongs to the systemd units, so
         # neither closing nor killing this process stops any work.
         self.connect("close-request", self._hide)
 
-    def _card(self, pad=16):
+    def _card(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         box.add_css_class("card")
-        box.set_margin_top(pad)
-        box.set_margin_bottom(pad)
-        box.set_margin_start(pad)
-        box.set_margin_end(pad)
         return box
 
     def _hide(self, *_args):
@@ -873,7 +918,11 @@ class App(Gtk.Application):
         # pool is unreachable or refuses this address; poolstate tells the truth.
         state = miner.get("poolstate")
         nowork = bool(mining and state and state != "mining")
-        if nowork:
+        missing = "" if win.busy or mining else not_ready()
+        if missing:
+            win.pill.add_css_class("sync")
+            win.pill.set_text("NOT INSTALLED" if missing == NO_NODE else "NO ADDRESS")
+        elif nowork:
             win.pill.add_css_class("sync")
             win.pill.set_text("NO WORK")
         elif mining:
@@ -901,8 +950,13 @@ class App(Gtk.Application):
             if nowork:
                 win.phint.set_text("The pool gives no work: %s"
                                    % (miner.get("poolstatus") or state))
-            elif win.phint.get_text().startswith("The pool gives no work"):
+            elif missing:
+                if missing not in win.phint.get_text():
+                    win.phint.set_text(missing)
+            elif any(old in win.phint.get_text() for old in
+                     ("The pool gives no work", NO_NODE, NO_ADDRESS)):
                 win.phint.set_text("")
+            win.phint.set_selectable(missing == NO_NODE)    # a command to copy
         # Never overwrite what someone is typing.
         if not win.busy and not win.pool_entry.has_focus():
             current = conf.get("POOL_URL") or ""
@@ -942,9 +996,14 @@ class App(Gtk.Application):
             win.show_fast(fast_requested())
             if mode == "light" and miner.get("modereason"):
                 win.fhint.set_text(miner.get("modereason"))
-            elif mode == "fast" and not miner.get("largepages") \
-                    and miner.get("largepagesreason"):
-                win.fhint.set_text(miner.get("largepagesreason"))
+            elif mode == "fast":
+                # The node's own words are for technicians.
+                why = "" if miner.get("largepages") else miner.get("largepagesreason")
+                win.fhint.set_text("Large pages would add about a third: see pc.am/mining"
+                                   if why else "")
+                win.fhint.set_tooltip_text(why or None)
+            elif missing != NO_NODE and win.fhint.get_text() == NO_NODE:
+                win.fhint.set_text("")
 
         # Only ever mirror a value we actually know. An UNKNOWN ceiling leaves
         # the slider alone rather than guessing a position.

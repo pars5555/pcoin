@@ -22,6 +22,7 @@ set -eu
 DATADIR=${PCOIN_DATADIR:-/var/lib/pcoin}
 CLI="${PCOIN_BIN:-/opt/pcoin/bin}/bitcoin-cli -datadir=$DATADIR"
 CONF=${PCOIN_CONF:-/etc/pcoin/miner.conf}
+SETUP=${PCOIN_SETUP:-sudo pcoin-setup}      # what the messages tell people to use
 
 TTL=120       # mining stops this long after the last keep-alive
 POLL=30       # keep-alive interval, comfortably inside TTL
@@ -31,11 +32,11 @@ NOPEER_WARN=600      # in IBD with zero peers this long -> say so, loudly
 
 log() { printf '%s\n' "$*"; }   # journald captures stdout
 
-[ -f "$CONF" ] || { log "no $CONF -- run: sudo pcoin-setup"; exit 1; }
+[ -f "$CONF" ] || { log "no $CONF -- make it with: $SETUP"; exit 1; }
 # shellcheck disable=SC1090
 ADDR=$(sed -n 's/^PAYOUT_ADDRESS=//p' "$CONF" | tail -1)
 THREADS=$(sed -n 's/^THREADS=//p' "$CONF" | tail -1)
-[ -n "$ADDR" ] || { log "no PAYOUT_ADDRESS in $CONF -- run: sudo pcoin-setup"; exit 1; }
+[ -n "$ADDR" ] || { log "no PAYOUT_ADDRESS in $CONF -- enter one with: $SETUP"; exit 1; }
 [ -n "$THREADS" ] || THREADS=1
 # Empty means solo, which is the default and what every existing install keeps.
 POOL_URL=$(sed -n 's/^POOL_URL=//p' "$CONF" | tail -1)
@@ -67,7 +68,7 @@ done
 case "$RES" in
     *'"isvalid": true'*) : ;;
     *) log "REFUSING TO MINE: the node says $ADDR is not a valid address."
-       log "Fix it with: sudo pcoin-setup"
+       log "Fix it with: $SETUP"
        exit 1 ;;
 esac
 
@@ -81,7 +82,7 @@ number() { printf '%s' "$2" | grep -o "\"$1\":[0-9]*" | head -1 | cut -d: -f2; }
 
 # Anything but a clear answer from the node means "not yet". WHY is for the log.
 pq_safe() {
-    WHY="the payout address starts with pc1z, and this node does not say whether that is safe yet (too old, or busy). Upgrade PCoin, or run sudo pcoin-setup and use a pc1q address."
+    WHY="the payout address starts with pc1z, and this node does not say whether that is safe yet (too old, or busy). Upgrade PCoin, or enter a pc1q address with: $SETUP"
     DEP=$(flat "$($CLI getdeploymentinfo 2>/dev/null)")
     PQ=$(printf '%s' "$DEP" | grep -o '"pqv2":{[^}]*}') || return 1
     case "$PQ" in *'"active":true'*) return 0 ;; esac
@@ -91,7 +92,7 @@ pq_safe() {
     FROM=$ON
     [ -n "$POOL_URL" ] || FROM=$((ON - 100))
     [ "$TIP" -ge "$FROM" ] && return 0
-    WHY="the payout address starts with pc1z, and before block $ON anyone can take coins paid to one. This node is at block $TIP; mining starts by itself at block $FROM. To mine now, run sudo pcoin-setup and use a pc1q address."
+    WHY="the payout address starts with pc1z, and before block $ON anyone can take coins paid to one. This node is at block $TIP; mining starts by itself at block $FROM. To mine now, enter a pc1q address with: $SETUP"
     return 1
 }
 
@@ -107,7 +108,7 @@ case "$(flat "$RES")" in
     *'"witness_version":0,'*|*'"isscript":true,"iswitness":true,"witness_version":1,'*) : ;;
     *'"iswitness":true'*)
         log "REFUSING TO MINE: this network has no rules for $ADDR, so anyone could take coins paid to it."
-        log "Fix it with: sudo pcoin-setup"
+        log "Fix it with: $SETUP"
         exit 1 ;;
 esac
 
@@ -147,9 +148,8 @@ else
             log "STUCK: $((WAITED / 60)) min with ZERO peers."
             log "  This node cannot sync because it has nothing to sync FROM,"
             log "  so this wait will never finish on its own."
-            log "  Fix: give it a peer, then restart the node --"
-            log "    echo 'addnode=<host>:9444' | sudo tee -a $DATADIR/pcoin.conf"
-            log "    sudo systemctl restart pcoind"
+            log "  Fix: add a line addnode=<host>:9444 to $DATADIR/pcoin.conf,"
+            log "  then restart the pcoind service."
             log "  Refusing to mine meanwhile is deliberate: mining with no peers"
             log "  builds a private fork whose blocks are worth nothing."
         else

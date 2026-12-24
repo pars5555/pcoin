@@ -369,7 +369,10 @@ case_31_install() {
 
 # --- build-deb.sh ------------------------------------------------------------
 case_41_build_deb() {
-    machine; mkdir "$M/src"; echo x > "$M/src/bitcoind"; echo x > "$M/src/bitcoin-cli"
+    machine; mkdir "$M/src"; echo x > "$M/src/bitcoin-cli"
+    # The builder asks the node which release it is; this is how the real one answers.
+    printf '#!/bin/sh\necho "PCoin Core daemon version v29.4.0 (PCoin release v9.9.9)"\n' > "$M/src/bitcoind"
+    chmod +x "$M/src/bitcoind"
     fake objdump <<'X'
 [ "$1" = -T ] && echo '0000 DF *UND* GLIBC_2.35 memcpy'
 exit 0
@@ -381,13 +384,18 @@ X
 exit 0
 X
     on bash "$DIR/build-deb.sh" 9.9.9 "$M/src" "$M/deb" > "$M/out" 2>&1
-    local c=$M/deb/pkg/usr/share/doc/pcoin/copyright
+    local code=$? c=$M/deb/pkg/usr/share/doc/pcoin/copyright
+    ck "build-deb.sh: builds a package" [ "$code" = 0 ]
     ck "build-deb.sh: the package has PCoin's and RandomX's licence" \
         eval 'grep -q "The Bitcoin Core developers" "$c" && grep -q tevador "$c" && grep -q "Redistributions in binary form" "$c"'
     # The same script in a tree without the licence texts.
     mkdir -p "$M/tree/contrib/linux-deb"; cp "$DIR"/* "$M/tree/contrib/linux-deb/"
+    on bash "$M/tree/contrib/linux-deb/build-deb.sh" 9.9.9 "$M/src" "$M/deb2" > "$M/out" 2>&1; code=$?
     ck "build-deb.sh: refuses to build without the licence texts" \
-        not on bash "$M/tree/contrib/linux-deb/build-deb.sh" 9.9.9 "$M/src" "$M/deb2"
+        eval '[ $code != 0 ] && printed "missing licence text"'
+    on bash "$DIR/build-deb.sh" 9.9.8 "$M/src" "$M/deb3" > "$M/out" 2>&1; code=$?
+    ck "build-deb.sh: refuses a node that says it is another release" \
+        eval '[ $code != 0 ] && printed "REFUSING TO BUILD"'
 }
 
 case_00_syntax() {

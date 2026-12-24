@@ -110,6 +110,19 @@ DEPLOYMENTS = {
     # The two name servers behind dnsseed.pc.am, the name a new node asks first.
     "dnsseed-ns1": ("contrib/dnsseed", "/opt/pcoin-dnsseed", "~/.ssh/id_ed25519", ["*.mjs"]),
     "dnsseed-ns2": ("contrib/dnsseed", "/opt/pcoin-dnsseed", "~/.ssh/parsos_server", ["*.mjs"]),
+    # What pc.am tells people to run, straight from the web. No website deploy
+    # touches this folder: it is copied by hand, from three folders of this repo.
+    # In August 2026 its install.ps1 was old for weeks and switched mining off at
+    # every update. SHA256SUMS.txt is not compared here, because it is made from
+    # the releases; pcoin-monitor.mjs compares it with GitHub.
+    "dl": ("contrib/windows-tray", "/var/www/pc.am/dl", "~/.ssh/id_ed25519",
+           ["*.ps1", "*.sh", "pcoin-miner*"], {},
+           {"install.sh": "contrib/linux-deb/install.sh",
+            "mine.sh": "contrib/linux-deb/mine.sh",
+            "pcoin-miner-supervisor": "contrib/linux-deb/pcoin-miner-supervisor",
+            "install-desktop.sh": "contrib/linux-gui/install-desktop.sh",
+            "pcoin-miner": "contrib/linux-gui/pcoin-miner",
+            "pcoin-miner-gui": "contrib/linux-gui/pcoin-miner-gui"}),
     # The unified admin panel, including the pinned Move PCN crypto bundle: a
     # drifted bundle is refused by the panel itself, but a drifted server.mjs
     # is not, and it is the file that decides which routes can spend.

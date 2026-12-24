@@ -537,8 +537,9 @@ def main():
                     help="pool host:port, or '' to mine alone (default: "
                          "POOL_URL in miner.conf, else alone). Pools that take "
                          "new miners: https://pc.am/mining/#pools")
-    ap.add_argument("-c", "--cores", default="auto",
-                    help="number of cores, or 'auto' to benchmark (default: auto)")
+    ap.add_argument("-c", "--cores",
+                    help="number of cores, or 'auto' to benchmark (default: "
+                         "THREADS in miner.conf, else auto)")
     ap.add_argument("--bench-secs", type=int, default=12,
                     help="seconds per step when benchmarking (default: 12)")
     ap.add_argument("--cli", help="path to bitcoin-cli")
@@ -546,6 +547,9 @@ def main():
     ap.add_argument("--conf", help="node config file")
     ap.add_argument("--no-ui", action="store_true",
                     help="start mining, print one status line, exit")
+    ap.add_argument("--check-address", metavar="ADDRESS",
+                    help="only say why this address must not be mined to; "
+                         "ends with 0 when it is fine")
     args = ap.parse_args()
 
     cli = find_cli(args.cli)
@@ -558,12 +562,17 @@ def main():
                  "Start it first, e.g.  systemctl --user start pcoind"
                  % (node.last_error or "no reply"))
 
+    if args.check_address is not None:      # install-desktop.sh asks this way
+        sys.exit(address_problem(node, args.check_address))
+
     info = node("getcpuminerinfo") or {}
     total = info.get("cores") or os.cpu_count() or 1
 
     conf = read_conf()
     address = args.address or conf.get("PAYOUT_ADDRESS")
     pool = conf.get("POOL_URL", "") if args.pool is None else args.pool
+    threads = conf.get("THREADS", "").strip()
+    args.cores = args.cores or (threads if threads not in ("", "0") else "auto")
     if not address:
         sys.exit("pcoin-miner: --address is required (no miner.conf to read one from)")
 

@@ -179,71 +179,99 @@
 
       <!-- ================= LINUX ================= -->
       <section class="panel" id="p-lin">
-        <p class="muted">Two ways to run it. The <strong>desktop app</strong> if you have a
-        graphical session, or the <strong>terminal miner</strong> — which is the one to use on a
-        server, over SSH, or on any machine with no desktop at all.</p>
+        <p class="muted">Two ways, one line each. On a <strong>PC with a desktop</strong> take the
+        app: it has a window with a start button. On a <strong>server</strong>, or any machine you
+        reach over SSH, take the package. Use only one of them on a computer.</p>
 
-        <h2>Debian and Ubuntu — one line</h2>
+        <h2>On a desktop PC: the app</h2>
+        <p class="muted">Open a terminal, paste this line and press Enter. Leave out <code>sudo</code>:
+        everything goes into your own home folder.</p>
+<pre><code>curl -fsSL https://pc.am/dl/install-desktop.sh | sh</code></pre>
+        <p class="muted">It downloads the release, checks it against the published checksums and
+        starts a PCoin node. Then it asks one question: which address your rewards go to. You get an
+        address from the <a href="/wallet/">wallet</a>. If you have none yet, press Enter and type it
+        into the window later.</p>
+        <p class="muted">It works on Ubuntu 24.04, Linux Mint 22, Debian 13, Fedora 39, an up-to-date
+        Arch, or anything newer, on a 64-bit Intel or AMD PC. On an older system it says so and
+        installs nothing. If a package is missing, it tells you the command that installs it.</p>
+        <figure class="shot">
+          <img src="/img/miner-linux-gui.png" alt="The PCoin Miner window on Linux: hash rate, start and stop, cores, pool, fast mode and address" width="430" height="1080" loading="lazy">
+          <figcaption>The PCoin Miner window.</figcaption>
+        </figure>
+        <p class="muted">Now <strong>PCoin Miner</strong> is in your applications menu. In its window:</p>
+        <ul>
+          <li><strong>Cores</strong> — a slider. It starts with half of them.</li>
+          <li><strong>Pool</strong> — empty means solo, and that is the default. There is a button for
+              each <a href="#pools">pool that takes new miners</a>.</li>
+          <li><strong>Fast mode</strong> — a checkbox. About 2&nbsp;GB more memory, and several times
+              faster.</li>
+          <li><strong>Paid to</strong> — your address. The node checks it before it is accepted.</li>
+        </ul>
+        <div class="note"><strong>Mining goes on when you close the window</strong> or log out, and it
+        starts again with the computer. <em>Stop mining</em> switches it off until you press
+        <em>Start mining</em>. The first time, solo mining begins when your node has the whole chain,
+        usually after a few minutes. A pool gives you work at once.</div>
+        <p class="muted"><strong>To update</strong>, run the same line again. Your settings stay: they
+        are in one file, <code>~/.config/pcoin/miner.conf</code>. The chain is in
+        <code>~/.pcoin</code>.</p>
+
+        <h2>On a server: the package for Debian and Ubuntu</h2>
 <pre><code>curl -fsSL https://pc.am/dl/install.sh | sudo sh</code></pre>
         <p class="muted">Downloads the <code>.deb</code>, verifies it against the published
         <code>SHA256SUMS</code>, installs it, and hands over to a short setup wizard that asks for
         your payout address and how many cores to use. It installs two systemd units: the node
-        (<code>pcoind</code>) and the miner (<code>pcoin-miner</code>). It mines solo. For a pool, put
+        (<code>pcoind</code>) and the miner (<code>pcoin-miner</code>). Watch them with
+        <code>sudo pcoin-mine</code>. It needs Ubuntu 24.04, Debian 13 or newer.</p>
+        <p class="muted">It mines solo. For a pool, put
         <code>POOL_URL=host:port</code> with the address of
         <a href="#pools">one that takes new miners</a> into <code>/etc/pcoin/miner.conf</code> and run
         <code>sudo systemctl restart pcoin-miner</code>.</p>
+        <p class="muted">A server with another Linux, such as Fedora or Arch? Take the line of the
+        desktop app. It works without a screen too, and you watch it with the terminal miner.</p>
 
-        <h2>The terminal miner — any distribution</h2>
+        <h2>The terminal miner</h2>
         <figure class="shot">
           <img src="/img/miner-linux-terminal.png" alt="pcoin-miner running in a terminal in fast mode" width="900" height="497" loading="lazy">
           <figcaption><code>pcoin-miner</code> — live in a terminal, at 2.04 kH/s in fast mode on
           large pages. Works over SSH on a headless server.</figcaption>
         </figure>
-        <p class="muted">A single Python file, standard library only, so it runs anywhere Python 3
-        does. It drives a node you already have and shows the work live:</p>
-<pre><code>curl -fsSL https://pc.am/dl/pcoin-miner -o ~/.local/bin/pcoin-miner
+        <p class="muted">The desktop app brings it along. It uses the same settings, so this is all you
+        type:</p>
+<pre><code>~/.local/bin/pcoin-miner</code></pre>
+        <p class="muted">If you run a PCoin node of your own, you can take only this program. It is a
+        single Python file and drives the node you already have:</p>
+<pre><code>curl -fsSL --create-dirs -o ~/.local/bin/pcoin-miner https://pc.am/dl/pcoin-miner
 chmod +x ~/.local/bin/pcoin-miner
 
-pcoin-miner --address pc1qYOURADDRESS --cores auto</code></pre>
+~/.local/bin/pcoin-miner --address pc1qYOURADDRESS --cores auto</code></pre>
         <p class="muted">That mines solo. For a pool add <code>--pool host:port</code> with the address of
         <a href="#pools">one that takes new miners</a>. Keys while it runs: <code>-</code>/<code>+</code> change cores,
         <code>b</code> re-runs the benchmark, <code>p</code> switches pool, <code>a</code> changes
-        the payout address, <code>q</code> quits. <code>--cores auto</code> measures every core
+        the payout address, <code>q</code> quits. <code style="white-space:nowrap">--cores auto</code> measures every core
         count and picks the fastest — worth doing, because the fastest is often not the largest.</p>
 
-        <div class="note"><strong>Mining stops when you close the terminal</strong>, on purpose.
-        The node has a dead-man's switch so a session somebody closed cannot leave a server
-        hashing. For mining that survives logout and reboot, use the systemd units the
-        <code>.deb</code> installs, or the desktop app below.</div>
-
-        <h2>The desktop app</h2>
-        <figure class="shot">
-          <img src="/img/miner-linux-gui.png" alt="PCoin Miner desktop app on Linux showing 2,044 H/s" width="560" height="880" loading="lazy">
-          <figcaption>The desktop app on KDE — tray icon, live graph, cores slider and pool picker.</figcaption>
-        </figure>
-        <p class="muted">GTK4 through PyGObject, which every mainstream desktop already ships. It
-        adds a tray icon, an entry in your applications menu, and starts with your session.
-        Everything the Windows app can do is here: <strong>start and stop mining</strong>, a
-        <strong>cores slider</strong>, a <strong>fast-mode switch</strong>, solo or pool with the
-        pool picker, and the <strong>payout address</strong>, which it checks with the node before
-        accepting.</p>
-<pre><code>curl -fsSL https://pc.am/dl/pcoin-miner-gui -o ~/.local/share/pcoin/bin/pcoin-miner-gui
-chmod +x ~/.local/share/pcoin/bin/pcoin-miner-gui</code></pre>
-        <p class="muted">It reads <code>~/.config/pcoin/miner.conf</code> and drives the same
-        systemd user units, so the app and the terminal agree about what the machine is doing.</p>
+        <div class="note"><strong>This miner stops when you close the terminal</strong>, on purpose:
+        a session somebody closed must not leave a server hashing. If it took over from the desktop
+        app or the package, their mining goes on when it ends.</div>
 
         <h2>Fast mode</h2>
         <p class="muted">Off by default on Linux, because it keeps a 2080&nbsp;MiB table in memory.
         It is worth roughly <strong>four times</strong> the hash rate. In the desktop app it is a
-        checkbox. Everywhere else, add one line to the node's config and restart it:</p>
+        checkbox. With the package, add one line to the node's config and restart it:</p>
 <pre><code>echo 'randomxfastmode=1' | sudo tee -a /var/lib/pcoin/pcoin.conf
 sudo systemctl restart pcoind</code></pre>
-        <p class="muted">It needs about 2.3&nbsp;GB free. The node refuses and stays in the slower
-        light mode rather than risk the machine, and <code>getcpuminerinfo</code> tells you why.</p>
+        <p class="muted">It needs about 2.3&nbsp;GB free. If there is less, the node stays in the slower
+        light mode rather than risk the machine, and both miners tell you why.</p>
 
         <h2>Uninstall</h2>
-<pre><code>sudo apt remove pcoin          # Debian/Ubuntu; your chain and any wallet are kept
-rm -f ~/.local/bin/pcoin-miner ~/.local/share/pcoin/bin/pcoin-miner-gui</code></pre>
+<pre><code># the desktop app
+curl -fsSL https://pc.am/dl/install-desktop.sh | sh -s -- --remove
+
+# the package
+sudo apt remove pcoin</code></pre>
+        <p class="muted">Both leave the chain, any wallet and your settings where they are. After the
+        desktop app that is <code>~/.pcoin</code> and <code>~/.config/pcoin</code>. A terminal miner that
+        you downloaded on its own is one file: <code>rm ~/.local/bin/pcoin-miner</code>.</p>
       </section>
 
       <!-- ================= ANDROID ================= -->
