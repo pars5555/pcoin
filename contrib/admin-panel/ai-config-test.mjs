@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { aiPage } from './ai.mjs';
+import { approvalsPage } from './approvals.mjs';
 import {
   pcoinbotPage, pcoinbotAction, aiPendingStatus, orderedModelsOf,
   parseGroupAnswerConfigForm, parseGroupAnswerPromptForm,
@@ -321,6 +322,22 @@ await check('/ai: old links end at the new place, the switch is here, the settin
   for (const words of [/It may:/, /It may never:/, /webai\.pc\.am/, /521 written 243 held back/, /gpt-7-test then deepseek-v9/]) assert.match(textOf(html), words);
   const none = textOf(aiPage({}, {}, {}));
   assert.match(none, /NOT REPORTING/); assert.match(none, /NOT KNOWN/); assert.doesNotMatch(none, /Turn (on|off)\b|undefined|NaN/);
+});
+
+// ---- the page /approvals --------------------------------------------------------------------------------------------
+
+await check('every place the gate can publish to says on /approvals how far it reaches, the public ones in red', () => {
+  const gate = readFileSync(new URL('../seed-monitoring/pcoin-approve', import.meta.url), 'utf8');
+  const dests = gate.slice(gate.indexOf('\nDESTS = {'), gate.indexOf('\n}', gate.indexOf('\nDESTS = {')));
+  const places = [...dests.matchAll(/^    "([a-z]+)": \{/gm)].map((m) => m[1]);
+  assert.ok(places.length >= 7 && places.includes('dcchat'), String(places));
+  const cell = (dest) => {
+    const html = approvalsPage({ [HOST]: { at: iso(), dests: {}, items: [{ id: 'a1', state: 'awaiting', dest, source: 'pcoin-group-answer', created: epoch(60), text: 'An answer' }] } }, {}, '');
+    return html.match(/<b style="color:var\(--(\w+)\)">([^<]+)<\/b>/).slice(1).join(' ');
+  };
+  assert.deepEqual(['channel', 'group', 'dcchat', 'dc:123'].map(cell), Array(4).fill('red PUBLIC'));
+  for (const dest of [...places, 'dc:123', 'tgdm:55']) assert.doesNotMatch(cell(dest), /unknown/, dest);
+  assert.match(cell('something-new'), /unknown reach/);
 });
 
 // ---- through the real server ---------------------------------------------------------------------------------------

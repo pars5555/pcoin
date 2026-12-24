@@ -63,7 +63,10 @@ export function approvalsPage(feed, controls, base = '') {
   const REACH = {
     channel: { colour: 'red', reach: 'PUBLIC' },
     group: { colour: 'red', reach: 'PUBLIC' },
+    dcchat: { colour: 'red', reach: 'PUBLIC' },
     test: { colour: 'yellow', reach: 'private test channel' },
+    testgroup: { colour: 'yellow', reach: 'private test group' },
+    dctest: { colour: 'yellow', reach: 'private test channel' },
     selftest: { colour: 'muted', reach: 'only you' },
   };
   // An answer of the bot goes to a chat, not to a fixed name: dc:<channel> or tgdm:<user>.
