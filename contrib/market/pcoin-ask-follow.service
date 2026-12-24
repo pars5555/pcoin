@@ -12,7 +12,7 @@
 # NOTHING IS CONFIGURED HERE ON PURPOSE. Every input -- the median window, the
 # premium, the drop gates, the floor -- is a constant in the script or a row in
 # the settings table, so `node cap-policy.mjs --curve --apply` by hand is the
-# SAME program this unit runs. pcoin-wrapdesk-watch was the opposite (CLAUDE.md
+# SAME program this unit runs. pcoin-wrapdesk-watch was the opposite (doc/ENGINEERING-INVARIANTS.md
 # 7.14): all its settings lived in Environment= lines, a bare run silently lost
 # every one of them, and a false 50,000 PCN alert reached the ops channel.
 # Do not move anything into this file.

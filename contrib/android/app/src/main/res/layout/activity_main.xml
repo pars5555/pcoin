@@ -377,6 +377,12 @@
                     android:layout_height="wrap_content"
                     android:text="@string/pool_choice_rabid" />
 
+                <RadioButton
+                    android:id="@+id/pool_kobold"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/pool_choice_kobold" />
+
                 <!-- PCoin's own pools: shown only on a phone that is set to one. -->
                 <RadioButton
                     android:id="@+id/pool_pcoin"

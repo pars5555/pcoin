@@ -392,7 +392,7 @@ def verify_wpcn_sent(txhash, to_addr, expect_wpcn):
         (True,  detail)   the receipt says so
         (False, why)      the receipt says something else -- a real NO
         (None,  why)      UNKNOWN: nothing could be read. Not a no, and
-                          emphatically not a yes (CLAUDE.md 7.1 / 7.2)
+                          emphatically not a yes (doc/ENGINEERING-INVARIANTS.md)
 
     ONE RECEIPT IS THE ONE BSC READ THAT IS FREE EVERYWHERE. eth_getLogs is
     refused at every range by the public endpoints -- measured 2026-09-08 at
@@ -1026,7 +1026,7 @@ def main() -> int:
             # payout from an exchange looks like -- and this loop visits each
             # address in turn. Keyed on txid alone, the first address's release
             # marked the WHOLE transaction seen and the second customer's PCN
-            # arrived, was skipped in silence, and was never paid. CLAUDE.md 8c
+            # arrived, was skipped in silence, and was never paid. doc/ENGINEERING-INVARIANTS.md
             # rule 1: every live rail shipped this wrong first, and so did this.
             key = f"wrap:{txid}:{watch_addr}"
             # A REFUNDED deposit is closed too, but it is not a release.

@@ -13,7 +13,7 @@ EnvironmentFile=-/etc/default/pcoin-payment-report
 ExecStart=/usr/local/bin/pcoin-payment-report
 
 Nice=10
-MemoryMax=64M
+MemoryMax=128M
 CPUQuota=10%
 # It queries several databases and reads the price oracle over the network.
 TimeoutStartSec=120

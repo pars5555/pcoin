@@ -10,7 +10,7 @@ What is actually asserted, beyond "it returns 200":
 * an immature coinbase is excluded from "spendable now" in the page, not just
   in the query layer;
 * the unconfirmed balance is rendered as *unknown*, never as 0 -- there is no
-  mempool index, and CLAUDE.md 7.1/7.2 makes rendering an unanswered question
+  mempool index, and doc/ENGINEERING-INVARIANTS.md makes rendering an unanswered question
   as a definite answer the single most expensive class of bug in this project;
 * the staleness banner appears exactly when ``health()["stale"]`` is true;
 * an orphaned block still resolves to a page, because reorgs are routine here;
@@ -295,7 +295,7 @@ class AddressPageTests(unittest.TestCase):
     def test_unconfirmed_is_unknown_not_zero(self):
         """No mempool index means the unconfirmed balance is unanswered. It must
         never render as 0.00000000 -- that is a definite answer to a question
-        nobody asked the node (CLAUDE.md 7.2)."""
+        nobody asked the node (doc/ENGINEERING-INVARIANTS.md)."""
         _st, _c, body, _ = get(self.router, "/address/%s" % MINER)
         self.assertIn("Unconfirmed", body)
         self.assertIn("not indexed", body)

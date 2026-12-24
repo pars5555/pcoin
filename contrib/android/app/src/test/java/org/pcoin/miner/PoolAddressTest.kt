@@ -35,6 +35,7 @@ class PoolAddressTest {
     fun `both presets are valid and already in stored form`() {
         assertEquals(PoolAddress.CHATLAB_POOL, PoolAddress.normalize(PoolAddress.CHATLAB_POOL))
         assertEquals(PoolAddress.RABID_POOL, PoolAddress.normalize(PoolAddress.RABID_POOL))
+        assertEquals(PoolAddress.KOBOLD_POOL, PoolAddress.normalize(PoolAddress.KOBOLD_POOL))
         assertEquals(PoolAddress.PCOIN_POOL, PoolAddress.normalize(PoolAddress.PCOIN_POOL))
         assertEquals(PoolAddress.PCOIN_POOL_2, PoolAddress.normalize(PoolAddress.PCOIN_POOL_2))
     }
@@ -198,6 +199,7 @@ class PoolAddressTest {
         assertEquals(PoolAddress.Choice.SOLO, PoolAddress.choiceFor(""))
         assertEquals(PoolAddress.Choice.CHATLAB, PoolAddress.choiceFor("pcoin.chatlab.rocks:3333"))
         assertEquals(PoolAddress.Choice.RABID, PoolAddress.choiceFor("pcn.rabidmining.com:6333"))
+        assertEquals(PoolAddress.Choice.KOBOLD, PoolAddress.choiceFor("pcn.koboldpool.com:4060"))
         assertEquals(PoolAddress.Choice.PCOIN, PoolAddress.choiceFor("pool.pc.am:3333"))
         assertEquals(PoolAddress.Choice.PCOIN_2, PoolAddress.choiceFor("pool2.pc.am:3333"))
         assertEquals(PoolAddress.Choice.CUSTOM, PoolAddress.choiceFor("198.244.169.49:3333"))
@@ -206,6 +208,6 @@ class PoolAddressTest {
     @Test
     fun `a new install does not start at a pool that takes nobody new`() {
         val start = PoolAddress.choiceFor(Prefs.DEFAULT_POOL)
-        assertTrue("$start", start == PoolAddress.Choice.CHATLAB || start == PoolAddress.Choice.RABID)
+        assertTrue("$start", start == PoolAddress.Choice.CHATLAB || start == PoolAddress.Choice.RABID || start == PoolAddress.Choice.KOBOLD)
     }
 }

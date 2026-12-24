@@ -12,7 +12,7 @@
 // The obvious hazard is that this goes stale and the app cheerfully reports
 // itself up to date forever. So pack-win64.py REFUSES to build a zip whose
 // --version disagrees with this constant. A check that only warns is not a
-// check (CLAUDE.md Â§7.12); this one stops the release.
+// check (doc/ENGINEERING-INVARIANTS.md); this one stops the release.
 
 namespace PCoinTray
 {

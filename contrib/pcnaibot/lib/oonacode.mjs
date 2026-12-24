@@ -20,7 +20,7 @@
 // turn is not billed." is a real, verbatim claim -- but it is a claim about the
 // GATEWAY generating a 5xx. An HTML 502 from Apache while the container is
 // still generating is a DIFFERENT EVENT WITH THE SAME STATUS CODE. That is
-// CLAUDE.md 7.6 word for word: "a 404 usually means the response could not be
+// doc/ENGINEERING-INVARIANTS.md word for word: "a 404 usually means the response could not be
 // delivered, not that the command failed -- it probably ran."
 
 export const Bucket = {

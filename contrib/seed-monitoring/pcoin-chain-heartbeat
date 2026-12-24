@@ -58,7 +58,7 @@ Runs entirely off local RPC plus one outbound HTTPS call to Telegram. No
 dependency on explorer.pc.am or the ops dashboard on purpose: this host
 already runs the node, and a heartbeat that depends on another PCoin service
 being healthy is not a heartbeat, it is one more thing that can go dark
-silently (see CLAUDE.md's cron-chain incident, §7.13).
+silently (see doc/ENGINEERING-INVARIANTS.md).
 """
 
 import argparse

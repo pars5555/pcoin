@@ -1,7 +1,7 @@
 """Parse a raw transaction and compute its txid, with the standard library only.
 
 Why the API parses a transaction at all, when the node is perfectly capable of
-doing it: CLAUDE.md section 7.6 -- *"if the transport can lose a response, every
+doing it: doc/ENGINEERING-INVARIANTS.md -- *"if the transport can lose a response, every
 operation on it must be idempotent, and the result must be verified by content
 hash, not by 'the call returned'."* Broadcast is the one state-changing endpoint
 here, and it runs over HTTP to a node that may be on another host. If the
@@ -15,7 +15,7 @@ Knowing the txid up front also lets the endpoint:
   * ask ``getmempoolentry <txid>`` afterwards for the honest propagation signal.
 
 PCoin note: PoW is RandomX, but transaction and block *ids* are still plain
-double-SHA256 (CLAUDE.md section 3). Nothing here needs to know PoW exists, and
+double-SHA256 (PCOIN.md). Nothing here needs to know PoW exists, and
 nothing here needs the network magic, the bech32 hrp or the base58 versions --
 this is consensus-neutral serialisation only, identical to upstream v29.4.
 """

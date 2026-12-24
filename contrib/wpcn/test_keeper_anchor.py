@@ -190,7 +190,7 @@ run("a missing state is not a price", lambda: ifb(body(state=DROP)), None, "")
 run("STALE index is not a price", lambda: ifb(body(stale=True)), None,
     "price.pc.am says it is stale; a fresh-looking age does not overrule it")
 run("a missing 'stale' is not 'not stale'", lambda: ifb(body(stale=DROP)), None,
-    "CLAUDE.md 7.2: defaults must be unknown-shaped, not answer-shaped")
+    "doc/ENGINEERING-INVARIANTS.md: defaults must be unknown-shaped, not answer-shaped")
 run("a null 'stale' is not 'not stale'", lambda: ifb(body(stale=None)), None, "")
 
 # ---------------------------------------------------------------------- age
@@ -237,7 +237,7 @@ run("the MINIMAL body is a price", lambda: ifb(minimal()), INDEX,
 run("the MINIMAL body with stale: true is not a price", lambda: ifb(minimal(stale=True)), None,
     "price.pc.am's one HOLD flag in the minimal body")
 run("minimal: a missing 'stale' is not 'not stale'", lambda: ifb(minimal(stale=DROP)), None,
-    "CLAUDE.md 7.2, the same rule as the index block")
+    "doc/ENGINEERING-INVARIANTS.md, the same rule as the index block")
 run("minimal: UNKNOWN state is not a price", lambda: ifb(minimal(state="unknown")), None, "")
 run("minimal: DISABLED state is not a price", lambda: ifb(minimal(state="disabled")), None, "")
 run("minimal: age over max_index_age_s is not a price", lambda: ifb(minimal(ageSeconds=181)), None, "")

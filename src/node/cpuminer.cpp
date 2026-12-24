@@ -726,7 +726,7 @@ void CpuMiner::Worker(ChainstateManager* chainman)
                 // TERMINAL, PROCESS-WIDE, AND ACTED ON -- not just printed.
                 //
                 // Logging and continuing is what the first version of this did,
-                // and it is the exact mistake CLAUDE.md 7.1/7.2 records: a
+                // and it is the exact mistake doc/ENGINEERING-INVARIANTS.md warns against: a
                 // node-confirmed terminal outcome must advance the
                 // authoritative state. `break` alone only leaves the nonce
                 // loop; the same broken VM would grind the next template at

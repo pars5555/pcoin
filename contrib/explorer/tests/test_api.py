@@ -8,7 +8,7 @@ They are the ones that pin down what the API says when it does *not* know:
 * `test_used_is_null_when_it_cannot_be_determined`
 * `test_utxos_warn_when_the_mempool_could_not_be_observed`
 
-Each of those is CLAUDE.md section 7.1/7.2 written as an assertion: an
+Each of those is doc/ENGINEERING-INVARIANTS.md written as an assertion: an
 unanswerable question must not come back as a definite answer, because in a send
 path a definite wrong answer authorises spending the same coins twice.
 """

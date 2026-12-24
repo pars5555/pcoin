@@ -49,7 +49,7 @@ public enum Amounts {
         /// Deliberately optional and deliberately never zero-defaulted. A
         /// caller that writes `?? 0` here has turned "this is not an amount"
         /// into "the amount is nothing", which is the exact shape of mistake
-        /// section 7.1 of CLAUDE.md is about.
+        /// the "unknown is not zero" rule (doc/ENGINEERING-INVARIANTS.md) is about.
         public var satOrNil: Int64? {
             if case .ok(let s) = self { return s }
             return nil

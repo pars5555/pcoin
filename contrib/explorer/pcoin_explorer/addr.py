@@ -210,7 +210,7 @@ def canonicalise(text, chain="main"):
 
 # -- "that is not a PCoin address" -----------------------------------------
 
-# PCoin inherited Bitcoin's BIP32 version bytes (CLAUDE.md 6), which is exactly
+# PCoin inherited Bitcoin's BIP32 version bytes (PCOIN.md), which is exactly
 # why the two chains' address formats must be told apart loudly rather than
 # quietly failing to match. Someone pasting a Bitcoin address into a PCoin
 # explorer deserves to be told what happened.

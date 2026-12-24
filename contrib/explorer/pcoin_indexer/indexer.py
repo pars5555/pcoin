@@ -5,7 +5,7 @@ address index. Never parses a block file, never needs the network magic, the
 bech32 hrp, the base58 versions or RandomX -- an address is a plain string that
 the node has already decoded.
 
-Reorgs are the core feature, not an edge case. CLAUDE.md section 10.12: the live
+Reorgs are the core feature, not an edge case. doc/ENGINEERING-INVARIANTS.md: the live
 seed reports 66 chain tips over ~2100 blocks, a ~3% stale rate, and LWMA at
 height 2800 halves block spacing again. An indexer that mishandles a reorg
 reports wrong balances forever and never notices.
@@ -34,7 +34,7 @@ Proof (induction on T).
   `getblockhash 0`. So blocks[0] is genesis.
   Step: assume blocks[0..T-1] is a genuine chain. A row is only added at height
   T, and only if its prev_hash equals blocks[T-1].hash. Block hashes are
-  double-SHA256 of the header (CLAUDE.md section 3: PoW is RandomX but block
+  double-SHA256 of the header (PCOIN.md: PoW is RandomX but block
   *ids* are unchanged), so equality of prev_hash and hash means this block's
   header genuinely commits to that parent. Hence blocks[0..T] is a chain. []
 
@@ -559,7 +559,7 @@ class Indexer:
         there right now.
 
         Only -8 ("Block height out of range") is read as None. Every other error
-        propagates: CLAUDE.md 7.1/7.2 -- an RPC that failed resolves nothing, and
+        propagates: doc/ENGINEERING-INVARIANTS.md -- an RPC that failed resolves nothing, and
         here "resolves nothing" turned into "the hashes differ" would unwind the
         index off a perfectly good chain.
         """
@@ -704,7 +704,7 @@ class Indexer:
         that makes that visible on a UI which deliberately never talks to a node.
 
         A failure returns None and the previous observation is left alone: an
-        RPC that failed resolves nothing (CLAUDE.md 7.1), and writing 0 here
+        RPC that failed resolves nothing (doc/ENGINEERING-INVARIANTS.md), and writing 0 here
         would raise a false alarm rather than clear a real one.
         """
         try:

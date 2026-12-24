@@ -45,7 +45,7 @@
 # 127.0.0.1/8 and ::1 are allowed so on-box health checks keep working.
 #
 # 178.105.3.51 and 167.233.113.189 are the two price.pc.am REPLICAS. They sync
-# from the primary's ADDRESS with `price.pc.am` as SNI (CLAUDE.md section 12:
+# from the primary's ADDRESS with `price.pc.am` as SNI (doc/ENGINEERING-INVARIANTS.md:
 # the name would route back through Cloudflare to whichever origin it picks,
 # including themselves), so to this guard they look exactly like a stranger.
 # The first deployment of this file 403'd every sync, both replicas served

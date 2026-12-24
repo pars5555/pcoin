@@ -18,7 +18,7 @@ notify every member for a timestamp.
 
 A message somebody deleted (404 on edit) is re-posted and pinned. A state file
 the Telegram banner has not written yet, or cannot be read, changes nothing:
-a failed read resolves nothing (CLAUDE.md 7.1).
+a failed read resolves nothing (doc/ENGINEERING-INVARIANTS.md).
 """
 import importlib.machinery
 import importlib.util

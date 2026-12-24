@@ -64,7 +64,7 @@ EVENT_GAP_S = float(os.environ.get("POOL_EVENT_GAP_S", "3600"))
 # blocks around it; each write can take up to the store's 15 s timeout under
 # load. So a found block younger than this is not judged yet -- the next run,
 # five minutes on, judges it. The default lives here, not in the unit, so a
-# run by hand behaves like the timer (CLAUDE.md 7.14).
+# run by hand behaves like the timer (doc/ENGINEERING-INVARIANTS.md).
 FOUND_GRACE_S = float(os.environ.get("POOL_FOUND_GRACE_S", "180"))
 
 FAILURE = re.compile(r"submitblock threw|block REJECTED by node")

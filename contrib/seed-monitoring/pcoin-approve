@@ -115,7 +115,7 @@ QUEUE = os.environ.get("APPROVE_QUEUE", "/var/lib/pcoin-approve/queue.json")
 def _groups_conf(path="/etc/pcoin/groups.conf"):
     """Chat ids from a file the PROGRAM reads, not only from systemd.
 
-    CLAUDE.md 7.14: a script configured by its unit file is a different program
+    doc/ENGINEERING-INVARIANTS.md: a script configured by its unit file is a different program
     when run by hand. Set through an EnvironmentFile alone, `--status` reported
     the test group as unconfigured while the service had it -- the same shape as
     the false 50,000 PCN wrap alert that came from a bare run losing its floor.
@@ -363,7 +363,7 @@ def load():
     """Read the queue. An UNREADABLE queue is not an empty queue.
 
     Returning {} on a parse error would silently drop every pending approval and
-    look exactly like a quiet day. This is the CLAUDE.md 7.1 rule applied to the
+    look exactly like a quiet day. This is the "unknown is not zero" rule (doc/ENGINEERING-INVARIANTS.md) applied to the
     one file that decides whether something is published.
     """
     if not os.path.exists(QUEUE):
@@ -949,7 +949,7 @@ def publish_item(i, send_tg, send_dc, persist=None):
 
 # ── commands ───────────────────────────────────────────────────────────────
 # Services that must never be NAMED in anything this tool publishes. The owner's
-# rule, as written in CLAUDE.md §8c and in answer-prompt.md: "never list anywhere
+# rule, as written in answer-prompt.md: "never list anywhere
 # please, it is private app". These names are not secrets in the way a key is --
 # but saying one out loud in public is what tells strangers the service exists,
 # and that is the thing the owner asked to prevent.
@@ -1894,13 +1894,13 @@ def _ingest(path, body):
 # static but the text shows the transation and amount"). That is why the card is
 # a file on disk rather than something built per post — and why, if that file is
 # missing, this REFUSES rather than posting text-only. An announcement without a
-# picture is not a finished announcement (CLAUDE.md 8b), and a wrap that is not
+# picture is not a finished announcement (doc/ENGINEERING-INVARIANTS.md), and a wrap that is not
 # announced this minute is announced next minute.
 #
 # WHAT IS TRUSTED AND WHAT IS CHECKED. The panel names a transaction; it does
 # not get to say what that transaction did. Every PCN figure below is read off
 # explorer.pc.am at post time and the wPCN figure is bounded against it. An
-# unreadable explorer resolves NOTHING (CLAUDE.md 7.1): the item is neither
+# unreadable explorer resolves NOTHING (doc/ENGINEERING-INVARIANTS.md): the item is neither
 # announced nor acknowledged, and it is retried on the next tick for ever.
 WRAPDESK_CARD = os.environ.get("WRAPDESK_CARD", "/usr/local/share/pcoin/wrapdesk-card.png")
 # `channel` is @PCoinPCN. Overridable only so the whole loop can be proven
@@ -1909,7 +1909,7 @@ WRAPDESK_CARD = os.environ.get("WRAPDESK_CARD", "/usr/local/share/pcoin/wrapdesk
 WRAPDESK_DEST = os.environ.get("WRAPDESK_ANNOUNCE_DEST", "channel")
 WRAPDESK_EXPLORER = os.environ.get("WRAPDESK_EXPLORER_API",
                                    "https://explorer.pc.am/api/tx/%s")
-# The house rule for believing a PCoin payment (CLAUDE.md 8c). Nothing here is
+# The house rule for believing a PCoin payment (doc/ENGINEERING-INVARIANTS.md). Nothing here is
 # urgent enough to publish a link that a reorg can still take away.
 WRAPDESK_CONFS = int(os.environ.get("WRAPDESK_ANNOUNCE_CONFS", "3"))
 # ONE PUBLISHED PER TICK, out of the handful the panel offers. The desk closes

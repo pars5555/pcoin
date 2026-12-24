@@ -1,6 +1,6 @@
 """Reorg tests.
 
-CLAUDE.md section 10.12: 66 chain tips over ~2100 blocks, a ~3% stale rate, and
+doc/ENGINEERING-INVARIANTS.md: 66 chain tips over ~2100 blocks, a ~3% stale rate, and
 LWMA at height 2800 halves block spacing again. Reorgs are the normal case here.
 An index that unwinds them wrongly reports wrong balances forever and never
 notices, so this file is the load-bearing part of the test suite.
@@ -431,7 +431,7 @@ class ReorgTestCase(unittest.TestCase):
         self.assertEqual(verify(conn, deep=True), [])
 
     def test_an_unexpected_rpc_error_is_never_read_as_a_fork(self):
-        """CLAUDE.md 7.1/7.2. If getblockhash fails for a reason that is not
+        """doc/ENGINEERING-INVARIANTS.md. If getblockhash fails for a reason that is not
         "no block at that height", find_fork must propagate it. Swallowing it
         makes every height look like a mismatch and unwinds the whole index."""
         from pcoin_indexer.rpc import RpcError as RE

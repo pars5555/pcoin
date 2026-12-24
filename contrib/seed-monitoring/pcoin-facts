@@ -22,7 +22,7 @@ asked to only read.
 
 A SOURCE THAT CANNOT BE READ SAYS SO. Every failure is reported as UNREADABLE and
 never as absence, zero, or a remembered value. This is the estate's oldest rule
-(CLAUDE.md 7.1, 7.2, and 8c rule 3): an unanswerable question must not collapse
+(doc/ENGINEERING-INVARIANTS.md, and 8c rule 3): an unanswerable question must not collapse
 into a confident answer. A bot that says "I cannot read the current fee right
 now" is useful; one that invents a fee is the reason the bot was switched off.
 
@@ -562,7 +562,7 @@ def block(c):
         # exchange.pc.am/api/index; both are public). Since 2026-09-25 it IS the
         # PCN price. It may be quoted only when price.pc.am says it is not stale
         # AND its state is a price -- held is a price, unknown is not. Anything
-        # else is UNKNOWN and must never become a number (CLAUDE.md 7.1).
+        # else is UNKNOWN and must never become a number (doc/ENGINEERING-INVARIANTS.md).
         # Read through price_view(), which takes today's body and the minimal
         # one alike and decides from the ROOT body only.
         pv = price_view(d["price"], d.get("price_detail"))

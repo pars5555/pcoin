@@ -6,7 +6,7 @@ property the whole index rests on: **after a reorg the index must be exactly wha
 a from-scratch reindex of the same final chain would have produced.** Not
 "balances agree" -- every row of every table, compared as a tuple.
 
-Why that is the bar: CLAUDE.md section 10.12 -- the live chain carries ~66 chain
+Why that is the bar: doc/ENGINEERING-INVARIANTS.md -- the live chain carries ~66 chain
 tips over ~2100 blocks, a ~3% stale rate, and LWMA at height 2800 halves block
 spacing again. A reorg here is a weekly event, not a thought experiment. An
 indexer that unwinds one row too few reports a wrong balance *forever* and

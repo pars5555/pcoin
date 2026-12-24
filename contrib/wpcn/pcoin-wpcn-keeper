@@ -95,7 +95,7 @@ NOTIFY = os.environ.get("PCOIN_NOTIFY", "/usr/local/bin/pcoin-notify")
 # things. Changing one needed an SSH session and a daemon-reload, so the owner
 # could not; and running the script by hand gave a DIFFERENT PROGRAM, because a
 # bare run inherits none of them. That second failure has cost this project a
-# day already (CLAUDE.md 7.14, the wrap-desk floor that defaulted to 0 and paged
+# day already (doc/ENGINEERING-INVARIANTS.md, the wrap-desk floor that defaulted to 0 and paged
 # the owner with a false 50,000 PCN alert).
 #
 # So the order of precedence is now, highest first:
@@ -111,11 +111,11 @@ NOTIFY = os.environ.get("PCOIN_NOTIFY", "/usr/local/bin/pcoin-notify")
 # A tuning file that is PRESENT but unreadable, unparsable, or carries a value
 # outside its bounds is FATAL: the keeper refuses to trade and alerts. It does
 # not fall back. An unknown setting is unknown, never a default -- that is the
-# project's oldest rule (CLAUDE.md 7.1) and it matters most on the one process
+# project's oldest rule (doc/ENGINEERING-INVARIANTS.md) and it matters most on the one process
 # here that can move money on its own.
 #
 # The bounds are enforced HERE as well as in the panel. A check only the writer
-# performs is not a check (CLAUDE.md 7.12).
+# performs is not a check (doc/ENGINEERING-INVARIANTS.md).
 TUNING_FILE = os.environ.get("KEEPER_TUNING", "/etc/pcoin/control/keeper-tuning.json")
 # Written after every run so the panel can show what was ACTUALLY used, rather
 # than what somebody believes is set. Read-only for the panel.
@@ -487,7 +487,7 @@ def index_verdict(d, max_age_s=None, max_target_usd=None):
     level of the minimal body (index_block()) -- is a price the keeper may aim
     at, else (None, why). Pure, no I/O: the body is handed in.
 
-    Every test is unknown-shaped (CLAUDE.md 7.2). A field that is missing, null
+    Every test is unknown-shaped (doc/ENGINEERING-INVARIANTS.md). A field that is missing, null
     or the wrong type rejects exactly as a bad value does -- `stale` must be
     literally false, not merely absent, and an age that cannot be read is not a
     young age. The age is price.pc.am's, measured on ITS clock against the

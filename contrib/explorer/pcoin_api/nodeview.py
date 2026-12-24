@@ -8,9 +8,9 @@ answer, because they are not in any block, come from here:
   * the relay fee floor;
   * the mempool -- without which ``/api/address/{a}/utxos`` hands a wallet back
     the very outpoint it just spent and the wallet double-spends itself
-    (CLAUDE.md section 11).
+    (doc/ENGINEERING-INVARIANTS.md).
 
-Everything here follows CLAUDE.md section 7.1/7.2 literally: **an RPC that
+Everything here follows doc/ENGINEERING-INVARIANTS.md literally: **an RPC that
 failed, timed out or answered "I do not know" resolves nothing.** A failed poll
 never advances an observation and never clears one. It sets ``fresh=False`` and
 an ``error``, and leaves the previous observation in place with its true age, so
@@ -165,7 +165,7 @@ class NodeView:
         move somebody's coins. It only ever calls `sendrawtransaction`, so a
         wallet on the far end is not *directly* reachable -- but an API that can
         reach a wallet RPC port is one bug or one misconfigured reverse proxy away
-        from being able to spend, and CLAUDE.md section 7.10 records what happens
+        from being able to spend, and doc/ENGINEERING-INVARIANTS.md records what happens
         when a wallet-scoped RPC is aimed at the wrong wallet.
         """
         with self._lock:

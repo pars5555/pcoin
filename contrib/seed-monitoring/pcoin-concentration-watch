@@ -104,7 +104,7 @@ STATE_PATH = "/var/lib/pcoin-concentration-watch.json"
 # files) and their coinbases carry no pool tag, so the chain cannot split them
 # and they are one line here. The address is public -- it is on-chain and in
 # contrib/pool/pool.config.json -- so it lives in this file, not in the unit: a
-# bare run must give the same answer as the timer (CLAUDE.md 7.14). --ours
+# bare run must give the same answer as the timer (doc/ENGINEERING-INVARIANTS.md). --ours
 # REPLACES this list.
 #
 # A single-output coinbase to this address is NOT ours-by-pool: no pool found

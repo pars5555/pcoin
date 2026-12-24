@@ -15,7 +15,7 @@ getting it wrong is how an explorer tells a wallet a lie:
 
 3. **Unknown is its own state.** If the mempool has not been observed,
    `unconfirmed` is `{"known": false, "reason": ...}` and `spendable` is `null`.
-   It is never `0`. CLAUDE.md section 7.1: *"model 'unknown' as its own state.
+   It is never `0`. doc/ENGINEERING-INVARIANTS.md: *"model 'unknown' as its own state.
    Never let it collapse into 'no'."*
 
 Nothing here derives an address, generates a key or signs anything.

@@ -9,9 +9,11 @@
 #
 # Local products only -- no SSH between servers, same rule pcoin-deposit-watch
 # follows. Run one copy per host; each reports what lives on it:
-#     152.53.171.190 -> checker
-#     116.203.221.42 -> aicontrol, 3dmodels
+#     152.53.171.190 -> primary host rail
+#     116.203.221.42 -> aicontrol and secondary rail
 #     89.58.3.44     -> webbuilderbot (moved there 2026-09-26)
+#     35.239.156.16  -> webai.pc.am
+#     178.105.3.51   -> pcnaibot (@PcoinAiBot)
 #
 # One message per credit, carrying everything needed to answer "who paid, where,
 # how much was it worth" without opening a database -- including BOTH the rate
@@ -54,11 +56,12 @@ mkdir -p "$SEEN" 2>/dev/null
 # host is supposed to reach is what turns an absence back into a fact.
 #
 # Set RAILS_EXPECTED in /etc/pcoin-payment-report.conf, space-separated, using
-# the product names this script emits ("checker.pc.am", "webbuilderbot",
-# "aicontrol", "3dmodels.pc.am"). Unset means "do not check", so a host that has
-# never declared anything is never silently accused of losing a rail.
+# the product names this script emits (see rail sections below, including
+# "webbuilderbot", "aicontrol", "webai.pc.am", "pcnaibot"). Unset means
+# "do not check", so a host that has never declared anything is never silently
+# accused of losing a rail.
 CONF="${CONF:-/etc/pcoin-payment-report.conf}"
-RAILS_EXPECTED=""
+RAILS_EXPECTED="${RAILS_EXPECTED:-}"
 # shellcheck disable=SC1090
 [ -r "$CONF" ] && . "$CONF"
 RAILS_SEEN=""
@@ -246,7 +249,47 @@ if [ -d "$M3D" ]; then
     m3_db
 fi
 
-# -- the else that four `[ -r ... ]` gates never had -----------------------
+# ── webai (35.239.156.16) ─────────────────────────────────────────────────
+WAI=${WAI-/var/www/webai-server/.env}
+if [ -r "$WAI" ]; then
+  env_login "$WAI"
+  [ -n "$U" ] && run_rows "webai.pc.am" "USD credit" \
+    "SELECT d.id, IFNULL(u.email,CONCAT('user#',d.user_id)), d.address, d.amount_sat,
+            IFNULL(d.credited_usd,0), IFNULL(d.credited_rate_usd,0), IFNULL(d.credited_usd,0),
+            d.txid, IFNULL(d.block_height,0), IFNULL(d.confirmations_at_credit,0), IFNULL(d.credited_at,'')
+       FROM pcn_deposits d LEFT JOIN users u ON u.id=d.user_id
+      WHERE d.status='credited' AND d.credited_at IS NOT NULL" \
+    local_db
+  unset U P D
+fi
+
+# ── pcnaibot (178.105.3.51, SQLite read-only) ─────────────────────────────
+pcnaibot_db() {
+  python3 -c '
+import sqlite3, sys
+con = sqlite3.connect(f"file:{sys.argv[1]}?mode=ro", uri=True, timeout=5)
+try:
+    for row in con.execute(sys.argv[2]):
+        print("\t".join("" if v is None else str(v) for v in row))
+finally:
+    con.close()
+' "$PCNAI_DB" "$4"
+}
+PCNAI_DB=${PCNAI_DB-/var/lib/pcnaibot/pcnaibot.db}
+if [ -r "$PCNAI_DB" ]; then
+  run_rows "pcnaibot" "USD balance" \
+    "SELECT id, 'chat ' || IFNULL(chat_id,'?'), address, amount_sat,
+            printf('%.6f', COALESCE(credited_micro_usd,0)/1000000.0),
+            COALESCE(credited_rate_text, printf('%.8f', COALESCE(credited_rate_e12,0)/1000000000000.0)),
+            printf('%.6f', COALESCE(credited_micro_usd,0)/1000000.0),
+            txid, COALESCE(block_height,0), COALESCE(confirmations_at_credit,0),
+            COALESCE(datetime(credited_at, 'unixepoch'), '')
+       FROM pcn_deposits
+      WHERE status='credited' AND credited_at IS NOT NULL" \
+    pcnaibot_db
+fi
+
+# -- the else that the `[ -r ... ]` gates never had ------------------------
 # Anything declared above and not reached this run is said out loud. Money may
 # still be crediting -- this poller reads committed rows and cannot stop it --
 # but nobody is being TOLD about it, and a reporting channel that has silently

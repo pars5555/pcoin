@@ -7,7 +7,7 @@
 WHY IT IS GENERATED AND NOT HAND-WRITTEN
 A sitemap is a list of promises about what exists. Hand-written, it rots the
 first time a page is added or removed, and nothing tells you -- which is the
-same failure mode as every stale number CLAUDE.md 8b warns about, except a
+same failure mode as every stale number public-figure checks warn about, except a
 search engine reads this one. Generated from the tree, it cannot disagree with
 the tree.
 

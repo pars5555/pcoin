@@ -1253,7 +1253,7 @@ namespace PCoinTray
 
                 // A file this app cannot parse must not be rewritten with
                 // defaults - that would destroy the evidence along with the
-                // setting (CLAUDE.md 7.1).
+                // setting (doc/ENGINEERING-INVARIANTS.md).
                 string keep = "{ this is not json";
                 System.IO.File.WriteAllText(System.IO.Path.Combine(dir, WalletSettings.FILE), keep);
                 var bad = new WalletSettings(dir);
@@ -2374,7 +2374,7 @@ namespace PCoinTray
                         TrayApp.StaleTip.Judge(7620, 7624).ToString());
             // THE ONE THAT PROTECTS THE MACHINE: an unreachable seed resolves
             // nothing. If this ever returns Behind, a network blip restarts
-            // every solo node in the fleet (CLAUDE.md 7.1).
+            // every solo node in the fleet (doc/ENGINEERING-INVARIANTS.md).
             ok &= Check(log, "no peer answered -> UNKNOWN, never Behind", "Unknown",
                         TrayApp.StaleTip.Judge(7620, -1).ToString());
             ok &= Check(log, "our own height unknown -> Unknown", "Unknown",
@@ -2419,7 +2419,7 @@ namespace PCoinTray
 
             // UNKNOWN STAYS UNKNOWN. A rate or a difficulty that could not be
             // read is not a small one, and 0 days would read as "a block right
-            // away" -- the exact shape of mistake CLAUDE.md 7.1 and 7.2 record.
+            // away" -- the exact shape of mistake doc/ENGINEERING-INVARIANTS.md record.
             ok &= Check(log, "no hash rate is not a fast machine", "0.000", Days(Cpu.SoloDaysPerBlock(0.0, DIFF)));
             ok &= Check(log, "no difficulty is not an easy chain", "0.000", Days(Cpu.SoloDaysPerBlock(2518.0, 0.0)));
             ok &= Check(log, "a negative difficulty is refused, not signed", "0.000", Days(Cpu.SoloDaysPerBlock(2518.0, -1.0)));

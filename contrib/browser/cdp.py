@@ -8,7 +8,7 @@
     python cdp.py close <url-substring>
 
 WHY IT IS DELIBERATELY SMALL
-CLAUDE.md 8 requires all browser work to go through the dedicated Edge on port
+Project browser policy requires all browser work to go through the dedicated Edge on port
 9761, and records two failures worth designing against:
 
   - A client that calls Runtime.enable / Page.enable / DOM.enable drowns in
@@ -131,7 +131,7 @@ def main(argv):
 
     if cmd == "shot":
         # When the DOM does not explain what a page is doing, look at it
-        # (CLAUDE.md 8). Writes a PNG; no domain needs enabling for this.
+        # (doc/ENGINEERING-INVARIANTS.md). Writes a PNG; no domain needs enabling for this.
         import base64
         t = pick(argv[2])
         out = argv[3] if len(argv) > 3 else "shot.png"

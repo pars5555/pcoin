@@ -1,6 +1,6 @@
 """Exact PCN <-> satoshi conversion.
 
-CLAUDE.md section 11: "Amounts arrive as bare JSON numbers. There is no string
+doc/ENGINEERING-INVARIANTS.md: "Amounts arrive as bare JSON numbers. There is no string
 form -- JSON_BIGINT_AS_STRING only affects integers. Round to satoshis
 explicitly."
 

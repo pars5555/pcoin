@@ -321,7 +321,7 @@ def probe(url, want):
         # Nothing renews it automatically and nothing ever will, so the only
         # thing that can stop it rotting is something that complains first.
         # This is the same class as the pc.am price and the fairness figure
-        # (CLAUDE.md 8b): a promise on a public page with no expiry alarm.
+        # (doc/ENGINEERING-INVARIANTS.md): a promise on a public page with no expiry alarm.
         m = re.search(r"^%s:\s*(\S+)" % re.escape(want["expires_field"]),
                       body, re.M | re.I)
         if not m:

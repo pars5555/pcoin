@@ -207,12 +207,15 @@ namespace PCoinTray
         readonly Label _rvFee;
         readonly Label _rvTotal;
         readonly Label _rvTier;
+        readonly Label _rvChange;
         readonly Label _reviewStatus;
         readonly Button _confirm;
         ForwardEngine.Prepared _prepared;
 
         // result
         readonly TextBox _txid = new TextBox();
+        readonly Label _resChangeTitle;
+        readonly TextBox _resChange = new TextBox();
         readonly Button _saveName;
         string _sentTo = "";
 
@@ -333,8 +336,11 @@ namespace PCoinTray
             _rvTotal = WalletUi.Text(_review, "", 130, 214, 430, 22, false);
             WalletUi.Text(_review, "Fee rate", 20, 242, 100, 22, false);
             _rvTier = WalletUi.Text(_review, "", 130, 242, 430, 22, false);
+            WalletUi.Text(_review, "Change", 20, 270, 100, 22, false);
+            _rvChange = WalletUi.Text(_review, "", 130, 270, 430, 52, false);
+            _rvChange.ForeColor = Color.FromArgb(90, 90, 110);
 
-            _reviewStatus = WalletUi.Text(_review, "", 20, 290, 540, 110, false);
+            _reviewStatus = WalletUi.Text(_review, "", 20, 326, 540, 84, false);
             _reviewStatus.ForeColor = Color.FromArgb(180, 30, 30);
 
             _confirm = WalletUi.Button(_review, "Confirm and send", 380, 418, 180);
@@ -358,6 +364,17 @@ namespace PCoinTray
             copy.Click += (s, e) => { try { Clipboard.SetText(_txid.Text); copy.Text = "Copied"; } catch { } };
             _saveName = WalletUi.Button(_result, "Save this address to the book...", 190, 150, 240);
             _saveName.Click += (s, e) => SaveName();
+            _resChangeTitle = WalletUi.Text(_result, "Change returned to your wallet", 20, 198, 540, 22, true);
+            _resChangeTitle.Visible = false;
+            _resChange.Name = "changeInfo";
+            _resChange.Location = new Point(20, 222);
+            _resChange.Size = new Size(540, 174);
+            _resChange.Multiline = true;
+            _resChange.ReadOnly = true;
+            _resChange.ScrollBars = ScrollBars.Vertical;
+            _resChange.Font = new Font("Segoe UI", 9f);
+            _resChange.Visible = false;
+            _result.Controls.Add(_resChange);
             var done = WalletUi.Button(_result, "Done", 460, 418, 100);
             done.Click += (s, e) => Close();
 
@@ -508,6 +525,11 @@ namespace PCoinTray
                 ? "Sending everything, minus the fee."
                 : WalletUi.Coins(p.PaidSat + p.FeeSat) + " leaves your wallet.";
             _rvTier.Text = p.Tier.Label + " (" + p.Tier.RateSatVb.ToString("0.###", CultureInfo.InvariantCulture) + " sat/vB)";
+            _rvChange.Text = p.ChangeSat > 0
+                ? WalletUi.Coins(p.ChangeSat) + " returns to your own change address" +
+                  (string.IsNullOrEmpty(p.ChangeAddress) ? "" : " (" + ForwardPolicy.ShortAddress(p.ChangeAddress) + ")") +
+                  " and stays in your balance."
+                : "None (exact coin match or sending everything).";
             _reviewStatus.Text = "";
             _compose.Visible = false;
             _result.Visible = false;
@@ -540,6 +562,24 @@ namespace PCoinTray
             _prepared = null;
             _sentTo = p.Destination;
             _txid.Text = txid ?? p.Txid;
+            if (p.ChangeSat > 0)
+            {
+                _resChangeTitle.Visible = true;
+                _resChange.Visible = true;
+                _resChange.Text = WalletUi.Coins(p.ChangeSat) + " was returned to your own change address:" +
+                    (string.IsNullOrEmpty(p.ChangeAddress) ? "" : "\r\n" + p.ChangeAddress) +
+                    "\r\n\r\nWhy a second address appears on the explorer: PCoin spends whole coins like paper bills " +
+                    "and sends the leftover change back to a fresh address belonging to your own recovery phrase. " +
+                    "Your wallet tracks it automatically and those coins remain part of your balance.";
+                _resChange.SelectionStart = 0;
+                _resChange.SelectionLength = 0;
+            }
+            else
+            {
+                _resChangeTitle.Visible = false;
+                _resChange.Visible = false;
+                _resChange.Text = "";
+            }
             _book.Touch(p.Destination, NowMs());
             _entries = _book.Load();
             _saveName.Visible = AddressBook.LabelFor(_entries, p.Destination) == null;

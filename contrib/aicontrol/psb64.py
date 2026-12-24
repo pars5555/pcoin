@@ -5,7 +5,7 @@
     ... | python psb64.py <device> -
 
 WHY THIS EXISTS
-CLAUDE.md 7.8: the transport mutates quotes in transit. Double quotes are
+doc/ENGINEERING-INVARIANTS.md: the transport mutates quotes in transit. Double quotes are
 stripped outright, and doubled single quotes do not survive either, so a script
 that is correct locally arrives as a syntax error -- which reads as a broken
 device rather than a broken transport. Writing quote-free PowerShell is possible

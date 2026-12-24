@@ -33,6 +33,7 @@
     <string name="label_pool">Mining pool</string>
     <string name="pool_choice_chatlab">ChatLab — pcoin.chatlab.rocks:3333</string>
     <string name="pool_choice_rabid">Rabid Mining — pcn.rabidmining.com:6333</string>
+    <string name="pool_choice_kobold">Kobold Pool — pcn.koboldpool.com:4060</string>
     <string name="pool_choice_pcoin">PCoin pool — pool.pc.am:3333 (takes no new miners)</string>
     <string name="pool_choice_pcoin2">PCoin pool 2 — pool2.pc.am:3333 (takes no new miners)</string>
     <string name="pool_choice_custom">Custom pool…</string>
@@ -44,7 +45,7 @@
     <string name="pool_custom_save">Use this pool</string>
     <string name="pool_saved">Mining pool saved: %1$s</string>
     <string name="pool_saved_solo">Solo mining saved</string>
-    <string name="pool_hint">A pool pays this phone a share of every block the pool finds, less the pool\'s fee. ChatLab and Rabid Mining are run by other people, not by the PCoin project. Solo pays only for a block this phone finds by itself. A change takes effect within a few seconds while mining, or otherwise the next time mining starts.</string>
+    <string name="pool_hint">A pool pays this phone a share of every block the pool finds, less the pool\'s fee. ChatLab, Rabid Mining and Kobold Pool are run by other people, not by the PCoin project. Solo pays only for a block this phone finds by itself. A change takes effect within a few seconds while mining, or otherwise the next time mining starts.</string>
     <string name="pool_refused">Not mining: %1$s does not accept this phone.\n\n“%2$s”\n\nNothing is computed and nothing is paid. Choose another pool, or solo. Pools that take new miners are listed on pc.am/mining.</string>
     <string name="pool_waiting">Not mining: no work from %1$s yet.\n\n“%2$s”\n\nThis phone keeps trying. If it stays like this, choose another pool, or solo.</string>
     <string name="pool_no_reason">no reason given</string>

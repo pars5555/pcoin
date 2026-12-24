@@ -5,7 +5,7 @@ HTTP status, and the ``code`` is a stable machine-readable string. Two of them
 carry meaning a client must not flatten:
 
 ``node_unreachable`` and ``broadcast_outcome_unknown`` are *not* "it failed".
-They mean the question was not answered. CLAUDE.md section 7.2: a
+They mean the question was not answered. doc/ENGINEERING-INVARIANTS.md: a
 ``getrawtransaction`` failure read as "0 confirmations" is what turns an
 unanswerable question into a definite "not confirmed", which in a send path
 authorises spending the same coins twice.

@@ -32,7 +32,7 @@ THE TWO TRAPS IT EXISTS TO AVOID
 
 WHERE THE HOSTS COME FROM
 
-Not from here: this repository is public and CLAUDE.md 5 keeps SSH usernames off
+Not from here: this repository is public and project policy keeps SSH usernames off
 it deliberately. The ssh target for each deployment is read from
 TARGETS_FILE (default D:\\pc.am\\deploy-targets.json), a JSON object of
 {"<name>": "<user@host>"}. A deployment with no entry is SKIPPED WITH A NOTICE,
@@ -223,7 +223,7 @@ def audit(name, target, pull=False):
                       f'"cd {remote} 2>/dev/null && {pat}"')
     if rc != 0 or not out.strip():
         # UNREADABLE IS NOT CLEAN. This is the one answer that must never be
-        # mistaken for "no drift" -- that is CLAUDE.md 7.1 and it is why this
+        # mistaken for "no drift" -- that is doc/ENGINEERING-INVARIANTS.md and it is why this
         # returns a failure rather than an empty report.
         print(f"  COULD NOT LIST {target}:{remote} -- this is UNKNOWN, not clean"
               + (f"\n  {err.strip()[:160]}" if err.strip() else ""))
@@ -374,7 +374,7 @@ def audit_bin(hosts):
         rc, out, err = sh("ssh -o ConnectTimeout=20 -o BatchMode=yes -i %s %s \"%s\""
                           % (key, target, cmd))
         if rc != 0 or not out.strip():
-            # An unreachable host is UNKNOWN, never clean (CLAUDE.md 7.1).
+            # An unreachable host is UNKNOWN, never clean (doc/ENGINEERING-INVARIANTS.md).
             print("  == %-24s COULD NOT LIST %s -- UNKNOWN, not clean"
                   % (label, BIN_DIR))
             problems += 1
@@ -445,7 +445,7 @@ def main():
               f"It maps a deployment name to an ssh target, e.g.\n"
               f'  {{"market": "user@host", "wrapdesk": "user@host"}}\n'
               f"It lives off-repo because this repository is public and SSH "
-              f"usernames are not (CLAUDE.md 5).", file=sys.stderr)
+              f"usernames are not.", file=sys.stderr)
         return 2
 
     # "bin" is not a directory deployment: it is every installed monitor

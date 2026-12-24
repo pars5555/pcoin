@@ -11,7 +11,7 @@ Two things are load-bearing here rather than decorative:
 
 2. **Unknown is rendered as unknown.** There is no mempool index, so the
    unconfirmed balance is *not known*, not zero. It renders as "not indexed"
-   with a link to what that means. CLAUDE.md 7.1/7.2 -- an unanswerable
+   with a link to what that means. doc/ENGINEERING-INVARIANTS.md -- an unanswerable
    question must never be shown as a definite answer.
 
 Everything that reaches the markup goes through ``fmt.esc`` or a helper in
@@ -938,7 +938,7 @@ def mempool_tx_page(ctx, t):
 
 def _unconfirmed_tile():
     """The unconfirmed balance is *unknown*, not zero -- there is no mempool
-    index. Showing 0.00000000 here would be the CLAUDE.md 7.2 mistake: an
+    index. Showing 0.00000000 here would be the "unknown-shaped default" mistake (doc/ENGINEERING-INVARIANTS.md): an
     unanswerable question rendered as a definite answer, and in a send path
     that authorises spending coins twice."""
     return tile("Unconfirmed", '<span class="dim">not indexed</span>',

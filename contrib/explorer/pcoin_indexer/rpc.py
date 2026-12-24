@@ -6,7 +6,7 @@ Stdlib only. Two things it does that a naive client does not:
    binary float. See amounts.py.
 2. It distinguishes *the node answered with an error* (``RpcError``, a fact)
    from *we could not reach the node* (``RpcTransportError``, not a fact).
-   CLAUDE.md section 7.1/7.2: an RPC that failed resolves nothing. The caller
+   doc/ENGINEERING-INVARIANTS.md: an RPC that failed resolves nothing. The caller
    must not turn a transport failure into an answer.
 """
 

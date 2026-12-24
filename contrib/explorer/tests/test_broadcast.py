@@ -182,7 +182,7 @@ class RejectionTests(BroadcastTestCase):
 
 
 class LostResponseTests(BroadcastTestCase):
-    """CLAUDE.md section 7.6: a lost response is not a failure."""
+    """doc/ENGINEERING-INVARIANTS.md: a lost response is not a failure."""
 
     def test_a_lost_response_is_resolved_by_asking_for_the_txid(self):
         env = self.make_env()

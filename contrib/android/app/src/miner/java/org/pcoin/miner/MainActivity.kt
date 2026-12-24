@@ -705,6 +705,7 @@ class MainActivity : AppCompatActivity() {
     private fun setUpPoolPicker() {
         findViewById<RadioButton>(R.id.pool_chatlab).setOnClickListener { choosePool(PoolAddress.CHATLAB_POOL) }
         findViewById<RadioButton>(R.id.pool_rabid).setOnClickListener { choosePool(PoolAddress.RABID_POOL) }
+        findViewById<RadioButton>(R.id.pool_kobold).setOnClickListener { choosePool(PoolAddress.KOBOLD_POOL) }
         findViewById<RadioButton>(R.id.pool_pcoin).setOnClickListener { choosePool(PoolAddress.PCOIN_POOL) }
         findViewById<RadioButton>(R.id.pool_pcoin2).setOnClickListener { choosePool(PoolAddress.PCOIN_POOL_2) }
         findViewById<RadioButton>(R.id.pool_solo).setOnClickListener { choosePool("") }
@@ -802,6 +803,7 @@ class MainActivity : AppCompatActivity() {
             when (choice) {
                 PoolAddress.Choice.CHATLAB -> R.id.pool_chatlab
                 PoolAddress.Choice.RABID -> R.id.pool_rabid
+                PoolAddress.Choice.KOBOLD -> R.id.pool_kobold
                 PoolAddress.Choice.PCOIN -> R.id.pool_pcoin
                 PoolAddress.Choice.PCOIN_2 -> R.id.pool_pcoin2
                 PoolAddress.Choice.CUSTOM -> R.id.pool_custom

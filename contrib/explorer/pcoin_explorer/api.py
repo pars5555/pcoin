@@ -113,7 +113,7 @@ def address(ctx, addr_text):
     s["seen_on_chain"] = reads.address_exists(ctx.conn, canonical)
     # There is no mempool index, so the unconfirmed balance is unknown. It is
     # reported as null with an explicit reason -- never as 0, which a client
-    # would read as a fact (CLAUDE.md 7.1/7.2).
+    # would read as a fact (doc/ENGINEERING-INVARIANTS.md).
     s["unconfirmed"] = None
     s["unconfirmed_reason"] = "this index does not track the mempool"
     return 200, s

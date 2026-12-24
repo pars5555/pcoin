@@ -11,11 +11,11 @@
 
 WHY THIS FILE IS IN THE REPO
 The previous generator lived in a scratchpad and the scratchpad was cleaned, so
-it is gone along with every other helper (CLAUDE.md 2). Rebuilding one outside
+it is gone along with every other helper (doc/ENGINEERING-INVARIANTS.md). Rebuilding one outside
 version control would be making the same mistake a second time.
 
 WHY IT REFUSES RATHER THAN GUESSES
-Every figure on the card is a promise (CLAUDE.md 8b). `--rate-from` reads the
+Every figure on the card is a promise (doc/ENGINEERING-INVARIANTS.md). `--rate-from` reads the
 live oracle at build time, and a failed read ABORTS: a card is published once
 and then circulates forever, so a stale or invented number is worse than no
 card. There is no default rate and no fallback constant, deliberately -- the

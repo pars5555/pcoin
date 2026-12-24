@@ -23,10 +23,10 @@
 //
 //   1. A share is acknowledged to the miner only AFTER it is durable. The write
 //      is fsynced (synchronous=FULL) and its presence is confirmed by reading
-//      the row back, not by "the call returned" (CLAUDE.md §7.6).
+//      the row back, not by "the call returned" (doc/ENGINEERING-INVARIANTS.md).
 //   2. A failed or unreadable store operation resolves NOTHING. It never
 //      becomes "share rejected" and never becomes "share accepted"; the caller
-//      is told the truth and the miner is invited to retry (CLAUDE.md §7.1).
+//      is told the truth and the miner is invited to retry (doc/ENGINEERING-INVARIANTS.md).
 //   3. Integer satoshis only. Every amount in this file is a BigInt, and the
 //      one place a float could sneak in silently -- a SQL integer literal above
 //      2^63, which SQLite quietly stores as REAL -- is guarded explicitly.
@@ -483,7 +483,7 @@ export class Store {
       `INSERT OR IGNORE INTO shares (at,miner,session,job_id,nonce,height,weight,target) VALUES (`
       + `${num(at)},${lit(miner)},${lit(session)},${lit(jobId)},${lit(nonce)},${num(height)},${num(weight)},${lit(targetHex)});\n`
       + `SELECT id FROM shares WHERE ${key};`);
-    // VERIFY BY CONTENT, NOT BY "THE CALL RETURNED" (CLAUDE.md §7.6). An empty
+    // VERIFY BY CONTENT, NOT BY "THE CALL RETURNED" (doc/ENGINEERING-INVARIANTS.md). An empty
     // result means the row is not there, whatever the insert appeared to do.
     if (!r.rows.length) throw new Error('share insert reported no error but the row is not there');
     return { id: Number(r.rows[0]), fresh: r.changed > 0, weight };
@@ -752,7 +752,7 @@ export class Store {
     // depth, not a proof: a block 100 deep can still leave the chain, and a
     // pool that stopped looking would keep a payable balance for coins that no
     // longer exist. Reorgs are routine here -- the live chain has carried a ~3%
-    // stale rate (CLAUDE.md §10.12) -- so "it matured, we are done" is not a
+    // stale rate (doc/ENGINEERING-INVARIANTS.md) -- so "it matured, we are done" is not a
     // safe assumption to bake in.
     const r = await this.db.run(
       "SELECT hash, height, orphan_strikes, state, IFNULL(alarm,'') FROM blocks WHERE state IN ('pending','mature') ORDER BY height;");
@@ -802,7 +802,7 @@ export class Store {
       if (actual !== hash) {
         // Seen once is a reorg in progress or a stale read; seen twice is an
         // answer. The same two-observation rule the forwarding engine uses for
-        // a negative confirmation count (CLAUDE.md §7.2).
+        // a negative confirmation count (doc/ENGINEERING-INVARIANTS.md).
         if (strikes + 1 < 2) {
           updates.push(`UPDATE blocks SET orphan_strikes=${num(strikes + 1)} WHERE hash=${lit(hash)};`);
           out.pending++;

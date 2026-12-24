@@ -111,7 +111,7 @@ def main():
     # against what pc.am publishes. If that constant is not bumped with the
     # release, every user of the new build is told they are up to date forever
     # -- a silent, self-inflicted denial of every future fix. So this refuses
-    # rather than warns: a check that only prints is not a check (CLAUDE.md
+    # rather than warns: a check that only prints is not a check (doc/ENGINEERING-INVARIANTS.md
     # 7.12).
     vfile = os.path.join(HERE, "Version.cs")
     try:
@@ -191,7 +191,7 @@ def main():
             exes_at_root = [n for n in roots if n.lower().endswith(".exe") and "/" not in n]
             assert exes_at_root == ["PCoinTray.exe"], \
                 "exactly one exe belongs at the root, found %r" % exes_at_root
-            # A check that only prints is not a check (CLAUDE.md 7.12).
+            # A check that only prints is not a check (doc/ENGINEERING-INVARIANTS.md).
             assert "uninstall.ps1" in roots, \
                 "uninstall.ps1 is missing: every new install would lose its " \
                 "Settings > Apps entry, and the install would still say it worked"

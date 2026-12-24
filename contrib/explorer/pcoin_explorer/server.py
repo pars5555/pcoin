@@ -406,7 +406,7 @@ class Router:
         except Exception as exc:                        # noqa: BLE001
             traceback.print_exc(file=sys.stderr)
             # The mounted API failed to produce an answer. That is a failure to
-            # obtain an answer, never an answer (CLAUDE.md 7.1) -- so it is a
+            # obtain an answer, never an answer (doc/ENGINEERING-INVARIANTS.md) -- so it is a
             # 502 with the reason, not an empty result.
             return self._json(502, {"error": {
                 "code": "api_failed",
@@ -538,7 +538,7 @@ class Router:
 
     def _unavailable(self, path, detail):
         """The index could not be opened. This is 'we do not know', and it must
-        never be rendered as an empty chain (CLAUDE.md 7.1)."""
+        never be rendered as an empty chain (doc/ENGINEERING-INVARIANTS.md)."""
         if path == "/api" or path.startswith("/api/"):
             return self._json(503, {"error": "the index is unavailable",
                                     "detail": detail})

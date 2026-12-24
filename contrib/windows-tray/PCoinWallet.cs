@@ -133,7 +133,7 @@ namespace PCoinTray
         static void Run()
         {
             // Refuse to run in session 0. A window there is invisible to the
-            // person at the keyboard (CLAUDE.md section 7.3); exiting before
+            // person at the keyboard (doc/ENGINEERING-INVARIANTS.md); exiting before
             // any node is started means nothing is left running unseen.
             try
             {
@@ -932,7 +932,7 @@ namespace PCoinTray
         /**
          * Diagnostic only. Asks the node whether it owns the stored address.
          * A "no" is shown as a warning and a failed call as "could not verify";
-         * NEITHER ever discards the stored address (CLAUDE.md section 7.1 -
+         * NEITHER ever discards the stored address (doc/ENGINEERING-INVARIANTS.md -
          * this exact read once threw away a payout address).
          */
         void VerifyAddress()

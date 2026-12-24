@@ -42,7 +42,7 @@ namespace PCoinTray
          *
          * HasAmount false means "not stated", NEVER zero: the send screen
          * leaves the field empty and the person types what they mean to pay.
-         * Inventing a number here would be inventing a payment - the CLAUDE.md
+         * Inventing a number here would be inventing a payment - the doc/ENGINEERING-INVARIANTS.md
          * 7.1 rule about unknown states, applied to the one field that decides
          * how much money moves.
          */

@@ -10,7 +10,7 @@
 <device> may be a device id OR a substring of its name ("5SH2116", "moto").
 
 WHY THIS EXISTS
-CLAUDE.md 5 documents `run_remote.py` as the way to reach the fleet, and 2 records
+The fleet tooling uses `run_remote.py` to reach devices and records
 that it is gone with the rest of the scratchpad. This is its replacement, in the
 repository this time.
 
@@ -18,7 +18,7 @@ THREE THINGS IT DOES ON PURPOSE
 
   It builds the JSON with json.dumps rather than string interpolation. Hand-escaping
   a PowerShell script inside JSON inside a shell fails in a way that returns "Bad
-  JSON" from the far end and looks like a device fault (CLAUDE.md 7.8: quotes are
+  JSON" from the far end and looks like a device fault (doc/ENGINEERING-INVARIANTS.md: quotes are
   mutated in transit; assume any string crossing this transport is changed).
 
   It strips CR from the bearer key. A key read from a file on D: carries \\r, which

@@ -43,9 +43,9 @@ SUM(weight) is O(table) -- exactly the query it refuses to add. Coverage is a
 slow-moving property measured in hours, so it gets its own timer and a long
 interval instead.
 
-DOCTRINE (CLAUDE.md 7.1). An unreadable ledger is not "fine" and an unreachable
+DOCTRINE (doc/ENGINEERING-INVARIANTS.md). An unreadable ledger is not "fine" and an unreachable
 node is not "no drift": both report UNKNOWN, alert as UNKNOWN, and never pass
-silently. Re-alerts are gated on CHANGE, not time (CLAUDE.md 9.5).
+silently. Re-alerts are gated on CHANGE, not time (doc/ENGINEERING-INVARIANTS.md).
 
     pcoin-pool-window-watch              one tick, alert if warranted
     pcoin-pool-window-watch --dry-run    print; send NOTHING
@@ -228,7 +228,7 @@ def load():
         s = {}
     # Normalise rather than merely survive an unreadable file: a state file
     # that PARSES but lacks a key is what crashed pcoin-wrapdesk-watch on a
-    # fresh install (CLAUDE.md 7.14).
+    # fresh install (doc/ENGINEERING-INVARIANTS.md).
     if not isinstance(s, dict):
         s = {}
     s.setdefault("verdict", "")

@@ -5,7 +5,7 @@ Needs nothing but python3: it loads pcoin-group-answer and pcoin-group-watch as
 modules (their main() is guarded) and never touches the network or a live file.
 
 Every rule is tested in BOTH directions. A guard only ever shown passing good
-answers has not been shown to hold anything (CLAUDE.md 8c: a check that cannot
+answers has not been shown to hold anything (doc/ENGINEERING-INVARIANTS.md: a check that cannot
 fire is indistinguishable from a check that passes).
 
 SEEDMON_DIR=<dir> runs the same checks against the scripts in that directory,

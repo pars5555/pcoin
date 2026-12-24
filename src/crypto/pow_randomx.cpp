@@ -905,12 +905,12 @@ randomx_dataset* AllocDataset(bool large_pages, bool& used_lp, std::string& why)
                 return d;
             }
             why = "the OS refused a large-page dataset (physical memory too fragmented, or the "
-                  "pool was taken); mining on normal pages -- ";
+                  "pool was taken); mining on normal pages";
         } else {
-            why = pf + " -- ";
+            why = pf;
         }
     } else {
-        why = "large pages not requested; ";
+        why = "large pages not requested";
     }
 
     // NORMAL-PAGE FALLBACK. Re-check the STRICT, UNCREDITED memory gate right
@@ -924,19 +924,19 @@ randomx_dataset* AllocDataset(bool large_pages, bool& used_lp, std::string& why)
     HostMemory mem;
     std::string mr;
     if (!QueryHostMemory(mem, mr)) {
-        why += "and this machine's memory could not be re-checked (" + mr + ")";
+        why += " -- and this machine's memory could not be re-checked (" + mr + ")";
         return nullptr;
     }
     const uint64_t needed{(FAST_MODE_DATASET_MIB + FAST_MODE_HEADROOM_MIB) * ONE_MIB};
     if (mem.total_bytes < FAST_MODE_MIN_TOTAL_MIB * ONE_MIB || mem.available_bytes < needed ||
         (mem.free_bytes != UINT64_MAX && mem.free_bytes < dataset_bytes)) {
-        why += "and there is not enough ordinary memory for a " + std::to_string(FAST_MODE_DATASET_MIB) +
+        why += " -- and there is not enough ordinary memory for a " + std::to_string(FAST_MODE_DATASET_MIB) +
                " MiB dataset (available " + std::to_string(mem.available_bytes / ONE_MIB) + " MiB, unused " +
                (mem.free_bytes == UINT64_MAX ? std::string{"unknown"} : std::to_string(mem.free_bytes / ONE_MIB) + " MiB") + ")";
         return nullptr;
     }
     randomx_dataset* d{randomx_alloc_dataset(RANDOMX_FLAG_DEFAULT)};
-    if (d == nullptr) why += "and the normal-page dataset allocation failed";
+    if (d == nullptr) why += " -- and the normal-page dataset allocation failed";
     return d;
 }
 
@@ -1050,7 +1050,7 @@ bool RandomXFastModeStart(int threads, std::string& reason)
     // the first cohort of builders was writing through it, g_builders_live
     // clobbered so the wrong thread runs the finaliser, and
     // randomx_release_dataset() called on memory a live builder is touching.
-    // That is CLAUDE.md 7.5 one level down -- "an RPC entry point is a
+    // That is the concurrent-RPC invariant one level down -- "an RPC entry point is a
     // concurrent entry point" -- and there is now more than one caller
     // (cpuminer's supervisor, plus the unit test), so it is not hypothetical.
     //

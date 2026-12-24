@@ -17,7 +17,7 @@
 // v24.16.0. Nothing to install on a machine we do not own.
 //
 // The action list is JSON so it can be written from the controlling side
-// without quoting anything through PowerShell (see CLAUDE.md 7.8 -- double
+// without quoting anything through PowerShell (see doc/ENGINEERING-INVARIANTS.md -- double
 // quotes are stripped in transit, which is why everything here arrives base64).
 
 const fs = require('fs');

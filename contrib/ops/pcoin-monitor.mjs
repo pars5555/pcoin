@@ -206,7 +206,7 @@ if (info) {
 // so the correct reference was in the data the whole time. Comparing per-tag
 // fixes both at once: every line is checked, and a line still naming the old
 // release keeps matching that release until pc.am is updated to name the new
-// one. CLAUDE.md 4 repealed /releases/latest/download/ for the site links for
+// one. v1.2.7 repealed /releases/latest/download/ for the site links for
 // this exact reason; this check had kept it.
 try {
   const site = await fetchText('https://pc.am/dl/SHA256SUMS.txt');
@@ -222,7 +222,7 @@ try {
   // the LAST header named, which is a different component's release more often than
   // not -- and a hash comparison against the wrong release is how this check ends up
   // saying "treat pc.am as compromised" about a perfectly honest file. That is
-  // CLAUDE.md 7.1: "which release does this line belong to" was never answered, so
+  // doc/ENGINEERING-INVARIANTS.md: "which release does this line belong to" was never answered, so
   // it must not be resolved into an answer. Measured 2026-10-24 against the live
   // file, all six checksums inherit and all six sit directly under their own header,
   // so this changes nothing today -- it removes the path that would misfire later.

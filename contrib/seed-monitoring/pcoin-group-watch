@@ -50,7 +50,7 @@ STATE = os.environ.get("GROUP_WATCH_STATE", "/var/lib/pcoin-group-watch/state.js
 def _groups_conf(path="/etc/pcoin/groups.conf"):
     """Chat ids from a file the PROGRAM reads, not only from systemd.
 
-    CLAUDE.md 7.14: a script configured by its unit file is a different program
+    doc/ENGINEERING-INVARIANTS.md: a script configured by its unit file is a different program
     when run by hand. Set through an EnvironmentFile alone, `--status` reported
     the test group as unconfigured while the service had it -- the same shape as
     the false 50,000 PCN wrap alert that came from a bare run losing its floor.

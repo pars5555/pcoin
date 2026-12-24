@@ -14,7 +14,7 @@ transaction", so this is the product. Getting it right means three things:
   different message.
 * **Never let "the index has not caught up" look like "it does not exist".**
   When nothing matches and the index is behind or stale, the caller is told to
-  say so (CLAUDE.md 7.1/7.2: an unanswerable question must not collapse into a
+  say so (doc/ENGINEERING-INVARIANTS.md: an unanswerable question must not collapse into a
   definite negative).
 
 Return shape: a dict with ``kind`` in

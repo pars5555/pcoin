@@ -184,7 +184,7 @@ export const INDEX_PRICED_STATES = Object.freeze(['live', 'held', 'frozen']);
  *  Returns { ok: true, unitPrice, indexUsd, premiumPct, floored } or
  *  { ok: false, why }. Every "I do not know" is a refusal, never a number: an
  *  unreadable index is not a price of zero, a missing age is not "fresh", and a
- *  missing `stale` flag is not `false` (CLAUDE.md 7.1 / 7.2). */
+ *  missing `stale` flag is not `false` (doc/ENGINEERING-INVARIANTS.md). */
 export function indexUnitPrice(index, { premiumPct = 0, floor = 0, maxAgeS = 900 } = {}) {
   const because = index && index.error ? ` (${index.error})` : '';
   if (!index || typeof index !== 'object' || !index.state) {

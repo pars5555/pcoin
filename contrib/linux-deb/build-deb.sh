@@ -70,7 +70,7 @@ fi
 # libsqlite3-0, libstdc++6 or libgcc-s1 declared: the package installed cleanly
 # on Ubuntu 24.04 and then every start died with
 #   "libsqlite3.so.0: cannot open shared object file"
-# which is exactly the libevent incident from CLAUDE.md 7.12, wearing a
+# which is exactly the libevent incident from doc/ENGINEERING-INVARIANTS.md, wearing a
 # different library's clothes. Adding a soname here without adding its package
 # to Depends now fails the build instead of shipping.
 soname_pkg() {

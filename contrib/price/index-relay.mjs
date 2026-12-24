@@ -209,7 +209,7 @@ export const SWITCH_MAX_GAP_PCT = 0.5;
 
 /** May the rails be switched onto the index NOW? Plan Step 4's precondition,
  *  ENFORCED by the switch rather than left in a runbook: "a check that only
- *  prints is not a check. Make it refuse" (CLAUDE.md §7.12).
+ *  prints is not a check. Make it refuse" (doc/ENGINEERING-INVARIANTS.md).
  *
  *    1. the index is usable -- fresh, priced, and no reading being refused.
  *       `force` does NOT skip this: switching onto an index that cannot be read

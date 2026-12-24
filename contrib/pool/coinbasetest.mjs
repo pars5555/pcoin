@@ -40,7 +40,7 @@ const j = async (args) => JSON.parse(await cli(args));
 // getnewaddress is WALLET-SCOPED and this node may have several loaded, so the
 // wallet is named explicitly on every wallet call. Leaving it off does not
 // fail safely -- with two wallets loaded a wallet-scoped RPC answers
-// confidently about whichever one you did not mean (CLAUDE.md 7.10).
+// confidently about whichever one you did not mean (doc/ENGINEERING-INVARIANTS.md).
 await cli(['createwallet', 'cbtest']).catch(() => {});
 const W = ['-rpcwallet=cbtest'];
 const miners = [];

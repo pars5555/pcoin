@@ -140,7 +140,7 @@ CREATE INDEX IF NOT EXISTS addresses_balance ON addresses(balance DESC);
 -- The consistency marker. Single row. Every field is written inside the same
 -- transaction as the block it describes.
 --
--- Doctrine (CLAUDE.md section 7.1/7.2): an RPC that failed, timed out or answered
+-- Doctrine (doc/ENGINEERING-INVARIANTS.md): an RPC that failed, timed out or answered
 -- "I do not know" resolves nothing. node_* and last_poll_ts are therefore written
 -- ONLY after a successful RPC. A failure sets status/status_detail and leaves the
 -- node_* observation exactly as it was, so "behind" is never silently reset to 0.

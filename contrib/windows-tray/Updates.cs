@@ -16,7 +16,7 @@
 // RELEASE first, and this project ships Android and wallet releases from the
 // same repo, so the moment one of those is newest the miner reads its own
 // version as whatever that tag is. That exact mechanism already broke every
-// download link on pc.am once (CLAUDE.md §4, "REPEALED as of v1.2.7").
+// download link on pc.am once (repealed as of v1.2.7).
 //
 // It comes from https://pc.am/dl/SHA256SUMS.txt, which the release process
 // already has to update -- install.ps1's pinned hash has to match it or every

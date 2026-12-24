@@ -51,7 +51,7 @@ namespace PCoinTray
 {
     //! What an Enable/Disable attempt actually achieved. Deliberately not a
     //! bool: "I could not tell" is a real outcome and must not collapse into
-    //! "done" (the doctrine in §7.1 of CLAUDE.md, applied to a UI control).
+    //! "done" (the "unknown is not zero" rule in doc/ENGINEERING-INVARIANTS.md, applied to a UI control).
     enum AutostartResult
     {
         Done,           // verified: the requested state is the state on disk

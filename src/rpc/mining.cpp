@@ -1376,8 +1376,8 @@ static RPCHelpMan getcpuminerinfo()
     if (fast_threads > 0) mode = (threads > 0 && fast_threads >= threads) ? "fast" : "mixed";
 
     // "Light mode, no reason given, dataset 100% built" is not an answer, it is
-    // an unknown wearing an answer's clothes -- the exact shape CLAUDE.md 7.1
-    // forbids. If the dataset is READY and mining is running but no worker
+    // an unknown wearing an answer's clothes -- violating the "unknown is not zero"
+    // invariant (doc/ENGINEERING-INVARIANTS.md). If the dataset is READY and mining is running but no worker
     // holds a fast VM, something is wrong and the RPC must say so, because the
     // fleet supervisors read this and never read the log.
     std::string reason{rx.reason};

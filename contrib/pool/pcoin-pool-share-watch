@@ -24,12 +24,12 @@ in the timeout. So the row estimate is checked against ROWS_WARN and says so
 BEFORE the pool falls over, which is the only version of this alarm worth
 having twice.
 
-DOCTRINE (CLAUDE.md 7.1). A source that could not be read resolves NOTHING. An
+DOCTRINE (doc/ENGINEERING-INVARIANTS.md). A source that could not be read resolves NOTHING. An
 unreadable database is not "stalled" and an unreachable API is not "no miners":
 both report UNKNOWN, alert once as UNKNOWN, and never silently pass. The check
 that matters most is the one that must not quietly succeed.
 
-RE-ALERTS ARE GATED ON CHANGE, NOT TIME (CLAUDE.md 9.5) -- the concentration
+RE-ALERTS ARE GATED ON CHANGE, NOT TIME (doc/ENGINEERING-INVARIANTS.md) -- the concentration
 watch once sent the same figure twenty-four times in eight hours and taught
 everyone to ignore it.
 
@@ -131,7 +131,7 @@ def load():
             s = json.load(f)
     except Exception:
         s = {}
-    # NORMALISE rather than merely survive an unreadable file (CLAUDE.md 7.14):
+    # NORMALISE rather than merely survive an unreadable file (doc/ENGINEERING-INVARIANTS.md):
     # a state file that PARSES but lacks a key is the case that crashed
     # pcoin-wrapdesk-watch on its first install.
     if not isinstance(s, dict):
@@ -208,7 +208,7 @@ def selftest(notify, sent):
     """Prove every branch FIRES against known-bad input.
 
     A check that cannot fire is indistinguishable from a check that passes
-    (CLAUDE.md 8c). This project has shipped two of those -- a holding check
+    (doc/ENGINEERING-INVARIANTS.md). This project has shipped two of those -- a holding check
     whose threshold was arithmetically unreachable, and a secrets regex that
     could never match a multi-word string -- so a new alarm asserts that it
     speaks up, not merely that it stays quiet.
@@ -265,7 +265,7 @@ def main():
             sent.append(subject)
             return True
         one_line = " ".join(body.split())[:400]
-        # Reporting must never be able to kill detection (CLAUDE.md 7.13).
+        # Reporting must never be able to kill detection (doc/ENGINEERING-INVARIANTS.md).
         try:
             subprocess.run(["logger", "-t", "pcoin-pool-share-watch", "--",
                             "ALERT: %s -- %s" % (subject, one_line)], timeout=15)

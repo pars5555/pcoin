@@ -89,7 +89,7 @@ export function announceFloor() {
 }
 
 // Wraps: PCN in, wPCN out. Key is `wrap:<pcoin-txid>:<deposit-address>`, which
-// is the (txid, address) rule from CLAUDE.md 8c — one deposit address is reused
+// is the (txid, address) rule from doc/ENGINEERING-INVARIANTS.md — one deposit address is reused
 // by one customer across many wraps, so keying on the txid alone drops the
 // second one silently.
 function wrapItems(seen, floor, done) {

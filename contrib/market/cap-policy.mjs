@@ -77,7 +77,7 @@
 // --- every refusal leaves the cap ALONE ------------------------------------
 // This tool fails closed in the literal sense: when it cannot answer it changes
 // nothing and says why. An unreadable oracle is not a pool price of zero, and a
-// short sample window is not a stable market. That is the CLAUDE.md 7.1 rule
+// short sample window is not a stable market. That is the "unknown is not zero" rule (doc/ENGINEERING-INVARIANTS.md)
 // applied to the one number deciding what the whole remaining book sells for.
 import { readFileSync, writeFileSync } from 'node:fs';
 import mysql from 'mysql2/promise';

@@ -53,7 +53,7 @@ function statusBody() {
   if (scenario.blocksBehind !== undefined) s.index.blocks_behind = scenario.blocksBehind;
   // The counters that must NEVER gate anything. Left non-zero on purpose: the
   // live explorer really does report 1/1, and a rail that gates on them stops
-  // crediting forever (CLAUDE.md 8c rule 5).
+  // crediting forever (doc/ENGINEERING-INVARIANTS.md).
   s.index.reorg_count = 7;
   s.index.blocks_unwound = 3;
   if (scenario.height) { s.index.indexed_height = scenario.height; s.index.node_height = scenario.height; }

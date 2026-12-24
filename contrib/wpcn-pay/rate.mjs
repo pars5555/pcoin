@@ -36,7 +36,7 @@ export function creditRateFromBody(j) {
   // `stale` must be literally false, not merely "not true". Both shapes carry
   // it: today it is the replica's sync, in the minimal body it is "HOLD, do not
   // use" for the rate itself. So an absent one is a body we do not recognise --
-  // and that is a hold too (CLAUDE.md 7.2: unknown-shaped defaults). It read
+  // and that is a hold too (doc/ENGINEERING-INVARIANTS.md: unknown-shaped defaults). It read
   // `=== true` until 2026-09-25; every real body carries the field, so the only
   // thing the stricter test changes is what an unrecognised body does.
   if (j.stale !== false) throw new Error(`price feed reports itself stale (stale ${JSON.stringify(j.stale ?? null)})`);

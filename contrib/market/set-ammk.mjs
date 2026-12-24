@@ -10,7 +10,7 @@
 //
 // It prints the before and after and REFUSES if the arithmetic does not land on
 // the expected price, because a settings write that silently does nothing looks
-// exactly like one that worked (CLAUDE.md 12: an unregistered key makes
+// exactly like one that worked (doc/ENGINEERING-INVARIANTS.md: an unregistered key makes
 // ammParams() fall back to rungs, silently).
 import { readFileSync } from 'node:fs';
 import mysql from 'mysql2/promise';

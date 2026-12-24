@@ -22,7 +22,7 @@ PC defaults to the seven office miners. VER is e.g. 1.4.37; ZIPSHA is the
 pcoin-win64-miner.zip hash from the release's SHA256SUMS; EXESHA is the hash of
 pcoin-<VER>/PCoinTray.exe inside that zip.
 
-WHY IT IS SHAPED LIKE THIS (each of these was paid for, see CLAUDE.md 7.6-7.8
+WHY IT IS SHAPED LIKE THIS (each of these was paid for, see doc/ENGINEERING-INVARIANTS.md
 and memory/fleet-tray-upgrade-without-uac.md):
   * A slow script reads as a DEAD device on this transport, so nothing here
     waits on the device: the download and the swap run as detached processes

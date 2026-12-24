@@ -1334,7 +1334,7 @@ async function handle(req, res) {
         // hash, a reverted send, or the hash of the PREVIOUS customer's payment all
         // come back as a refusal with the reason, and the state file is untouched.
         // An RPC that could not be read comes back as "could not check", which is
-        // its own answer and is not a no (CLAUDE.md 7.1).
+        // its own answer and is not a no (doc/ENGINEERING-INVARIANTS.md).
         const r = markReleased(String(form.get('key') || ''), String(form.get('txhash') || ''));
         flash = r.ok
           ? 'Recorded as sent. ' + r.out.split(CH10).filter(Boolean).join(' ')

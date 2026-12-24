@@ -223,7 +223,7 @@ none of them may be relaxed:
   contradicting since the day it shipped.
 - **solo never starts on an unsynced node.** `StartMining` refuses the solo
   branch while `_syncing` and lets the recovery tick retry, because a solo miner
-  builds on its own tip and would fork the chain (CLAUDE.md 7.9). Pool mining has
+  builds on its own tip and would fork the chain (doc/ENGINEERING-INVARIANTS.md). Pool mining has
   no such constraint -- it works on the block the pool hands it. `install.ps1`
   claimed the tray already did this; until 2026-09-05 it did not, and the pool
   default was the only thing hiding it.

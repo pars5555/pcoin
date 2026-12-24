@@ -16,7 +16,7 @@ og:title is the page's own <title>; og:description is its own meta description.
 A page with no description gets NO og:description rather than a sentence this
 script made up -- a preview that is merely sparse is better than one that
 describes the page wrongly, and inventing copy is how a public page ends up
-promising something nobody decided (CLAUDE.md 8b).
+promising something nobody decided (doc/ENGINEERING-INVARIANTS.md).
 
 og:image is one STATIC card for the whole site, with no figures on it. A card
 per page would be better and a card with numbers on it would be worse: a

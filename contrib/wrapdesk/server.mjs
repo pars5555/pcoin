@@ -97,7 +97,7 @@ function closedBy() {
     // before, inside a try/catch that returned null -- so a flag file that
     // existed but could NOT be read (a permission change, a full disk) opened
     // the desk. An unreadable safety flag is UNKNOWN, and unknown must fail
-    // closed, not open. This is CLAUDE.md 7.1 on the one switch that decides
+    // closed, not open. This is doc/ENGINEERING-INVARIANTS.md on the one switch that decides
     // whether money can arrive.
     //
     // AND existsSync WAS NOT A DECISION EITHER. It answers false for "cannot
@@ -2102,7 +2102,7 @@ is public, and why we would rather you tested with a small amount first.</p></di
 // die in silence, so the handler's catch renders a page that says something and
 // the reason reaches the log.
 //
-// This is the same shape as the collector that broke by GROWING (CLAUDE.md
+// This is the same shape as the collector that broke by GROWING (doc/ENGINEERING-INVARIANTS.md
 // 7.15): nothing was wrong with the limit until the thing it measured got
 // bigger.
 const MAX_BODY = 64 * 1024;

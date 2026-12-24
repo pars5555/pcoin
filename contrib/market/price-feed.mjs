@@ -63,7 +63,7 @@ export function indexFromPriceBody(j) {
  *  is what this market CHARGES, and crediting at it is the leak the credit
  *  rate exists to close (contrib/wpcn-pay/server.mjs has the arithmetic).
  *
- *  Two freshness rules, both unknown-shaped (CLAUDE.md 7.2):
+ *  Two freshness rules, both unknown-shaped (doc/ENGINEERING-INVARIANTS.md):
  *    * top-level `stale` must be literally false. Both bodies carry it -- the
  *      replica's sync today, "do not use" in the minimal body -- so an absent
  *      one is a body we do not recognise, and that holds too.

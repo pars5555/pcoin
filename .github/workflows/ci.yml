@@ -57,9 +57,9 @@ jobs:
           echo "$missing vector line(s) missing"
           test "$missing" -eq 0
 
-      # CLAUDE.md 7.4: the legacy retarget overflows, blocks 2016..2799 are only
-      # valid under the wrapping arithmetic, and "fixing" it would orphan the
-      # live chain. This pins the wrong answer on purpose.
+      # Consensus invariant (PCOIN.md / doc/ENGINEERING-INVARIANTS.md): the legacy
+      # retarget overflows, blocks 2016..2799 are only valid under the wrapping
+      # arithmetic, and "fixing" it would orphan the live chain. This pins the wrong answer on purpose.
       - name: legacy retarget still reproduces the live chain's wrong answer
         run: |
           python3 - <<'PY'
@@ -70,7 +70,7 @@ jobs:
           print("legacy() = 0x%08x, want 0x%08x" % (got, want))
           if got != want:
               sys.exit("The deliberately-broken legacy retarget changed. Blocks 2016..2799 "
-                       "are only valid under the OLD arithmetic -- see CLAUDE.md 7.4. If this "
+                       "are only valid under the OLD arithmetic -- see PCOIN.md. If this "
                        "was intentional it is a hard fork, not a bug fix.")
           PY
 
@@ -88,7 +88,7 @@ jobs:
             echo "$bad"
             echo "nMinimumChainWork is non-zero somewhere. PermittedDifficultyTransition"
             echo "returns true unconditionally above lwmaHeight and has no real LWMA bound,"
-            echo "so this combination is unsafe -- see CLAUDE.md 10.7."
+            echo "so this combination is unsafe -- see PCOIN.md."
             exit 1
           fi
           echo "all networks still zero"

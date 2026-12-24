@@ -273,7 +273,7 @@ namespace PCoinTray
          *
          * null, never "". "I have no name for this" is a different fact from
          * "its name is empty", and a caller that renders an empty string draws
-         * a blank label where it meant to draw nothing - the CLAUDE.md 7.1 rule
+         * a blank label where it meant to draw nothing - the "unknown is not zero" rule (doc/ENGINEERING-INVARIANTS.md)
          * about unknown states, applied to a much smaller thing than money.
          */
         public static string LabelFor(List<AddressBookEntry> entries, string address)

@@ -4,15 +4,15 @@ Everything that reaches the HTML goes through ``esc`` (or a helper here that
 calls it). There is no template engine and no client-side rendering, so this
 module is the only place an unescaped string could get out.
 
-Three rules that come straight from CLAUDE.md and are enforced here rather
+Three rules that come straight from doc/ENGINEERING-INVARIANTS.md and are enforced here rather
 than left to each call site:
 
 1. **Amounts are never floats.** Satoshi integers in, fixed-point strings out,
    via ``pcoin_indexer.amounts.from_sat``.
-2. **Unknown is not zero** (CLAUDE.md 7.1/7.2). ``maybe`` renders ``None`` as a
+2. **Unknown is not zero** (doc/ENGINEERING-INVARIANTS.md). ``maybe`` renders ``None`` as a
    visible em dash, never as ``0``, so a missing answer can never be read as a
    definite one.
-3. **Block timestamps are not monotonic in height** (CLAUDE.md 3), so a
+3. **Block timestamps are not monotonic in height** (PCOIN.md), so a
    "seconds since" can legitimately be negative. ``ago`` says "in 4 min" rather
    than clamping to zero and pretending the block is old.
 """

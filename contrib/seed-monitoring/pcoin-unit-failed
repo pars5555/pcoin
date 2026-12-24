@@ -48,7 +48,7 @@ CODE=$(systemctl show "$UNIT" -p ExecMainStatus --value 2>/dev/null || echo '?')
 # 'signal'`, while this read Result=success / ExecMainStatus=0 and the alert
 # told the owner "it failed (success, exit 0)" -- the one pairing that says
 # nothing went wrong, inside a message whose whole subject is that something
-# did. CLAUDE.md 7.2: a failure must not resolve into an answer shaped like OK.
+# did. doc/ENGINEERING-INVARIANTS.md: a failure must not resolve into an answer shaped like OK.
 #
 # systemd's own journal lines are the record of THIS failure, so prefer them.
 # Where nothing can be read the answer is `unknown`, never `success`: a failure
@@ -78,7 +78,7 @@ esac
 # The same signature fired 2026-10-22 06:07:27 UTC (same second as "Stopping
 # mariadb" and "Stopped fail2ban"). Both land in the daily upgrade window around
 # 06:07-06:11 UTC, so this is a recurring false alarm and daily false alarms are
-# how a real one gets ignored (CLAUDE.md 7.5).
+# how a real one gets ignored (doc/ENGINEERING-INVARIANTS.md).
 #
 # GATED TIGHTLY, AND IT ERRORS TOWARD ALERTING. It is skipped only when BOTH hold:
 # the unit was killed by SIGTERM, AND a systemd re-exec is logged in the last two

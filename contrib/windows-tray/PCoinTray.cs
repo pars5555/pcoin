@@ -671,7 +671,7 @@ namespace PCoinTray
         //! comparisons on one constant.
         //!
         //! Unknown resolves to NO: a difficulty that could not be read is not a
-        //! low difficulty (CLAUDE.md 7.1).
+        //! low difficulty (doc/ENGINEERING-INVARIANTS.md).
         public static bool ShouldOfferSolo(double hps, double difficulty)
         {
             if (hps < SOLO_MIN_HPS) return false;
@@ -852,7 +852,7 @@ namespace PCoinTray
          * found three blocks on its own fork before the first chain read landed,
          * because `_syncing` is a bool that starts FALSE and is only assigned on
          * a FULL poll. "We have not looked yet" read as "not syncing"
-         * (CLAUDE.md 7.1). `_haveChainInfo` is the flag that distinguishes them.
+         * (doc/ENGINEERING-INVARIANTS.md). `_haveChainInfo` is the flag that distinguishes them.
          *
          * A second reason this must not lean on one field: on PCoin the node's
          * own `initialblockdownload` CANNOT be trusted. IBD is gated on
@@ -957,7 +957,7 @@ namespace PCoinTray
             /**
              * What the probe proved. UNKNOWN is its own answer and must never
              * collapse into "behind" - a seed we could not reach is not evidence
-             * that the network moved on (CLAUDE.md 7.1).
+             * that the network moved on (doc/ENGINEERING-INVARIANTS.md).
              */
             public enum Verdict { Unknown, Quiet, Behind }
 
@@ -1058,7 +1058,7 @@ namespace PCoinTray
          * because the network stack is often not ready the instant Windows says
          * Resume.
          *
-         * AN RPC THAT DID NOT ANSWER IS NOT "ZERO PEERS" (CLAUDE.md 7.1). A
+         * AN RPC THAT DID NOT ANSWER IS NOT "ZERO PEERS" (doc/ENGINEERING-INVARIANTS.md). A
          * failed getconnectioncount leaves the count unknown and simply tries
          * again; only a real zero drives the nudge, and only a real zero that
          * survives every attempt escalates to restarting the node.
@@ -1153,7 +1153,7 @@ namespace PCoinTray
          *
          * A failure to reach the seed resolves NOTHING and must not trigger a
          * restart: "I could not ask" is not "the network has moved on"
-         * (CLAUDE.md 7.1). Only a peer that actually reports a greater height
+         * (doc/ENGINEERING-INVARIANTS.md). Only a peer that actually reports a greater height
          * counts as evidence.
          */
         void ProbeAndRecover(double stillMinutes)
@@ -2161,7 +2161,7 @@ namespace PCoinTray
                 // So the exit only says "something was wrong with this start".
                 // WHETHER the option exists is answered by the binary itself,
                 // and only when both agree do we persist anything. Unknown
-                // resolves nothing (CLAUDE.md 7.1).
+                // resolves nothing (doc/ENGINEERING-INVARIANTS.md).
                 return why == NodeStartFail.Exited && support == OptionSupport.Absent;
             }
         }
@@ -2644,7 +2644,7 @@ namespace PCoinTray
             // SOLO NEEDS A SYNCED NODE; POOL DOES NOT. A pool miner works on the
             // block the pool hands it and cannot fork. A solo miner builds on
             // whatever tip its own node has, so mining before the chain has
-            // caught up builds a competing fork (CLAUDE.md 7.9) -- which is why
+            // caught up builds a competing fork (doc/ENGINEERING-INVARIANTS.md) -- which is why
             // install.ps1 has always installed with mining off and said the tray
             // waits for sync on its own. It did not: nothing on any of the eleven
             // paths into this function consulted _syncing, and the pool default
@@ -3992,7 +3992,7 @@ namespace PCoinTray
                 // the gate and release solo mining, which is the one thing this
                 // gate exists to stop: a fresh solo install once mined three
                 // blocks onto its own fork from height 16. An unreadable chain
-                // resolves nothing (CLAUDE.md 7.1) -- it neither advances the
+                // resolves nothing (doc/ENGINEERING-INVARIANTS.md) -- it neither advances the
                 // count nor clears it, so the run must simply be re-earned.
                 if (r.ChainRead)
                 {

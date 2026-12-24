@@ -15,7 +15,7 @@ from pcoin_indexer import queries
 # src/kernel/chainparams.cpp:120 (main), :254, :338, :454 (testnets), :533
 # (regtest, std::numeric_limits<int>::max(), i.e. never). LWMA retargets every
 # block from this height; below it the chain runs the deliberately-broken
-# legacy retarget (CLAUDE.md 7.4).
+# legacy retarget (PCOIN.md).
 LWMA_HEIGHT = {"main": 2800, "test": 1, "testnet4": 1, "signet": 1,
                "regtest": None}
 
@@ -268,10 +268,10 @@ def hashrate_estimate(conn, tip, window=HASHRATE_WINDOW):
     the block timestamps in the window.
 
     The span, rather than last-minus-first, is the point. Block timestamps are
-    not monotonic in height on this chain (CLAUDE.md 3), so last-minus-first
+    not monotonic in height on this chain (PCOIN.md), so last-minus-first
     can be zero or negative and would produce a nonsense or infinite rate.
     Whenever the span is not positive this returns None -- an unknown, never a
-    zero (CLAUDE.md 7.1).
+    zero (doc/ENGINEERING-INVARIANTS.md).
     """
     if tip is None or tip < 1:
         return None

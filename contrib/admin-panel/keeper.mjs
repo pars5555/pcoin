@@ -4,7 +4,7 @@
 // unit's Environment= lines. Changing one meant an SSH session and a
 // daemon-reload, so the owner could not; and running the script by hand gave a
 // DIFFERENT PROGRAM, because a bare run inherits none of them. That second
-// failure has already cost this project a day (CLAUDE.md 7.14).
+// failure has already cost this project a day (doc/ENGINEERING-INVARIANTS.md).
 //
 // THE SCHEMA IS NOT DEFINED HERE, DELIBERATELY. Bounds, defaults, env-var names
 // and the one-line meaning of each knob are read from the file the KEEPER

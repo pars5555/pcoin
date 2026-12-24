@@ -79,7 +79,7 @@
 
   // ── refusals ──────────────────────────────────────────────────────────────
   // Two kinds, never merged: REFUSED is a definite no; UNKNOWN is "a read
-  // failed, so nothing may be concluded" (CLAUDE.md 7.1). The page renders them
+  // failed, so nothing may be concluded" (doc/ENGINEERING-INVARIANTS.md). The page renders them
   // differently because the right next step differs.
   class Refusal extends Error {
     constructor(message, kind) { super(message); this.name = 'Refusal'; this.kind = kind || 'refused'; }
@@ -400,7 +400,7 @@
   /** STRICTER than vault-sweep: every explorer answer carries an `index` block,
    *  and when it says the index is not current -- behind the node, a node that
    *  has not been polled, a reorg in progress -- nothing read from it is used.
-   *  That is the gate CLAUDE.md 8c prescribes for the payment rails, and it
+   *  That is the gate deposit-rail policy prescribes for the payment rails, and it
    *  matters most for the reserve count, which a stale index can over-state. */
   function checkFresh(res, what) {
     const ix = res && res.index;
@@ -440,7 +440,7 @@
         const c = (row.balance && row.balance.confirmed) || row.balance || {};
         // STRICTER: vault-sweep reads `spendable_sat ?? 0`, so an explorer that
         // cannot see the mempool (spendable_sat: null) made a funded wallet
-        // read EMPTY. Unknown is not zero (CLAUDE.md 7.1): refuse instead.
+        // read EMPTY. Unknown is not zero (doc/ENGINEERING-INVARIANTS.md): refuse instead.
         if (typeof c.spendable_sat !== 'number') {
           throw unknown('the explorer cannot say what ' + row.address + ' can spend right now ('
             + (c.spendable_unknown_reason || 'no spendable figure in its answer') + ')');
@@ -670,7 +670,7 @@
 
   /** A lookup: address -> { wallet, branch, index } when it belongs to a vault
    *  wallet that is a RAIL -- a service that credits a payment to its receive
-   *  address to whichever customer holds it (CLAUDE.md 8c: a rail's #0 is
+   *  address to whichever customer holds it (doc/ENGINEERING-INVARIANTS.md: a rail's #0 is
    *  usually a customer's). wpcn-reserve (#0 is the main reserve) and
    *  market-hot (the float) are not rails. The exchange also watches its change
    *  branch. `wallets` is [{ name, addr0, rail: Map|null }]; #0 is always
@@ -711,7 +711,7 @@
 
   /** What an answer from POST /api/tx means. Four outcomes, never two: the
    *  explorer's 502 "broadcast_outcome_unknown" is NOT a rejection and must not
-   *  be shown as one -- re-sending the identical hex is safe (CLAUDE.md 7.1). */
+   *  be shown as one -- re-sending the identical hex is safe (doc/ENGINEERING-INVARIANTS.md). */
   function interpretBroadcast(res, signedTxid) {
     const j = (res && res.json) || {};
     const err = j.error || {};

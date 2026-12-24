@@ -84,7 +84,7 @@ export function wrapdeskState() {
 // then come from one piece of code and cannot drift into disagreeing about
 // whether somebody is owed money.
 //
-// TWO RULES, BOTH PAID FOR (CLAUDE.md 7.14):
+// TWO RULES, BOTH PAID FOR (doc/ENGINEERING-INVARIANTS.md):
 //
 //  * IT MUST RUN WITH THE UNIT'S ENVIRONMENT. Every setting lives in
 //    Environment= lines on pcoin-wrapdesk-watch.service, so a bare run is a
@@ -109,7 +109,7 @@ const UNIT = 'pcoin-wrapdesk-watch.service';
 // read them perfectly. It degraded quietly, in the direction of "unknown",
 // which is the safe direction and is still the wrong answer.
 //
-// That is CLAUDE.md 7.14 one level lower down: not the environment this time
+// That is doc/ENGINEERING-INVARIANTS.md one level lower down: not the environment this time
 // but the binary. So the argv is READ OFF THE UNIT rather than written here,
 // and if it cannot be read the page says so instead of guessing.
 function watchArgv() {

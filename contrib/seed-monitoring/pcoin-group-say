@@ -10,7 +10,7 @@ switched off from time to time -- it published a confident wrong answer once and
 the owner would rather have silence than that -- and while it is off, questions
 in the group are answered by hand. Twice now the two-line sender that does it
 has been written from scratch in /tmp, used, and deleted with the tidy-up, which
-is exactly the loss CLAUDE.md section 2 describes: a helper whose only copy
+is exactly the loss doc/ENGINEERING-INVARIANTS.md describes: a helper whose only copy
 lives in a temp directory is a helper that has to be rewritten every time.
 
 IT IS NOT THE ANNOUNCE TOOL AND CANNOT REACH THE CHANNEL. `pcoin-announce`

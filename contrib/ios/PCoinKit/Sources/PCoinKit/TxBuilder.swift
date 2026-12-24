@@ -180,7 +180,7 @@ public enum TxBuilder {
     /// spend its own change the moment it is broadcast. This wallet has no node
     /// and therefore no way to be sure an unconfirmed output is its own change
     /// rather than an incoming payment somebody can still replace -- and
-    /// PCoin reorgs routinely (CLAUDE.md 10.12). One confirmation is the
+    /// PCoin reorgs routinely (doc/ENGINEERING-INVARIANTS.md). One confirmation is the
     /// smallest gate that makes the question answerable at all.
     public static let minConfirmationsToSpend = 1
 

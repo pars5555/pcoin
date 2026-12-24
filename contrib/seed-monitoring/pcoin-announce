@@ -170,7 +170,7 @@ fi
 # ---- HAND IT TO THE APPROVAL GATE. This no longer publishes. --------------
 #
 # Until 2026-09-13 this block curled sendPhoto/sendMessage straight at the public
-# channel. CLAUDE.md required a DM preview and an explicit yes from the owner
+# channel. Operational policy required a DM preview and an explicit yes from the owner
 # first -- but that was a procedure, which is to say it worked exactly as well as
 # whoever was following it, and nothing in the code enforced it.
 #

@@ -33,7 +33,7 @@
 #                   served -- proxies and caches sit in between.
 #   GUARDED         Refuses if HEAD carries a "DO NOT DEPLOY" marker; the repo
 #                   deliberately stages copy that only becomes true after an
-#                   event (see CLAUDE.md 8b).
+#                   event (see doc/ENGINEERING-INVARIANTS.md).
 #
 # No Apache reload. These are static files, and other sites live on this box --
 # a restart here is other people's outage.

@@ -9,12 +9,12 @@ through `run_shell` hit "The command line is too long" (the transport caps a
 command at windows of 32k, and psb64.py wraps the payload in base64/UTF-16 on
 top of that). The agent's own **`write_file` tool** carries it as a request
 BODY instead of a command line, so it fits in one call - and the SHA-256 is
-verified ON THE DEVICE afterwards, because per CLAUDE.md ?7.6 a transfer that
+verified ON THE DEVICE afterwards, because per doc/ENGINEERING-INVARIANTS.md a transfer that
 "returned OK" is not a transfer that landed.
 
 The install step needs elevation to create a task with /rl HIGHEST. These PCs
 run UAC with ConsentPromptBehaviorAdmin=0, so `Start-Process -Verb RunAs`
-elevates silently (CLAUDE.md ?5).
+elevates silently (doc/ENGINEERING-INVARIANTS.md).
 """
 import hashlib
 import json
@@ -33,7 +33,7 @@ DEFAULT_DEVICES = ["MAKAVST", "JTIIJES", "5SH2116", "VHQ1C8A", "6QIOQ5J",
 
 INSTALL = r"""
 # SINGLE QUOTES ONLY. The remote-execution transport strips every double quote
-# from a script in transit (CLAUDE.md 7.8), which silently turned the version of
+# from a script in transit (doc/ENGINEERING-INVARIANTS.md), which silently turned the version of
 # this check that used them into something that printed nothing and then failed
 # with HASH-MISMATCH on a file that had transferred correctly.
 $ErrorActionPreference='SilentlyContinue'

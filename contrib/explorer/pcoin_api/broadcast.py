@@ -9,7 +9,7 @@ this process, no address derivation and no signing code anywhere in the package.
 **The node it relays through must be a `-disablewallet` node.** Verified at
 startup by probing `listwallets` (see `nodeview.wallet_probe`), not assumed.
 An API that can reach a wallet RPC is one misconfigured reverse proxy away from
-being able to spend, and CLAUDE.md section 7.10 records what happens when a
+being able to spend, and doc/ENGINEERING-INVARIANTS.md records what happens when a
 wallet-scoped RPC is aimed at the wrong wallet.
 
 **It reports whether the network has the transaction, not whether the node
@@ -31,9 +31,9 @@ strength:
   4. zero peers -- then nobody can have it, and that is a fact, reported as
      `network.has_it: false`;
   5. anything else is **unknown**, reported as `network.has_it: null`. Never as
-     success and never as failure. CLAUDE.md section 7.2.
+     success and never as failure. doc/ENGINEERING-INVARIANTS.md.
 
-**A lost response is not a failure.** CLAUDE.md section 7.6. The txid is computed
+**A lost response is not a failure.** doc/ENGINEERING-INVARIANTS.md. The txid is computed
 locally from the submitted bytes before the node is contacted, so if the HTTP
 response to `sendrawtransaction` goes missing we ask the node whether it has that
 exact transaction instead of guessing -- and the client can retry the identical
@@ -194,7 +194,7 @@ class Broadcaster:
         except RpcTransportError as exc:
             # The call may well have succeeded and only the answer was lost.
             # Ask the node whether it has this exact transaction rather than
-            # guessing -- CLAUDE.md section 7.6.
+            # guessing -- doc/ENGINEERING-INVARIANTS.md.
             present, detail = self._is_in_mempool(self.rpc, txid)
             if present is True:
                 accepted = True

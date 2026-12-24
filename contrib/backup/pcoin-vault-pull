@@ -102,7 +102,7 @@ pull_pool() {
   # (`rotate` only ever matches `pool-*.sqlite.gz`, so nothing would have
   # collected it) AND still pointed `latest.sqlite.gz` at the truncated output
   # and printed "ok ... verified" -- a failed backup announced as a verified
-  # one. CLAUDE.md 7.2: the failure must not resolve into "ok".
+  # one. doc/ENGINEERING-INVARIANTS.md: the failure must not resolve into "ok".
   if ! gzip -9 < "$tmp" > "$out.gz"; then
     failed pool "it could not be compressed; is the disk full?"
     rm -f "$tmp" "$out.gz"; return 1

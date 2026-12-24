@@ -33,7 +33,7 @@
 // in pcoin-tray.cfg. No OTHER wallet is ever read or spent from. Every
 // wallet-scoped call passes it explicitly: with two wallets loaded, asking the
 // wrong one whether it owns an address gets a confident, authoritative-looking
-// "no" (CLAUDE.md section 7.10).
+// "no" (doc/ENGINEERING-INVARIANTS.md).
 //
 // bitcoin-cli is never used anywhere on this path. A 13 kB transaction hex on a
 // command line is visible in the Windows process list, Windows caps a command
@@ -203,7 +203,7 @@ namespace PCoinTray
          * two interactive sessions, two tray processes, and therefore two
          * forwarding engines over ONE wallet, ONE record file and ONE UTXO set.
          * Android has one process and an in-process lock, so this failure mode
-         * does not exist there. CLAUDE.md section 7.3 records this same mutex
+         * does not exist there. The Windows tray/wallet single-instance rule uses this same mutex
          * scoping already causing a two-copies-fighting incident once.
          *
          * Failing to acquire it means another instance is evaluating, and the
@@ -2140,6 +2140,9 @@ namespace PCoinTray
             /** The node's canonical spelling of the destination, from validateaddress. */
             public string Destination = "";
             public long PaidSat;
+            /** Change returned to one of our own change addresses, or 0 when none. */
+            public long ChangeSat;
+            public string ChangeAddress = "";
             /** inputs - outputs, both sides read from the node. Never an estimate. */
             public long FeeSat;
             public int Inputs;
@@ -2278,20 +2281,28 @@ namespace PCoinTray
             if (why != null)
                 throw new SendRefused("The transaction the node built is not the one asked for: " + why);
 
-            long paid = 0, outSum = 0;
+            long paid = 0, outSum = 0, changeSat = 0;
+            string changeAddr = "";
             foreach (var o in annotated.Outputs)
             {
                 outSum += o.ValueSat;
-                if (string.Equals(o.Address, canonical, StringComparison.Ordinal)) paid = o.ValueSat;
+                if (o.IsChange)
+                {
+                    changeSat += o.ValueSat;
+                    if (string.IsNullOrEmpty(changeAddr)) changeAddr = o.Address ?? "";
+                }
+                else if (string.Equals(o.Address, canonical, StringComparison.Ordinal)) paid = o.ValueSat;
             }
             Log("prepared user send " + Head(built.Txid) + " to " + ForwardPolicy.ShortAddress(canonical) +
-                " paid=" + paid + " fee=" + (inValue - outSum) + " inputs=" + annotated.Inputs.Count + " tier=" + tier);
+                " paid=" + paid + " change=" + changeSat + " fee=" + (inValue - outSum) + " inputs=" + annotated.Inputs.Count + " tier=" + tier);
             return new Prepared
             {
                 Hex = built.Hex,
                 Txid = built.Txid,
                 Destination = canonical,
                 PaidSat = paid,
+                ChangeSat = changeSat,
+                ChangeAddress = changeAddr,
                 FeeSat = inValue - outSum,
                 Inputs = annotated.Inputs.Count,
                 SendMax = sendMax,
@@ -2538,7 +2549,7 @@ namespace PCoinTray
          *
          * HOW THE OTHER SIDE IS RESOLVED WITHOUT txindex, which is the whole
          * trick. This app's node runs no transaction index - only the seed does
-         * (CLAUDE.md section 5) - so `getrawtransaction <txid>` fails outright:
+         * (doc/ENGINEERING-INVARIANTS.md) - so `getrawtransaction <txid>` fails outright:
          * "No such mempool transaction. Use -txindex or provide a block hash".
          * The escape is in that error message. `gettransaction` is
          * wallet-scoped and answers for OUR transactions, and it returns the
@@ -2554,7 +2565,7 @@ namespace PCoinTray
          * is a smaller loss than showing nothing at all. It is reported as an
          * UnresolvedReason, never as an empty list, because an empty list reads
          * as "nobody" and that is a different claim from "I could not ask"
-         * (CLAUDE.md 7.1).
+         * (doc/ENGINEERING-INVARIANTS.md).
          */
         public TxDetails GetTxDetails(string wallet, string txid)
         {

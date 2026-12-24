@@ -157,7 +157,7 @@ class MarkerTests(unittest.TestCase):
         self.assertTrue(any("poll" in r for r in h["stale_reasons"]))
 
     def test_a_failed_poll_never_advances_the_marker(self):
-        """CLAUDE.md 7.1: an RPC that failed resolves nothing. A node we cannot
+        """doc/ENGINEERING-INVARIANTS.md: an RPC that failed resolves nothing. A node we cannot
         reach must not silently reset `blocks_behind` to 0."""
         self.chain.mine_many(5, miner="A")
         self.idx.sync()

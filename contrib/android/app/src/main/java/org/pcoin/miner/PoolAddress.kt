@@ -27,14 +27,15 @@ import org.pcoin.miner.wallet.Bech32
 object PoolAddress {
 
     /**
-     * The two pools the picker offers. Both are run by other people, not by the
-     * PCoin project.
+     * The three pools the picker offers. All three are run by other people, not
+     * by the PCoin project.
      *
      * ONLY OFFER A POOL THAT TAKES NEW MINERS, and keep the list on
      * pc.am/mining the same.
      */
     const val CHATLAB_POOL = "pcoin.chatlab.rocks:3333"
     const val RABID_POOL = "pcn.rabidmining.com:6333"
+    const val KOBOLD_POOL = "pcn.koboldpool.com:4060"
 
     /**
      * PCoin's own two pools. They have taken nobody new since 2026-12-05,
@@ -56,7 +57,7 @@ object PoolAddress {
         if (hasPayoutAddress) PCOIN_POOL else Prefs.DEFAULT_POOL
 
     /** What a stored pool setting means to the picker. */
-    enum class Choice { CHATLAB, RABID, PCOIN, PCOIN_2, CUSTOM, SOLO }
+    enum class Choice { CHATLAB, RABID, KOBOLD, PCOIN, PCOIN_2, CUSTOM, SOLO }
 
     /**
      * Blank is SOLO -- the only way [Prefs.poolUrl] says solo. Anything that is
@@ -66,6 +67,7 @@ object PoolAddress {
         "" -> Choice.SOLO
         CHATLAB_POOL -> Choice.CHATLAB
         RABID_POOL -> Choice.RABID
+        KOBOLD_POOL -> Choice.KOBOLD
         PCOIN_POOL -> Choice.PCOIN
         PCOIN_POOL_2 -> Choice.PCOIN_2
         else -> Choice.CUSTOM

@@ -293,7 +293,7 @@
   // Every vault wallet except wpcn-reserve (its #0 is the main reserve) and
   // market-hot (the float) is a rail, and a rail credits a payment to its
   // receive address to whichever customer holds that address. Its #0 is
-  // usually a customer's (CLAUDE.md 8c). The exchange watches its change
+  // usually a customer's (doc/ENGINEERING-INVARIANTS.md). The exchange watches its change
   // branch too. Paying any of those needs an explicit tick.
   async function attachRail(w) {
     if (!w.rail && !K.NOT_A_RAIL.has(w.name)) w.rail = await K.railIndex(w.name, w.xpub);

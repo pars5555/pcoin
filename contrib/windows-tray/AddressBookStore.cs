@@ -20,7 +20,7 @@
 // copied aside first, ONCE, so the next write cannot be the thing that destroys
 // it. "I could not read it" is not "there was nothing there"; that mistake has
 // been made three times in this project on much more expensive data
-// (CLAUDE.md 7.1).
+// (doc/ENGINEERING-INVARIANTS.md).
 
 using System;
 using System.Collections.Generic;
@@ -212,7 +212,7 @@ namespace PCoinTray
         /**
          * Merge an exported file back in. THROWS on anything unreadable - the
          * caller shows the failure; an import that silently does nothing would
-         * be indistinguishable from one that worked (CLAUDE.md 7.1).
+         * be indistinguishable from one that worked (doc/ENGINEERING-INVARIANTS.md).
          *
          * The current book always wins; see AddressBook.Merge. Nothing is
          * written unless something was actually added.

@@ -156,7 +156,7 @@ def verify(version, sha, quiet=False):
         # live == "" means the fetch FAILED. Falling into the equality branch
         # announced the two files identical on the strength of never having
         # read one of them -- an unreadable source resolves nothing
-        # (CLAUDE.md 7.1). The pc.am check above already recorded the failure;
+        # (doc/ENGINEERING-INVARIANTS.md). The pc.am check above already recorded the failure;
         # this must not quietly contradict it.
         say("  repo install.ps1      : not compared -- pc.am could not be read")
     else:

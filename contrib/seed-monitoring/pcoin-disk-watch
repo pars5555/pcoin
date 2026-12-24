@@ -35,7 +35,7 @@
 #
 # "I COULD NOT CHECK" IS ITS OWN STATE. An unreadable df is not a healthy disk.
 # It resolves to `unknown`, which alerts once on entry and never collapses into
-# ok -- the CLAUDE.md 7.1 rule applied to the one number that decides whether
+# ok -- the "unknown is not zero" rule (doc/ENGINEERING-INVARIANTS.md) applied to the one number that decides whether
 # anything can write at all.
 set -u
 

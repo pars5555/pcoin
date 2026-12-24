@@ -15,7 +15,7 @@ sources, added together:
     lib/views.mjs purchaseWithdrawals().
 
 Nothing here is typed in by hand, so the banner cannot drift from the truth the
-way a number on a page does (CLAUDE.md 8b: a number on a public page is a
+way a number on a page does (doc/ENGINEERING-INVARIANTS.md: a number on a public page is a
 promise).
 
 ONE SOURCE OF TRUTH FOR "N PURCHASES". The purchase posts quote the same number
@@ -161,7 +161,7 @@ if STYLE not in ("text", "card"):
 PUBLIC_CHANNEL_ID = "-1003712285504"
 PUBLIC_USERNAMES  = ("@pcoinpcn", "pcoinpcn", "t.me/pcoinpcn")
 # The private ops channel. Refused at ANY setting -- it is for automated alerts
-# only (CLAUDE.md 8b) and a card posted there is noise in the one place noise
+# only (doc/ENGINEERING-INVARIANTS.md) and a card posted there is noise in the one place noise
 # must not be.
 ALERT_CHANNEL_ID  = "-1004340510788"
 
@@ -222,7 +222,7 @@ def take_lock():
 
 # ----------------------------------------------------------------- the count -
 class Unreadable(Exception):
-    """A figure that could not be read. NEVER a zero (CLAUDE.md 7.1).
+    """A figure that could not be read. NEVER a zero (doc/ENGINEERING-INVARIANTS.md).
 
     `contract` separates weather from a fault: an exchange that did not answer
     is weather and the last figure stands; an exchange that ANSWERED without the
@@ -948,7 +948,7 @@ def main():
         st = {"chat_id": CHAT_ID, "message_id": None, "last_count": None,
               "last_usd": None, "last_edit": 0, "exchange": st.get("exchange")}
 
-    # A lost sendPhoto RESPONSE is not a failed send (CLAUDE.md 7.6). Before
+    # A lost sendPhoto RESPONSE is not a failed send (doc/ENGINEERING-INVARIANTS.md). Before
     # posting a first banner, look at what is actually pinned: if it is one of
     # ours, adopt it instead of posting a second one beside it.
     if not st["message_id"]:

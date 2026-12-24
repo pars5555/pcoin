@@ -22,7 +22,7 @@ Reference sources, all in the repo `d:\xampp\htdocs\pcoin` (public on GitHub at
 | chain identity, address formats, ports | `PCOIN.md` §1 |
 | **derivation, descriptors, published test vectors** | `PCOIN.md` §6 — §6.4 is the acceptance test |
 | explorer HTTP API | `contrib/explorer/pcoin_api/API.md`, live at `explorer.pc.am/api` |
-| orientation for the whole project | `CLAUDE.md` |
+| orientation for the whole project | `PCOIN.md` and `doc/ENGINEERING-INVARIANTS.md` |
 
 ---
 

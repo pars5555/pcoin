@@ -21,7 +21,7 @@
 //
 // NOTHING IS GUESSED. An answer that never came back is recorded and shown as
 // "unknown -- check before retrying", never as failed, because the send may
-// have gone out (CLAUDE.md 7.1). The same key is reused on a retry, and the
+// have gone out (doc/ENGINEERING-INVARIANTS.md). The same key is reused on a retry, and the
 // market refuses to pay a key twice.
 import { readFileSync, writeFileSync, renameSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';

@@ -33,7 +33,7 @@ never a pass, and it is never a rejection either.
 
 KEYED ON (txhash, logIndex), NOT txhash.
 
-The same rule the deposit rails learned the hard way (CLAUDE.md 8c #1). One BSC
+The same rule the deposit rails learned the hard way (doc/ENGINEERING-INVARIANTS.md). One BSC
 transaction can emit several Redeem events -- a contract or a multicall can
 batch them. Keying on txhash alone would silently pay the first and DROP the
 rest, with no error raised anywhere.
@@ -225,7 +225,7 @@ def load_state():
     if not isinstance(s, dict):
         refuse_ledger("does not hold a JSON object")
     # NORMALISE. A state file that parses but lacks a key must not crash the
-    # first run (CLAUDE.md 7.14) -- and `paid`/`ignored` are what stop us
+    # first run (doc/ENGINEERING-INVARIANTS.md) -- and `paid`/`ignored` are what stop us
     # paying or nagging twice, so they must exist before anything reads them.
     for k, v in (("paid", {}), ("nagged", {}), ("seen", {}), ("ignored", {}), ("burns", {}),
                  ("returns_seen", {}), ("unclaimed", {}), ("scanned_to", 0)):
