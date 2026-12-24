@@ -256,12 +256,27 @@ Nothing green is sent while one of them is open.
 
 ## Posting in public: never twice, never a private name
 
-Everything public goes through `pcoin-approve`. It writes its queue before every
-send and again after it. When no answer came back (a timeout, or a tick that was
+Everything public goes through `pcoin-approve`. A post for the channel waits for
+the owner's press, for ever if it has to. An answer of the bot goes out by itself
+after the time the owner chose for that place, and the owner can delete it with one
+press afterwards; a doubtful draft always waits. Those times are in the owner's
+settings (admin.pc.am, page **@PCoinPCNBot**); a missing or senseless one means ten minutes.
+More than 40 answers an hour without a wait, and the next ones wait as well.
+Twelve undecided drafts, and new drafts are refused; an answer that needs no
+decision still goes out.
+
+To let nothing go out without a press, write `APPROVE_AUTO_SECONDS=0` into
+`/etc/pcoin/groups.conf` and nowhere else. The gate is started by its own timer and by
+the answering program, and that file is the one both of them read.
+
+It writes its queue before every send and again after it. When no answer came back (a timeout, or a tick that was
 killed half-way) the post may or may not be public: the item is marked
 `maybe_sent`, the owner is asked **once**, and only a press sends it again. Start
-a tick with `systemctl start --no-block pcoin-approve.service`, never by running
-it from another script under a time limit, which kills it while it is sending.
+a tick with `systemctl start --no-block pcoin-approve.service`. A script that has
+to wait for it (`pcoin-group-answer`) runs it without a time limit: a limit kills it
+while it is sending. It also says `tick --at-once`: whatever waits for the owner is left
+to the timer's unit, because only that one reads the owner's decisions from the admin
+panel first.
 
 `FORBIDDEN_PUBLIC_NAMES` in `pcoin-approve` is the one list of services that must
 not be named. It is matched the way a reader sees it: look-alike letters, "dot"
@@ -297,6 +312,30 @@ the answer bot and the owner's approval buttons all depend on it.
   question that names the bot is passed on like any other message.
 - Private messages to the Discord bot are not seen: Discord does not list them
   for a bot that reads by polling.
+
+**How a question gets its answer.** `pcoin-group-watch` listens to Telegram for a
+minute at a time, almost without a gap, and writes each message into
+`spool.jsonl`. `pcoin-group-answer.path` sees that file change and starts
+`pcoin-group-answer`, which goes on until nothing is left. A path unit is blind
+while its service runs, so the timer looks again every 30 seconds.
+
+- It waits for the next line of the same person before it answers: 4 seconds where
+  the answer goes out quickly, 45 where it waits for the owner anyway. Private chats
+  come first.
+- Lines that belong together are one question. The model gets all of them, and so does
+  the check for doubtful words: "I was hacked" and "What should I do?" wait for the
+  owner, in one message or in two.
+- The models are asked as a race. When the first one fails or says nothing for a
+  few seconds the next one is asked as well, and the first good answer wins. An
+  answer that `guard()` refuses is not a good one.
+- Somebody alone with the bot sees "typing…". If their question needs a person,
+  they are told so, once an hour at most.
+- A question no model could answer is tried again after half a minute, then after
+  longer and longer pauses (ten minutes at most) until it is six hours old, and always
+  after everybody else's. After the third try there is an alarm in the private channel.
+- The off switch on the admin page counts before every single question. Reports the
+  admin panel did not take are kept and filed later.
+- `pcoin-ai-report` measures how long people waited; the admin page shows it.
 
 `pcoin-group-answer` drafts, and its `guard()` decides what may go out whatever
 the prompt says. It holds every address and @handle that is not on its lists (the

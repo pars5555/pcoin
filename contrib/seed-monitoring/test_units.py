@@ -18,6 +18,8 @@
    background checks" tells the owner nothing.
 5. What pcoin-unit-failed says about a message Telegram refused and about a Discord
    token that was taken away.
+6. The answer bot is started by the file the watchers write, and nothing that is
+   started every few seconds runs into systemd's limit of five starts in ten.
 
 Nothing is sent: Telegram, the node and systemctl are fakes.
 SEEDMON_DIR=<dir> checks the copies in that directory instead.
@@ -97,6 +99,30 @@ def timers_everywhere():
     check(seen > 30, "found them (%d)" % seen)
 
 
+def started_by_the_spool():
+    print("the answer bot starts when a message arrives")
+
+    def settings(name):
+        with open(os.path.join(SRC, name), encoding="utf-8") as f:
+            return dict(x.strip().split("=", 1) for x in f if "=" in x and not x.startswith("#"))
+    path = settings("pcoin-group-answer.path")
+    check(path.get("Unit", "pcoin-group-answer.service") == "pcoin-group-answer.service" and path.get("WantedBy"), "its .path unit starts it")
+    for watcher in ("pcoin-group-watch", "pcoin-discord-watch"):
+        with open(os.path.join(SRC, watcher), encoding="utf-8") as f:
+            check('"%s"' % path.get("PathChanged") in f.read(), "%s writes the file it looks at" % watcher)
+    quick = []
+    for timer in glob.glob(os.path.join(SRC, "*.timer")):
+        name = os.path.basename(timer)[:-len(".timer")]
+        t = settings(name + ".timer")
+        every = re.fullmatch(r"(\d+)s?", t.get("OnUnitInactiveSec") or t.get("OnUnitActiveSec") or "")
+        if every and int(every.group(1)) < 60:
+            quick.append(name)
+            check(int(every.group(1)) > 2 or settings(name + ".service").get("StartLimitIntervalSec") == "0",
+                  "%s: every %s s, at most five starts in ten seconds" % (name, every.group(1)))
+    check("pcoin-group-watch" in quick, "found the quick ones (%d)" % len(quick))
+    check(settings("pcoin-group-answer.service").get("StartLimitIntervalSec") == "0", "the answer bot has two starters, so no limit")
+
+
 def heartbeat():
     print("pcoin-chain-heartbeat: posting nothing is a failure")
     loader = importlib.machinery.SourceFileLoader("heartbeat_under_test", os.path.join(SRC, "pcoin-chain-heartbeat"))
@@ -146,10 +172,14 @@ def find_bash():
 
 FAKE_SYSTEMCTL = r"""#!/bin/bash
 # One timer. $FAKE_NEXT is its next run; empty means systemd scheduled none.
+# $FAKE_STATE is what its service does: one word, or one for each time it is asked.
 case "$1" in
   list-units) echo "pcoin-x.timer loaded active waiting" ;;
   show)
-    if [ "$2" = pcoin-x.service ]; then echo "${FAKE_STATE:-inactive}"; exit 0; fi
+    if [ "$2" = pcoin-x.service ]; then
+      n=$(wc -l < "$FAKE_LOG.asked"); echo >> "$FAKE_LOG.asked"
+      states=(${FAKE_STATE:-inactive}); echo "${states[n]:-${states[-1]}}"; exit 0
+    fi
     case " $* " in
       *" --value "*) echo pcoin-x.service ;;
       *) echo "ActiveState=active"; echo "TimersMonotonic={ OnUnitActiveUSec=1h ; next_elapse=0 }"
@@ -233,6 +263,7 @@ def timer_rearm():
 
         def run(nxt, state="inactive", rc=0):
             unix = tmp.replace("\\", "/")
+            open(log + ".asked", "w").close()
             env = dict(os.environ, FAKE_NEXT=nxt, FAKE_LOG=log.replace("\\", "/"), FAKE_STATE=state, FAKE_RC=str(rc),
                        NOTIFY=unix + "/say", REARM_UNSENT=unix + "/unsent")
             return subprocess.run(
@@ -245,6 +276,8 @@ def timer_rearm():
         check(rc == 0 and os.path.exists(log), "it has none: its service is started, exit 0 (got %s)" % rc)
         os.remove(log)
         check(run("infinity", "activating") == 0 and not os.path.exists(log), "its service is running right now: left alone")
+        for states in ("activating inactive", "inactive activating"):
+            check(run("infinity", states) == 0 and not os.path.exists(log), "it ended or began between two questions (%s): left alone" % states)
         said()
         rc = run("infinity", "failed", rc=1)
         check(os.path.exists(log), "its last run failed: started all the same")
@@ -258,7 +291,7 @@ def timer_rearm():
 
 if __name__ == "__main__":
     print("files under test: %s" % SRC)
-    for part in (units, timers_everywhere, heartbeat, unit_failed, timer_rearm):
+    for part in (units, timers_everywhere, started_by_the_spool, heartbeat, unit_failed, timer_rearm):
         part()
     print("\n%s" % ("ALL PASSED" if not FAILS else "%d FAILED:\n  %s" % (len(FAILS), "\n  ".join(FAILS))))
     sys.exit(1 if FAILS else 0)

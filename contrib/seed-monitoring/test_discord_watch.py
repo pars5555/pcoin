@@ -412,6 +412,21 @@ def private_messages():
     check(len(w.cards) == 3 and len(w.ops) == 4, "the next day once more")
 
 
+def what_it_is_a_reply_to():
+    """"You sure?" cannot be answered on its own: the message it replies to is passed on."""
+    w = World()
+    theirs = {"id": "71", "content": "is it a scam?", "author": {"id": "66", "username": "ben"}}
+    ours = {"id": "72", "content": "PCoin is an independent chain.", "author": {"id": BOT, "username": "PCoin Assistant", "bot": True}}
+    for text, ref in (("no", theirs), ("you sure?", ours), ("hello", None)):
+        w.say(CHAT, text, **({"type": 19, "referenced_message": ref} if ref else {}))
+    w.run()
+    got = [(r["text"], r["reply_to_id"], r["reply_to_from"], r["reply_to_text"]) for r in w.rows()[-3:]]
+    check(got[0][:2] == ("no", "71") and "ben" in got[0][2] and "is it a scam?" in got[0][3], "a reply to somebody else (%s)" % (got[0],))
+    check(got[1] == ("you sure?", "72", "PCoin (@PCoinPCNBot)", "PCoin is an independent chain."),
+          "a reply to our own bot carries the name the answer bot knows itself by")
+    check(got[2] == ("hello", None, None, None), "no reply, no fields")
+
+
 def moderated_first():
     """A bad link does not hide behind the bot's name or a command."""
     for text in ("<@%s> claim your PCN %s" % (BOT, EVIL), "/links " + EVIL):
@@ -563,7 +578,7 @@ def looking_changes_nothing():
 
 for fn in (refused_everywhere, discord_is_down, discord_hangs, down_and_refused, too_slow_for_all, one_channel_refused,
            history_hidden, nothing_to_read_yet, only_links_are_consumed, one_card_per_question, private_messages,
-           moderated_first, listed_pool, crafted_reports, telegram_refuses, telegram_is_down, telegram_stays_down, half_an_emoji,
+           what_it_is_a_reply_to, moderated_first, listed_pool, crafted_reports, telegram_refuses, telegram_is_down, telegram_stays_down, half_an_emoji,
            not_deleted, empty_bodies, looking_changes_nothing):
     scenario(fn)
 

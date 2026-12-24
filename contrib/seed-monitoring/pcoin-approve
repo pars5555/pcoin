@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""The approval gate: every public post is shown to the owner first, and publishes itself after 15 minutes if he decides nothing.
+"""The approval gate: every public post is shown to the owner first, and publishes itself after a while if they decide nothing.
 
-That second clause is the whole guarantee and this line used to omit it -- it
-read "nothing reaches a public Telegram surface without the owner pressing
-Confirm", which stopped being true on 2026-09-13 when auto-deliver was added
-at his request (01fc08e). The gate fails OPEN now, not closed. An item that
-goes out that way is recorded "auto after N min, NOT reviewed" and is never
-merged with a real approval, so "who approved this?" still has an answer.
-Set APPROVE_AUTO_SECONDS=0 to go back to failing closed.
+HOW LONG. Ten minutes (APPROVE_AUTO_SECONDS). Answers of the bot wait as long as
+the owner has set on admin.pc.am, page @PCoinPCNBot: one time for private chats
+with the bot (0 = at once), one for questions put to the bot itself, one for the
+rest of the group. See answer_wait(). Two things never publish themselves: a post
+for the channel, and a draft that is held (money, scams, doubt; submit --hold).
+What goes out without a decision is recorded "auto ..., NOT reviewed" and never
+mixed up with a real approval. An answer that went out at once is shown to the
+owner with a button that deletes it. APPROVE_AUTO_SECONDS=0 stops all of it:
+then nothing goes out without a press.
 
 WHY THIS EXISTS, in the owner's words (2026-09-13):
 
@@ -72,7 +74,8 @@ USAGE
     pcoin-approve submit --dest channel --photo card.png --text "..." [--key K]
     pcoin-approve list [--all]
     pcoin-approve show ID
-    pcoin-approve decide --id ID --decision confirm|cancel --by TELEGRAM_USER_ID
+    pcoin-approve decide --id ID --decision confirm|cancel|delete --by TELEGRAM_USER_ID
+    pcoin-approve passed-on --dest tgdm:USER    # tell that person a human has to answer
     pcoin-approve tick          # DM anything pending, publish anything confirmed
     pcoin-approve selftest      # exercises the state machine, sends nothing
 """
@@ -273,6 +276,13 @@ EXPIRE_HOURS = float(os.environ.get("APPROVE_EXPIRE_HOURS", "48"))
 # submitted, and MAX_PENDING stops a process in a loop delivering a flood. What
 # no longer stands is that a person sees every public message first.
 AUTO_DELIVER_SECONDS = int(os.environ.get("APPROVE_AUTO_SECONDS", "600"))
+# The answer bot's own waiting times are the owner's settings in this file, which
+# only root can write; see answer_wait().
+GROUP_ANSWER_CONF = os.environ.get("GROUP_ANSWER_CONF", "/etc/pcoin/group-answer.conf")
+ANSWER_SOURCE = "pcoin-group-answer"
+# More answers than this in one hour do not go out at once any more, they wait the
+# usual time. A bot in a loop is then stopped by a person, not by its own limits.
+AT_ONCE_PER_HOUR = int(os.environ.get("APPROVE_AT_ONCE_PER_HOUR", "40"))
 # A HELD item (submit --hold REASONS) is never auto-delivered: it waits for an
 # explicit decision, and the owner is reminded at the auto-deliver moment and
 # then every this-many seconds until it is decided or expires (owner,
@@ -285,8 +295,8 @@ MAX_CAPTION = 1000       # Telegram caps a photo caption at 1024.
 # retrying. High enough that a genuine outage -- Telegram or Discord being
 # briefly unreachable -- is ridden out rather than abandoned, low enough that a
 # permanently impossible post stops within the hour instead of running for two
-# days. Set from the tick interval: at one attempt per tick this is minutes.
-MAX_PUBLISH_ATTEMPTS = int(os.environ.get("APPROVE_MAX_PUBLISH_ATTEMPTS", "20"))
+# days. Set from the tick interval: 80 attempts of 15 seconds are 20 minutes.
+MAX_PUBLISH_ATTEMPTS = int(os.environ.get("APPROVE_MAX_PUBLISH_ATTEMPTS", "80"))
 # Start no new post once a tick has run this long. Its unit kills it after 120 s
 # and one side can take 40 s to time out. A post cut off half-way cannot be told
 # from one that went out, and each of those costs the owner a question.
@@ -1051,6 +1061,47 @@ def forbidden_name_in(text):
     return None
 
 
+# ── how long an item waits before it publishes itself ──────────────────────
+def answer_wait(dest, direct=False):
+    """The owner's waiting time for one answer of the bot, in seconds.
+
+    THE GATE DECIDES THIS, never the caller: from where the answer goes and from
+    the owner's settings file. `direct` (the person asked the bot itself) only
+    chooses which of the owner's numbers counts. A number that is missing, or that
+    makes no sense, means the usual wait. It never means "at once".
+
+    2026-12-24, the owner: "why it reply very very slow". Everybody waited ten
+    minutes here, also somebody alone with the bot in a private chat, and also
+    the owner.
+    """
+    if dest == "tgdm:%d" % OWNER:
+        return 0                        # nobody approves an answer to themselves
+    key = ("ANSWER_WAIT_PRIVATE" if DYNAMIC_TGDM.match(str(dest))
+           else "ANSWER_WAIT_DIRECT" if direct else "ANSWER_WAIT_GROUP")
+    try:
+        seconds = int(_ga_read_kv(GROUP_ANSWER_CONF).get(key))
+    except (TypeError, ValueError):
+        return AUTO_DELIVER_SECONDS
+    return seconds if 0 <= seconds <= 3600 else AUTO_DELIVER_SECONDS
+
+
+def wait_of(i):
+    """Seconds this item waits for a decision before it publishes itself; None = for ever."""
+    if AUTO_DELIVER_SECONDS <= 0 or i.get("hold"):
+        return None
+    w = i.get("wait")
+    return w if isinstance(w, int) and w >= 0 else AUTO_DELIVER_SECONDS
+
+
+def needs_owner(i):
+    """Does this item wait for the owner? Answers at once and the automatic posts do not."""
+    return bool(i.get("maybe_sent")) or (i.get("source") not in AUTO_SOURCES and wait_of(i) != 0)
+
+
+def in_words(seconds):
+    return "%d min" % (seconds // 60) if seconds >= 60 else "%d s" % seconds
+
+
 def cmd_submit(a):
     if dest_of(a.dest) is None:
         sys.exit("unknown destination %r. Allowed: %s, or dc:<channel id> for a reply "
@@ -1111,14 +1162,6 @@ def cmd_submit(a):
 
 def _submit_locked(a, text, photo_sha, photo_b64):
     d = load()
-    pending = [i for i in d["items"] if i["state"] in ("pending", "awaiting")]
-    if len(pending) >= MAX_PENDING:
-        notify_ops("approval queue FULL",
-                   "%d items are waiting for the owner and a new submission from %s was "
-                   "REFUSED. A process submitting faster than a human can approve is the "
-                   "flooding case this cap exists for. Nothing was published."
-                   % (len(pending), a.source or "unknown"))
-        sys.exit("REFUSED: %d items already awaiting approval (cap %d)." % (len(pending), MAX_PENDING))
 
     # Idempotency: the same key never queues twice. pcoin-announce already works
     # this way, and a retry after a lost response must not ask the owner twice.
@@ -1134,6 +1177,18 @@ def _submit_locked(a, text, photo_sha, photo_b64):
 
     src = a.source or os.environ.get("APPROVE_SOURCE") or "unknown"
     auto_src = src in AUTO_SOURCES
+    hold = getattr(a, "hold", "") or ""
+    direct = bool(getattr(a, "direct", False))
+    wait = AUTO_DELIVER_SECONDS
+    if src == ANSWER_SOURCE and a.dest != "channel":
+        if a.dest == "tgdm:%d" % OWNER:
+            hold = ""                   # the question came from the owner: there is nobody else to ask
+        wait = answer_wait(a.dest, direct)
+        if wait == 0 and sum(1 for i in d["items"] if i.get("wait") == 0
+                             and now() - int(i.get("created") or 0) < 3600) >= AT_ONCE_PER_HOUR:
+            wait = AUTO_DELIVER_SECONDS
+            print("%d answers went out at once in the last hour; this one waits" % AT_ONCE_PER_HOUR,
+                  file=sys.stderr)
     item = {
         "id": hashlib.sha256(("%s%s%s" % (now(), text, a.dest)).encode()).hexdigest()[:12],
         "created": now(),
@@ -1153,7 +1208,13 @@ def _submit_locked(a, text, photo_sha, photo_b64):
         # Non-auto channel announcements (@PCoinPCN) ALWAYS wait for explicit
         # owner approval; fixed-template payment/purchase AUTO_SOURCES publish
         # immediately without a confirmation gate.
-        "hold": (getattr(a, "hold", "") or ("" if auto_src else ("channel announcement requires explicit owner confirmation" if a.dest == "channel" else ""))).strip()[:300],
+        "hold": (hold or ("" if auto_src else ("channel announcement requires explicit owner confirmation" if a.dest == "channel" else ""))).strip()[:300],
+        # How long it waits, decided above and not changed later. Like `hold` it is
+        # about WHEN, so it is not in the digest.
+        "wait": wait,
+        "direct": direct,
+        # What the person asked, for the owner's eyes only. Never published.
+        "asked": (getattr(a, "asked", "") or "").strip()[:400],
         "photo_b64": photo_b64,
         "photo_sha": photo_sha,
         "state": "pending",
@@ -1166,6 +1227,18 @@ def _submit_locked(a, text, photo_sha, photo_b64):
     }
     item["digest_v"] = DIGEST_V
     item["digest"] = digest(item, DIGEST_V)
+
+    # THE CAP counts the two kinds apart. Twelve drafts nobody had decided yet used to
+    # refuse everything, also a private answer that needs no decision, and so one busy
+    # night of the owner silenced the bot for everybody.
+    pending = [i for i in d["items"] if i["state"] in ("pending", "awaiting") and needs_owner(i) == needs_owner(item)]
+    if len(pending) >= MAX_PENDING:
+        notify_ops("approval queue FULL",
+                   "%d items are waiting %s and a new submission from %s was "
+                   "REFUSED. A process submitting faster than a human can approve is the "
+                   "flooding case this cap exists for. Nothing was published."
+                   % (len(pending), "for the owner" if needs_owner(item) else "to be sent", src))
+        sys.exit("REFUSED: %d items already awaiting approval (cap %d)." % (len(pending), MAX_PENDING))
     d["items"].append(item)
     save(d)
     print(item["id"])
@@ -1177,6 +1250,12 @@ def keyboard(item_id):
         {"text": "✅ Confirm — publish it", "callback_data": "pa:%s:c" % item_id},
         {"text": "❌ Cancel", "callback_data": "pa:%s:x" % item_id},
     ]]})
+
+
+def delete_button(item_id):
+    """Under an answer that is out and that nobody has read before."""
+    return json.dumps({"inline_keyboard": [[
+        {"text": "\U0001f5d1 Delete this answer", "callback_data": "pa:%s:d" % item_id}]]})
 
 
 def ask_maybe_sent(token, i):
@@ -1218,7 +1297,105 @@ def ask_maybe_sent(token, i):
     return True
 
 
-def update_prompt(item, note=None):
+def show_at_once(token, i):
+    """Show the owner an answer that went out without waiting. False: next tick again."""
+    dest = dest_of(i["dest"]) or {}
+    text = ("\U0001f4ac ANSWERED AT ONCE" + NL + "To: %s" % dest.get("label", i["dest"]) + NL
+            + ("They asked: %s" % i["asked"] + NL if i.get("asked") else "") + "──────────" + NL)
+    try:
+        r = api(token, "sendMessage", {
+            "chat_id": str(OWNER), "text": text + i["text"][:4000 - len(text)],
+            "disable_web_page_preview": "true", "disable_notification": "true",
+            "reply_markup": delete_button(i["id"]),
+        }, timeout=10)
+    except (OSError, ValueError, http.client.HTTPException) as e:
+        print("could not show %s to the owner (%s); next tick tries again" % (i["id"], type(e).__name__))
+        return False
+    i["shown_at"] = now()
+    i["dm_message_id"] = (r.get("result") or {}).get("message_id")
+    return True
+
+
+TAKE_BACK_TRIES = 5
+
+
+def take_back(token, i):
+    """Delete an answer that is out, because the owner pressed the button for it.
+
+    Gone already counts as deleted. Anything that may pass by itself is tried again
+    on the next ticks. The owner reads the outcome where the button was.
+    """
+    dest, why, again = dest_of(i["dest"]) or {}, "", False
+    try:
+        if dest.get("chat"):
+            api(token, "deleteMessage", {"chat_id": dest["chat"],
+                                         "message_id": i.get("published_message_id")}, timeout=15)
+        else:
+            kind, key = dest["discord"].split(":", 1)
+            c = dc_conf()
+            req = urllib.request.Request(
+                "https://discord.com/api/v10/channels/%s/messages/%s"
+                % (key if kind == "botid" else c.get(key, ""), i.get("published_dc_id")),
+                method="DELETE", headers={"Authorization": "Bot " + c.get("DISCORD_BOT_TOKEN", ""),
+                                          "User-Agent": "DiscordBot (https://pc.am, 1.0) pcoin-approve"})
+            urllib.request.urlopen(req, timeout=15).close()
+    except urllib.error.HTTPError as e:
+        try:
+            body = json.loads(e.read().decode("utf-8", "replace"))
+        except Exception:
+            body = {}
+        if "not found" not in str(body.get("description")).lower() and body.get("code") != 10008:
+            why, again = "HTTP %d" % e.code, e.code == 429 or e.code >= 500
+    except Exception as e:
+        why, again = type(e).__name__, True
+    i["delete_tries"] = int(i.get("delete_tries") or 0) + 1
+    if why and again and i["delete_tries"] < TAKE_BACK_TRIES:
+        print("could not delete %s (%s); next tick tries again" % (i["id"], why))
+        return
+    i["deleted_at" if not why else "delete_error"] = now() if not why else why
+    print("%s %s" % ("deleted" if not why else "could NOT delete", i["id"]))
+    update_prompt(i, note=("\U0001f5d1 DELETED. %s" % dest.get("label", i["dest"]) if not why else
+                           "⚠️ COULD NOT DELETE IT (%s). It is still visible in: %s. Please delete it there by hand."
+                           % (why, dest.get("label", i["dest"]))) + NL + "──────────" + NL + i["text"][:1500])
+
+
+# Said to a person in a private chat when a human has to answer: the draft waits for
+# the owner, or there is none. Silence for hours reads as "nobody is there". A fixed
+# text on purpose, and with the one warning that cannot wait for a human.
+PASSED_ON = ("I passed your message on to the PCoin team, because a person has to answer this one. "
+             "You do not need to send it again." + NL + NL +
+             "Please remember: nobody from PCoin writes to you first, and nobody ever needs your "
+             "recovery phrase or your password.")
+
+
+def cmd_passed_on(a):
+    """Tell one person in a private chat that a human will read it. At most once an hour."""
+    if not DYNAMIC_TGDM.match(a.dest or "") or a.dest == "tgdm:%d" % OWNER:
+        sys.exit("this is only for a private chat with somebody else.")
+    if AUTO_DELIVER_SECONDS <= 0:
+        print("nothing goes out by itself (APPROVE_AUTO_SECONDS=0)")
+        return 0
+    with queue_lock():
+        d = load()
+        told = {k: v for k, v in (d.get("passed_on") or {}).items() if now() - v < 3600}
+        if a.dest in told:
+            print("already told within the last hour")
+            return 0
+        if len(told) >= AT_ONCE_PER_HOUR:
+            print("told %d people within the last hour; not more" % len(told))
+            return 0
+        d["passed_on"] = dict(told, **{a.dest: now()})
+        save(d)                         # first, so that a lost answer cannot make it two
+    try:
+        tg_publish(conf().get("TELEGRAM_TOKEN", ""), dest_of(a.dest), {"text": PASSED_ON, "reply_to": a.reply_to})
+    except Exception as e:              # MaybeSent too: it is a courtesy, never sent twice
+        print("could not tell %s (%s)" % (a.dest, type(e).__name__))
+        return 1
+    print("told")
+    return 0
+
+
+def update_prompt(item, note=None, buttons=None):
     """Rewrite the Telegram prompt so it shows the outcome and loses its buttons.
 
     Called from the ONE function every decision route goes through, plus the
@@ -1240,11 +1417,12 @@ def update_prompt(item, note=None):
         tok = conf().get("TELEGRAM_TOKEN", "")
         if not tok:
             return
-        api(tok, "editMessageText", {
+        api(tok, "editMessageText", dict({
             "chat_id": str(OWNER),
             "message_id": str(item["dm_message_id"]),
             "text": note + NL + "item " + str(item["id"]),
-        }, timeout=10)
+            "disable_web_page_preview": "true",
+        }, **({"reply_markup": buttons} if buttons else {})), timeout=10)
     except Exception as e:
         print("  (could not update the Telegram prompt: %s)" % type(e).__name__)
 
@@ -1329,16 +1507,21 @@ def _tick_locked(a):
     # must not race. It is recorded as auto and NEVER merged with a real
     # approval -- the day somebody asks who approved a particular post, that
     # distinction is the whole answer.
-    if AUTO_DELIVER_SECONDS > 0:
+    #
+    # NOT IN A TICK THE ANSWER BOT STARTS (--at-once). Only the timer's unit reads the
+    # owner's decisions from the panel first. A draft cancelled there seconds ago would
+    # look undecided to any other tick, and go out.
+    if AUTO_DELIVER_SECONDS > 0 and not getattr(a, "at_once", False):
         for i in d["items"]:
             if i["state"] != "awaiting":
                 continue
             if i.get("maybe_sent"):
                 continue        # may be public already: only a press sends it again
             waited = now() - int(i.get("dm_at") or i["created"])
-            if waited < AUTO_DELIVER_SECONDS:
+            wait = wait_of(i)
+            if waited < (AUTO_DELIVER_SECONDS if wait is None else wait):
                 continue
-            if i.get("hold"):
+            if wait is None:
                 # NEVER published on the timeout. Remind instead -- plain text,
                 # no buttons, so there is still exactly one live set of buttons
                 # per item (the original prompt, which a decision edits).
@@ -1365,12 +1548,16 @@ def _tick_locked(a):
                 continue
             i["state"] = "confirmed"
             i["decided_at"] = now()
-            i["decided_by"] = "auto after %d min, NOT reviewed" % (AUTO_DELIVER_SECONDS // 60)
+            i["decided_by"] = "auto after %s, NOT reviewed" % in_words(wait)
             changed = True
             print("auto-delivering %s -> %s (waited %d s undecided)"
                   % (i["id"], i["dest"], waited))
-            update_prompt(i, note=("NO DECISION IN %d MINUTES - publishing anyway."
-                                   % (AUTO_DELIVER_SECONDS // 60)))
+            note = "NO DECISION AFTER %s - publishing anyway." % in_words(wait)
+            if i.get("source") == ANSWER_SOURCE and i["dest"] != "channel":
+                # Nobody has read it, so show it again, with the way to take it back.
+                update_prompt(i, note + NL + "──────────" + NL + i["text"][:3000], delete_button(i["id"]))
+            else:
+                update_prompt(i, note)
 
     # ---- expire ----------------------------------------------------------
     for i in d["items"]:
@@ -1402,6 +1589,15 @@ def _tick_locked(a):
             changed = True
             print("auto-confirmed %s -> %s" % (i["id"], i["dest"]))
             continue
+        if wait_of(i) == 0:
+            # The owner's setting for this kind of answer. They see it afterwards,
+            # with a button that deletes it (show_at_once below).
+            i["state"], i["decided_at"] = "confirmed", now()
+            i["decided_by"] = "auto at once, NOT reviewed"
+            i["at_once"] = True
+            changed = True
+            print("answering at once %s -> %s" % (i["id"], i["dest"]))
+            continue
         header = ("⚠️ APPROVAL NEEDED\n"
                   "Destination: %s\nFrom: %s\nQueued: %s\n"
                   % (dest["label"], i["source"], stamp(i["created"])))
@@ -1409,8 +1605,9 @@ def _tick_locked(a):
             header += ("\u23f8 WAITS FOR YOUR DECISION -- never published on its own.\n"
                        "Why: %s\n" % i["hold"])
         elif AUTO_DELIVER_SECONDS > 0:
-            header += ("Publishes itself in %d min unless you decide.\n"
-                       % (AUTO_DELIVER_SECONDS // 60))
+            header += "Publishes itself in %s unless you decide.\n" % in_words(wait_of(i))
+        if i.get("asked"):
+            header += "They asked: %s\n" % i["asked"]
         header += "──────────\n"
         try:
             # The REAL thing first -- the exact photo and the exact words that
@@ -1488,7 +1685,9 @@ def _tick_locked(a):
             save(d)         # a tick killed later on must not ask him again
 
     # ---- publish ---------------------------------------------------------
-    for i in d["items"]:
+    # What failed before comes last. One post that hangs can use up the time of a tick,
+    # and at the front of the queue it would do that to everybody behind it, every time.
+    for i in sorted(d["items"], key=lambda i: int(i.get("attempts") or 0)):
         if i["state"] != "confirmed":
             continue
         if time.monotonic() - started > TICK_SEND_SECONDS:
@@ -1547,6 +1746,19 @@ def _tick_locked(a):
                         persist=lambda: save(d)):
             changed = True
 
+    # ---- answers that did not wait: show them, or take them back ----------
+    for i in d["items"]:
+        if (i.get("at_once") and i["state"] == "published" and not i.get("shown_at")
+                and i["dest"] != "tgdm:%d" % OWNER and now() - int(i["published_at"] or 0) < 6 * 3600):
+            changed = show_at_once(token, i) or changed
+        if i.get("delete_asked_at") and not i.get("deleted_at") and not i.get("delete_error"):
+            if i["state"] == "cancelled":       # the button was pressed before it was out
+                i.pop("delete_asked_at")
+                update_prompt(i)
+            else:
+                take_back(token, i)
+            changed = True
+
     # ---- may already be public: ask, once --------------------------------
     for i in d["items"]:
         if i["state"] == "awaiting" and i.get("maybe_sent") and not i.get("maybe_asked_at"):
@@ -1562,8 +1774,8 @@ def cmd_decide(a):
     """Record the owner's decision. Called by pcoin-group-watch, which is the
     estate's only permitted consumer of getUpdates and therefore the only thing
     that can see a button press."""
-    if a.decision not in ("confirm", "cancel"):
-        sys.exit("decision must be confirm or cancel")
+    if a.decision not in ("confirm", "cancel", "delete"):
+        sys.exit("decision must be confirm, cancel or delete")
     if int(a.by) != OWNER:
         # Only one account's press counts. Nobody else can see these buttons --
         # they are in a private DM -- but "nobody else can reach it" is an
@@ -1583,6 +1795,26 @@ def _decide_locked(a):
     for i in d["items"]:
         if i["id"] != a.id:
             continue
+        if a.decision == "delete":
+            # Only an answer of the bot. Announcements carry no such button, and a
+            # forged press must not find one.
+            answer = i.get("source") == ANSWER_SOURCE and i["dest"] != "channel"
+            if answer and i["state"] == "confirmed" and not maybe_public(i):
+                # On its way, and Telegram did not take it yet: then it never goes.
+                i.update(state="cancelled", decided_at=now(), decided_by=int(a.by), delete_asked_at=now())
+                save(d)
+                print("%s -> cancelled before it was out, nothing left to delete" % i["id"])
+                return 0
+            if not answer or i["state"] != "published":
+                print("%s is not an answer that can be deleted (%s)" % (i["id"], i["state"]))
+                return 0
+            if not i.get("deleted_at"):
+                i["delete_asked_at"] = now()
+                i.pop("delete_error", None)
+                i.pop("delete_tries", None)
+                save(d)
+            print("%s -> %s" % (i["id"], "deleted already" if i.get("deleted_at") else "will be deleted"))
+            return 0
         if i["state"] not in ("pending", "awaiting"):
             # Pressing an old button must not resurrect a published or cancelled
             # item. Telegram keeps buttons alive indefinitely.
@@ -1912,7 +2144,6 @@ def _wrapdesk_announce(ctl):
     return done
 
 
-GROUP_ANSWER_CONF = os.environ.get("GROUP_ANSWER_CONF", "/etc/pcoin/group-answer.conf")
 GROUP_ANSWER_PROMPT = os.environ.get("GROUP_ANSWER_PROMPT", "/opt/pcoin-answer/prompt.md")
 GROUP_ANSWER_SYNC = os.environ.get("GROUP_ANSWER_SYNC", "/var/lib/pcoin-group-answer/admin-sync.json")
 AI_REPORT_BIN = os.environ.get("AI_REPORT_BIN", "/usr/local/bin/pcoin-ai-report")
@@ -1927,7 +2158,23 @@ _GA_ALLOWED_KEYS = (
     "ANSWER_PER_HOUR",
     "ANSWER_MAX_AGE",
     "ANSWER_MAX_TOKENS",
+    "ANSWER_SECOND_AFTER",
+    "ANSWER_WAIT_PRIVATE",
+    "ANSWER_WAIT_DIRECT",
+    "ANSWER_WAIT_GROUP",
+    "ANSWER_PRIVATE_PER_USER_HOUR",
+    "ANSWER_PRIVATE_COOLDOWN",
 )
+# Settings a panel may leave out (it did not know them before 2026-12-24): then the
+# file keeps what it has. Field -> (key, lowest, highest).
+_GA_NEWER = {
+    "second_after": ("ANSWER_SECOND_AFTER", 5, 110),
+    "wait_private": ("ANSWER_WAIT_PRIVATE", 0, 3600),
+    "wait_direct": ("ANSWER_WAIT_DIRECT", 0, 3600),
+    "wait_group": ("ANSWER_WAIT_GROUP", 0, 3600),
+    "private_per_user_hour": ("ANSWER_PRIVATE_PER_USER_HOUR", 1, 60),
+    "private_cooldown": ("ANSWER_PRIVATE_COOLDOWN", 0, 3600),
+}
 
 
 def _ga_load_sync():
@@ -2101,8 +2348,11 @@ def _apply_group_answer_controls(ctl):
                 "ANSWER_PER_USER_HOUR": _ga_bound_int(gcfg.get("per_user_hour", 2), 1, 30, "per_user_hour"),
                 "ANSWER_PER_HOUR": _ga_bound_int(gcfg.get("per_hour", 10), 1, 100, "per_hour"),
                 "ANSWER_MAX_AGE": _ga_bound_int(gcfg.get("max_age_seconds", 21600), 600, 72 * 3600, "max_age_seconds"),
-                "ANSWER_MAX_TOKENS": _ga_bound_int(gcfg.get("max_tokens", 3000), 200, 16000, "max_tokens"),
+                "ANSWER_MAX_TOKENS": _ga_bound_int(gcfg.get("max_tokens", 10000), 200, 16000, "max_tokens"),
             }
+            for field, (key, lo, hi) in _GA_NEWER.items():
+                if gcfg.get(field) is not None:
+                    updates[key] = _ga_bound_int(gcfg[field], lo, hi, field)
             _ga_update_conf(GROUP_ANSWER_CONF, updates)
             sync["config_rev"] = rev
             sync["config_applied_at"] = at
@@ -2225,18 +2475,15 @@ def cmd_controls(a):
                          % (want.get("at"), want.get("by")))
             agent_changed = True
             print("  agent %s DISABLED (by %s)" % (safe, want.get("by")))
-        if safe == "group-answer" and on:
+        for unit in ("pcoin-group-answer.timer", "pcoin-group-answer.path") if safe == "group-answer" and on else ():
             try:
-                st = subprocess.run(
-                    ["systemctl", "is-active", "pcoin-group-answer.timer"],
-                    capture_output=True, text=True, timeout=5,
-                )
+                st = subprocess.run(["systemctl", "is-active", unit], capture_output=True, text=True, timeout=5)
                 if st.stdout.strip() != "active":
-                    subprocess.run(["systemctl", "start", "pcoin-group-answer.timer"], timeout=10, check=False)
+                    subprocess.run(["systemctl", "start", unit], timeout=10, check=False)
                     agent_changed = True
-                    print("  agent group-answer timer STARTED (by %s)" % want.get("by"))
+                    print("  %s STARTED (by %s)" % (unit, want.get("by")))
             except Exception as e:
-                print("  could not verify/start pcoin-group-answer.timer (%s)" % type(e).__name__)
+                print("  could not verify/start %s (%s)" % (unit, type(e).__name__))
 
     # ---- group-answer config, prompt, test, catalog refresh -------------
     ai_acks, ga_changed, want_refresh = _apply_group_answer_controls(ctl)
@@ -2551,6 +2798,11 @@ def main():
     s.add_argument("--hold", default="",
                    help="never auto-publish this item; wait for an explicit decision. "
                         "The text is the reason, shown to the owner.")
+    s.add_argument("--direct", action="store_true",
+                   help="the person asked the bot itself. Only chooses which of the owner's "
+                        "waiting times counts.")
+    s.add_argument("--asked", default="",
+                   help="the question, shown to the owner next to the answer. Never published.")
     s.add_argument("--markdown", action="store_true",
                    help="render with Telegram's legacy Markdown. Off by default: "
                         "unbalanced Markdown is REFUSED by Telegram, and a message "
@@ -2558,6 +2810,8 @@ def main():
     s.set_defaults(fn=cmd_submit)
 
     s = sub.add_parser("tick"); s.set_defaults(fn=cmd_tick)
+    s.add_argument("--at-once", action="store_true",
+                   help="leave whatever waits for the owner to the timer, which reads their decisions first")
 
     s = sub.add_parser("decide")
     s.add_argument("--id", required=True)
@@ -2566,6 +2820,11 @@ def main():
     s.add_argument("--no-prompt", dest="no_prompt", action="store_true",
                    help="record only; the caller edits the Telegram prompt itself")
     s.set_defaults(fn=cmd_decide)
+
+    s = sub.add_parser("passed-on")
+    s.add_argument("--dest", required=True)
+    s.add_argument("--reply-to", dest="reply_to", default="")
+    s.set_defaults(fn=cmd_passed_on)
 
     s = sub.add_parser("list")
     s.add_argument("--all", action="store_true")

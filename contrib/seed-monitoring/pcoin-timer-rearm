@@ -44,6 +44,14 @@ no_next_run() {
   [ -z "$rt" ] && { [ -z "$mono" ] || [ "$mono" = "infinity" ] || [ "$mono" = "0" ]; }
 }
 
+# One whose last run FAILED is as stuck as any other when nothing is scheduled.
+at_rest() {
+  case "$(systemctl show "$1" -p ActiveState --value)" in
+    inactive|failed) return 0 ;;
+  esac
+  return 1
+}
+
 candidates=()
 while read -r t; do
   [ -n "$t" ] || continue
@@ -66,14 +74,11 @@ stuck=()
 if [ ${#candidates[@]} -gt 0 ]; then
   sleep 20
   for t in "${candidates[@]}"; do
-    no_next_run "$t" || continue
     svc=$(systemctl show "$t" -p Unit --value)
     # A service still running from its last tick is not stuck; the timer waits for it.
-    # One whose last run FAILED is as stuck as any other when nothing is scheduled.
-    case "$(systemctl show "$svc" -p ActiveState --value)" in
-      inactive|failed) ;;
-      *) continue ;;
-    esac
+    # Asked before AND after: pcoin-group-watch runs almost all the time, and one that
+    # ends between the two questions would look stuck.
+    at_rest "$svc" && no_next_run "$t" && at_rest "$svc" || continue
     stuck+=("$t:$svc")
   done
 fi

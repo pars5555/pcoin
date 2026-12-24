@@ -241,6 +241,52 @@ def read_actions(path, n=120):
     return out
 
 
+SPEED_DAYS = 7
+
+
+def speed(queue="/var/lib/pcoin-approve/queue.json", spool="/var/lib/pcoin-group-watch/spool.jsonl"):
+    """How long people waited, over the last days, in seconds. None when it cannot be read.
+
+    draft  = from the message to the finished draft; answer = from the message to the
+    moment the answer was visible. p50: half of them were faster, p90: nine of ten.
+    A place without any answer is None, never 0.
+    """
+    try:
+        with open(queue, encoding="utf-8") as fh:
+            items = json.load(fh)["items"]
+        asked = {}
+        with open(spool, encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                asked.setdefault("answer-%s" % r.get("message_id"), int(r.get("date") or 0))
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+    def at(values, share):
+        values = sorted(values)
+        return values[min(len(values) - 1, int(len(values) * share))] if values else None
+
+    found = {"all": [], "private": [], "group": []}
+    for i in items:
+        t0 = asked.get(i.get("key"))
+        if i.get("source") != "pcoin-group-answer" or not t0 or time.time() - t0 > SPEED_DAYS * 86400:
+            continue
+        out = i.get("published_at") if i.get("state") == "published" else None
+        row = (int(i["created"]) - t0, int(out) - t0 if out else None)
+        found["all"].append(row)
+        found["private" if str(i.get("dest")).startswith("tgdm:") else "group"].append(row)
+    res = {"days": SPEED_DAYS}
+    for name, rows in found.items():
+        drafts, answers = [r[0] for r in rows], [r[1] for r in rows if r[1] is not None]
+        res[name] = None if not rows else {
+            "n": len(rows), "draft_p50": at(drafts, 0.5), "draft_p90": at(drafts, 0.9),
+            "answer_p50": at(answers, 0.5), "answer_p90": at(answers, 0.9)}
+    return res
+
+
 def mtime(path):
     try:
         return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(os.stat(path).st_mtime))
@@ -273,8 +319,19 @@ def agents(refresh_models=False):
             "per_user_hour": _cfg_int(c, "ANSWER_PER_USER_HOUR", 2),
             "per_hour": _cfg_int(c, "ANSWER_PER_HOUR", 10),
             "max_age_seconds": _cfg_int(c, "ANSWER_MAX_AGE", 6 * 3600),
-            "max_tokens": _cfg_int(c, "ANSWER_MAX_TOKENS", 3000),
+            "max_tokens": _cfg_int(c, "ANSWER_MAX_TOKENS", 10000),
+            # A number that is not in the file counts as the usual ten minutes, here as
+            # in the gate (answer_wait in pcoin-approve).
+            "second_after": _cfg_int(c, "ANSWER_SECOND_AFTER", 25),
+            "wait_private": _cfg_int(c, "ANSWER_WAIT_PRIVATE", 600),
+            "wait_direct": _cfg_int(c, "ANSWER_WAIT_DIRECT", 600),
+            "wait_group": _cfg_int(c, "ANSWER_WAIT_GROUP", 600),
+            "private_per_user_hour": _cfg_int(c, "ANSWER_PRIVATE_PER_USER_HOUR", 20),
+            "private_cooldown": _cfg_int(c, "ANSWER_PRIVATE_COOLDOWN", 0),
         }
+        fast = speed()
+        if fast is not None:
+            a["speed"] = fast
         ts = mtime("/etc/pcoin/group-answer.conf")
         if ts:
             a["config_at"] = ts

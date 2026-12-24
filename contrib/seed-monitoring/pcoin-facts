@@ -47,6 +47,7 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 CACHE = "/var/lib/pcoin-facts/cache.json"
 CACHE_SECONDS = 60
@@ -185,26 +186,32 @@ def get_once(url):
 
 
 def collect(prev=None):
+    """Ask every source AT THE SAME TIME. One after the other took five seconds, and
+    somebody is waiting for the answer these facts go into (2026-12-24)."""
     out, errs = {}, {}
-    for name, url in SOURCES.items():
-        d, err = get(url)
+    # Slow sources: reuse the previous reading while it is fresh enough.
+    prev = prev or {}
+    reuse = prev.get("text") and time.time() - prev.get("text_at", 0) < TEXT_CACHE_SECONDS
+    pages = {} if reuse else TEXT_SOURCES
+    with ThreadPoolExecutor(max_workers=len(SOURCES) + len(pages) + 1) as pool:
+        asked = {name: pool.submit(get, url) for name, url in SOURCES.items()}
+        detail = pool.submit(get_once, PRICE_DETAIL)
+        read = {name: pool.submit(get_text, url) for name, url in pages.items()}
+    for name, job in asked.items():
+        d, err = job.result()
         if err:
             errs[name] = err
         else:
             out[name] = d
-    # Only worth asking when the root body answered: /detail never stands in for it.
-    if "price" in out:
-        det = get_once(PRICE_DETAIL)
-        if isinstance(det, dict):
-            out["price_detail"] = det
-    # Slow sources: reuse the previous reading while it is fresh enough.
-    prev = prev or {}
-    if prev.get("text") and time.time() - prev.get("text_at", 0) < TEXT_CACHE_SECONDS:
+    # Only when the root body answered: /detail never stands in for it.
+    if "price" in out and isinstance(detail.result(), dict):
+        out["price_detail"] = detail.result()
+    if reuse:
         text, text_errs, text_at = prev["text"], prev.get("text_unreadable", {}), prev["text_at"]
     else:
         text, text_errs, text_at = {}, {}, int(time.time())
-        for name, url in TEXT_SOURCES.items():
-            t, err = get_text(url)
+        for name, job in read.items():
+            t, err = job.result()
             if err:
                 text_errs[name] = err
             else:
@@ -767,12 +774,14 @@ def txid_line(t):
         if t.startswith("0x"):
             return base + " It is a BNB Smart Chain hash, which the PCoin explorer cannot see."
         return base + " " + chain_tx_line(t)
+    check = re.sub(r"\b\d{10}\b", lambda m: time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(int(m.group()))),
+                   str(d.get("verifyDetail") or "not verified yet"))
     return ("WITHDRAWAL FOUND: %s %s on %s, status %s, requested %s, paid %s. Chain check: %s"
             % (d.get("amount"), d.get("asset"), d.get("network"), d.get("status"),
                time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(d.get("requestedAt") or 0)),
                time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(d.get("paidAt") or 0))
                if d.get("paidAt") else "not yet",
-               d.get("verifyDetail") or "not verified yet"))
+               check))
 
 
 def chain_tx_line(t):

@@ -512,6 +512,7 @@ class Telegram:
 
 def one_run(out, text="how much is it?", facts="", tg=None, guard=None):
     """One live pass of main() over one message, on a freshly loaded script."""
+    os.environ.update(ANSWER_SETTLE="0", ANSWER_SETTLE_QUICK="0")      # no waiting for the next line
     m = load("pcoin-group-answer")
     d = tempfile.mkdtemp()
     res = types.SimpleNamespace(queued=[], filed=[], saved=[], tg=tg or Telegram(), rc=None, crash=None)
@@ -519,8 +520,7 @@ def one_run(out, text="how much is it?", facts="", tg=None, guard=None):
     m.PROMPT = os.path.join(d, "prompt.md")
     open(m.PROMPT, "w").close()
     m.conf = lambda p: {"ANSWER_MODE": "live", "TELEGRAM_TOKEN": "made-up", "ALERT_CHAT": "-1"}
-    m.load_state = lambda: {"handled": {}, "last_user_answer": {}, "user_window": {}, "all_window": [],
-                            "last_run": 0, "answered": 0, "held": 0}
+    m.STATE = os.path.join(d, "state.json")              # does not exist: a first run
     m.save_state = res.saved.append
     row = {"chat": m.GROUP_ID, "message_id": 7, "date": int(time.time()), "from": "Tony", "from_id": 77, "text": text}
     m.read_spool = lambda: [row]
@@ -531,7 +531,8 @@ def one_run(out, text="how much is it?", facts="", tg=None, guard=None):
     m.image_source_row = lambda *a: None
     m.act = lambda **k: None
     m.ask_model_with_fallback = lambda *a, **k: (out, "fake-model")
-    m.reply = lambda t, mid, words, dest="group", hold=None: res.queued.append(words) or True
+    m.reply = lambda t, mid, words, dest="group", hold=None, **k: res.queued.append(words) or True
+    m.queued_item, m.only_one = lambda mid: {}, lambda: True
     m.file_reports = lambda cfg, r: res.filed.extend(r)
     if guard:
         m.guard = guard
@@ -620,6 +621,11 @@ def prompt_facts():
           "the PCN price has speed limits and no fixed bounds")
     check("`https://agentcontrol.pc.am`" in prompt and "`https://aicontrol.pc.am" not in prompt
           and "upcoming replacement" not in prompt, "AgentControl is live, and nobody is sent to the retired site")
+    row = {"chat": CHAT, "message_id": 9, "date": 2000}
+    ans.subprocess = types.SimpleNamespace(run=lambda *a, **k: types.SimpleNamespace(stdout="PAID", returncode=0))
+    told = ans.with_context(row, "is it paid? " + "ab12" * 16)
+    check(all(w in told and w in prompt for w in ("They mentioned transaction", "Checked just now")),
+          "the prompt explains the transaction check in the words the bot is given")
     promised = [x for x in prompt.split("\n") if re.search(r"(?i)ai ?control", x) and re.search(r"100 PCN|\$1 credit", x)
                 and "Do not offer or promise it" not in x]
     check(not promised, "no reward is promised for the retired service (%d line(s))" % len(promised))

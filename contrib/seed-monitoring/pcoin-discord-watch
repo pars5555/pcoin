@@ -894,6 +894,7 @@ def main():
             if not again:
                 note_member(st, a.get("id"), int(snowflake_time(m["id"])))
             text = m.get("content") or ""
+            ref = m.get("referenced_message") or {}
             if not text and not m.get("attachments") and not m.get("sticker_items"):
                 blank_bodies += 1
             urgent = bool(text and TRIGGERS.search(text))
@@ -920,6 +921,15 @@ def main():
                     "from_id": "dc:%s" % a.get("id", "?"),
                     "text": text,
                     "described": describe(m),
+                    # What this message is answering, as on Telegram. "You sure?"
+                    # cannot be answered on its own. A reply to our own bot carries
+                    # its Telegram handle: that is the name the answer bot knows
+                    # itself by.
+                    "reply_to_id": ref.get("id"),
+                    "reply_to_from": (None if not ref else "PCoin (@PCoinPCNBot)"
+                                      if app_id and str((ref.get("author") or {}).get("id")) == str(app_id)
+                                      else who(ref)),
+                    "reply_to_text": describe(ref)[:600] if ref else None,
                     # THE PICTURE ITSELF, so the answer bot can look at it.
                     # Only the URL is carried; nothing is downloaded here and
                     # nothing is ever written to disk. Discord's own CDN is the

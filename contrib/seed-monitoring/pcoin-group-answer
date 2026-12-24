@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Answer questions in @PCoinPCNChat, and file everything worth a human's time.
+"""Answer questions in @PCoinPCNChat, on Discord and in private chats with the bot,
+and file everything worth a human's time.
 
-    pcoin-group-answer                 one pass; run it from a timer
+    pcoin-group-answer                 answer what is new, stay until nothing is left
     pcoin-group-answer --dry-run       decide and print, post nothing, file nothing
     pcoin-group-answer --status        what it knows, touching nothing
 
@@ -11,6 +12,14 @@ updates and each sees half a conversation, which was live on two hosts until
 2026-09-13. So the watcher writes every group message to a spool file and this
 reads that. The relay stays the load-bearing path: if this script is broken,
 stopped or wrong, the operator still gets every message.
+
+HOW FAST (2026-12-24, the owner: "why it reply very very slow"). systemd starts it
+the moment a watcher writes a message into the spool (pcoin-group-answer.path), and
+it goes on until nothing is left. In a private chat it waits four seconds for the
+next line, shows "typing...", asks the first model, asks the second one too when
+the first is slow, and the answer goes out at once. How long an answer waits for
+the owner is the owner's setting (admin.pc.am, page @PCoinPCNBot) and is decided
+by the gate, pcoin-approve, not here.
 
 IT SHIPS SWITCHED OFF. ANSWER_MODE defaults to `shadow`: it decides, drafts, and
 files the draft for review, but posts nothing. Nothing it writes reaches the
@@ -29,9 +38,11 @@ import base64
 import html
 import json
 import os
+import queue
 import re
 import subprocess
 import sys
+import threading
 import time
 import unicodedata
 import urllib.error
@@ -59,6 +70,8 @@ ACTIONS_MAX = 400
 def act(**row):
     """Append one action. Best-effort: failing to RECORD what happened must never
     change what happens."""
+    if DRY:
+        return
     try:
         row["at"] = int(time.time())
         os.makedirs(os.path.dirname(ACTIONS), exist_ok=True)
@@ -238,6 +251,8 @@ def askable_text(r):
     d = (r.get("described") or "").strip()
     if r.get("has_image") and (d == "a photo" or d.startswith("[attachment:")):
         return "(a screenshot with no caption)"
+    if d in MEDIA_ONLY and is_private(r):       # alone with the bot, silence looks like a fault
+        return "(%s, with nothing written)" % d
     if not d or d.startswith("[") or d in MEDIA_ONLY:
         return ""
     return d
@@ -286,6 +301,25 @@ def dest_for(chat):
         return "testgroup"
     return None
 
+def is_private(row):
+    """True for a message from a private chat with the bot."""
+    return bool(DYNAMIC_TGDM.match(str(row.get("chat") or "")))
+
+
+def place_of(row):
+    return ("private" if is_private(row) else
+            "discord" if str(row.get("chat") or "").startswith("discord:") else "group")
+
+
+BOT_NAMED = re.compile(r"(?i)@pcoinpcnbot\b|<@!?1549427818268721184>")
+
+
+def asked_the_bot(row):
+    """In the group or on Discord: is this put to the bot itself (a reply to it, its name)?"""
+    return bool(BOT_HANDLE in str(row.get("reply_to_from") or "").lower()
+                or BOT_NAMED.search(row.get("text") or ""))
+
+
 DRY = "--dry-run" in sys.argv
 
 # A message older than this is history. Answering a six-hour-old question is
@@ -311,6 +345,23 @@ WINDOW = 3600
 # model 6,000 tokens (2026-12-23); at 3,000 it ended with half an answer or none and
 # another model had to be asked. 10,000 still fits in the 120 seconds one call may take.
 MAX_TOKENS = int(os.environ.get("ANSWER_MAX_TOKENS", 10000))
+
+# A private chat with the bot is a conversation, not a crowd, so it has limits of its
+# own: two answers an hour and five minutes between them made one impossible.
+PRIVATE_PER_USER_HOUR = int(os.environ.get("ANSWER_PRIVATE_PER_USER_HOUR", 20))
+PRIVATE_COOLDOWN = int(os.environ.get("ANSWER_PRIVATE_COOLDOWN", 0))
+PRIVATE_PER_HOUR = int(os.environ.get("ANSWER_PRIVATE_PER_HOUR", 100))    # everybody together
+# A model that has said nothing after this many seconds gets company: the next one is
+# asked too and the first good answer wins.
+SECOND_AFTER = int(os.environ.get("ANSWER_SECOND_AFTER", 25))
+MODEL_SECONDS = int(os.environ.get("ANSWER_MODEL_SECONDS", 150))          # all of them together
+# The gate's waiting times (see answer_wait in pcoin-approve). Here they only say how
+# patient to be with the next line: somebody who gets the answer at once is waiting.
+WAITS = {"private": 600, "direct": 600, "group": 600}
+QUICK_BELOW = 120
+SETTLE_QUICK = float(os.environ.get("ANSWER_SETTLE_QUICK", 4))
+SETTLE = float(os.environ.get("ANSWER_SETTLE", 45))
+RUN_SECONDS = int(os.environ.get("ANSWER_RUN_SECONDS", 240))              # then the next start goes on
 
 
 def conf(path):
@@ -355,6 +406,12 @@ def load_state():
     # reset on a boundary (letting a burst straddle two hours) or never reset.
     st.setdefault("user_window", {})
     st.setdefault("all_window", [])
+    st.setdefault("dm_window", [])          # private chats, counted apart from the group
+    st.setdefault("deferred", {})           # messages over a limit, so that each is noted once
+    st.setdefault("merged", {})             # message -> the later one it is answered with
+    st.setdefault("failed", {})             # message -> [tries without an answer, the last one]
+    st.setdefault("unfiled", [])            # reports the admin panel did not take
+    st.setdefault("unfiled_at", 0)
     st.setdefault("last_run", 0)
     st.setdefault("answered", 0)
     st.setdefault("held", 0)
@@ -953,6 +1010,10 @@ def models_for(cfg):
 # question stays the thing being answered rather than one line in a transcript.
 THREAD_CONTEXT = 6
 THREAD_CONTEXT_CHARS = 220
+# In a private chat every line is about the same thing, and the bot has to know what it
+# said itself, not just how the sentence began.
+PRIVATE_CONTEXT = 14
+PRIVATE_CONTEXT_CHARS = 900
 # Where the approval gate keeps what was actually published, and which of its
 # destinations is which chat -- so the bot can see its own earlier replies.
 APPROVE_QUEUE = os.environ.get("APPROVE_QUEUE", "/var/lib/pcoin-approve/queue.json")
@@ -960,7 +1021,7 @@ DEST_FOR_CHAT = {"-1003975107618": "group"}
 THREAD_CONTEXT_MAX_AGE = 6 * 3600     # older than this is a different conversation
 
 
-def recent_thread(row, spool=None, limit=THREAD_CONTEXT):
+def recent_thread(row, spool=None):
     """The few messages posted just before this one, in the SAME chat.
 
     Same chat only, and only what came before: the rule that keeps this from
@@ -970,10 +1031,13 @@ def recent_thread(row, spool=None, limit=THREAD_CONTEXT):
     """
     rows = spool if spool is not None else read_spool()
     chat, mid = row.get("chat"), row.get("message_id")
+    asking = set(row.get("_question") or ())        # these lines are the question itself
     date = int(row.get("date") or 0)
+    limit, chars = ((PRIVATE_CONTEXT, PRIVATE_CONTEXT_CHARS) if is_private(row)
+                    else (THREAD_CONTEXT, THREAD_CONTEXT_CHARS))
     entries = []
     for r in rows[-400:]:
-        if r.get("chat") != chat or r.get("message_id") == mid:
+        if r.get("chat") != chat or r.get("message_id") == mid or str(r.get("message_id")) in asking:
             continue
         rd = int(r.get("date") or 0)
         if rd > date or (date and rd and date - rd > THREAD_CONTEXT_MAX_AGE):
@@ -981,7 +1045,7 @@ def recent_thread(row, spool=None, limit=THREAD_CONTEXT):
         body = (r.get("text") or r.get("described") or "").strip()
         if not body:
             continue
-        entries.append((rd, "%s: %s" % ((r.get("from") or "someone"), _clip(body))))
+        entries.append((rd, "%s: %s" % ((r.get("from") or "someone"), _clip(body, chars))))
     # ITS OWN EARLIER REPLIES. The spool never holds them -- group-watch skips
     # bot messages -- so the model answered every follow-up without knowing what
     # it had just said. On 2026-09-27 it gave one person three contradicting
@@ -989,18 +1053,18 @@ def recent_thread(row, spool=None, limit=THREAD_CONTEXT):
     # it queued four duplicate replies in 14 minutes while the first draft was
     # still sitting in the 10-minute approval window, so pending/awaiting drafts
     # in the queue are included too.
-    entries.extend(own_replies(chat, date, exclude_mid=mid))
+    entries.extend(own_replies(chat, date, exclude_mid=mid, chars=chars))
     entries.sort(key=lambda e: e[0])
     return [e[1] for e in entries][-limit:]
 
 
-def _clip(body):
-    if len(body) > THREAD_CONTEXT_CHARS:
-        return body[:THREAD_CONTEXT_CHARS].rstrip() + "..."
+def _clip(body, chars=THREAD_CONTEXT_CHARS):
+    if len(body) > chars:
+        return body[:chars].rstrip() + "..."
     return body
 
 
-def own_replies(chat, date, exclude_mid=None):
+def own_replies(chat, date, exclude_mid=None, chars=THREAD_CONTEXT_CHARS):
     """(when, line) for this bot's own recent replies (published OR still queued)
     in this chat.
 
@@ -1026,24 +1090,33 @@ def own_replies(chat, date, exclude_mid=None):
         items = q if isinstance(q, list) else []
     out = []
     for it in items:
-        if not isinstance(it, dict) or it.get("dest") != dest:
-            continue
+        if not isinstance(it, dict) or it.get("dest") != dest or it.get("deleted_at"):
+            continue                        # deleted: the owner took it back, nobody can read it
         state = it.get("state")
         body = (it.get("text") or it.get("caption") or "").strip()
         if not body:
             continue
         if state == "published":
             at = int(it.get("published_tg_at") or it.get("published_at") or 0)
-            if not at or at > date or (date and date - at > THREAD_CONTEXT_MAX_AGE):
+            # A reply from after the question is not background to it. In a private chat it
+            # is: the next question often comes while the bot still writes the answer to
+            # the one before, and without this line it would say the same again.
+            late = at > date and not s_chat.startswith("tgdm:")
+            if not at or late or (date and date - at > THREAD_CONTEXT_MAX_AGE):
                 continue
-            out.append((at, "PCoin (you, an earlier reply that WAS posted): %s" % _clip(body)))
+            out.append((at, "PCoin (you, an earlier reply that WAS posted): %s" % _clip(body, chars)))
         elif state in ("pending", "awaiting"):
             if exclude_mid is not None and str(it.get("reply_to") or "") == str(exclude_mid):
                 continue
             at = int(it.get("created") or 0)
             if not at or (date and abs(date - at) > THREAD_CONTEXT_MAX_AGE):
                 continue
-            out.append((at, "PCoin (you, ALREADY QUEUED to post in a few minutes — do NOT repeat this): %s" % _clip(body)))
+            if it.get("hold"):
+                # Its words stay out of this: nobody has read them, and nobody may ever do.
+                out.append((at, "PCoin (you, a draft that waits for a person of the team and may never "
+                                "be sent): do not repeat it and do not refer to it"))
+                continue
+            out.append((at, "PCoin (you, ALREADY QUEUED to post in a few minutes — do NOT repeat this): %s" % _clip(body, chars)))
     return out
 
 
@@ -1081,7 +1154,7 @@ def published_replies_by_target():
     return out
 
 
-def already_answered_by(mid, uid, d, covered, spool_by_mid, lookup=None):
+def already_answered_by(mid, uid, d, covered, spool_by_mid, lookup=None, chat=None):
     """Return the target message_id that already answered `mid`, or None.
 
     A published reply covers `mid` ONLY if:
@@ -1094,6 +1167,7 @@ def already_answered_by(mid, uid, d, covered, spool_by_mid, lookup=None):
     Never let a reply drafted for an EARLIER message (e.g. #973 drafted at
     17:01, auto-published at 17:11) swallow a LATER question (#975 sent at
     17:02): that reply could never have seen #975 (bug observed 2026-11-23).
+    Nor may an answer in a private chat swallow what the same person asks in the group.
     """
     lookup = lookup or find_spool_row
     for target, val in covered.items():
@@ -1109,6 +1183,8 @@ def already_answered_by(mid, uid, d, covered, spool_by_mid, lookup=None):
             continue
         tr = spool_by_mid.get(str(target)) or lookup(target)
         if not tr or str(tr.get("from_id") or "?") != str(uid):
+            continue
+        if chat is not None and str(tr.get("chat")) != str(chat):
             continue
         td = int(tr.get("date") or 0)
         if 0 <= td - d <= BURST_SECONDS:
@@ -1164,6 +1240,34 @@ def image_source_row(row, spool=None):
     return best
 
 
+QUESTION_CHARS = 6000
+
+
+def question_of(row, spool, merged):
+    """(the question, all that was said): messages of one person in one chat, oldest first.
+
+    People write one question as several messages. The question is this message and every
+    one that was merged into it, and that is what the model is asked. What was SAID is
+    more: also what they wrote in the BURST_SECONDS before, although it had an answer of
+    its own. "I was hacked" and, half a minute later, "What should I do?" belong together
+    when it is decided whether a person has to read the answer first.
+    """
+    who = (str(row.get("from_id")), str(row.get("chat")))
+    mid, end = str(row.get("message_id")), int(row.get("date") or 0)
+    ids, said = {mid}, {mid: row}
+    for r in reversed(sorted(spool, key=lambda r: r.get("date", 0))):
+        rid = str(r.get("message_id"))
+        if (str(r.get("from_id")), str(r.get("chat"))) != who or rid in said or not askable_text(r):
+            continue
+        if merged.get(rid) in ids:
+            ids.add(rid)
+        elif not 0 <= end - int(r.get("date") or 0) <= BURST_SECONDS:
+            continue
+        said[rid] = r
+    said = list(said.values())[::-1]
+    return [r for r in said if str(r.get("message_id")) in ids], said
+
+
 def with_context(row, text):
     """The question, plus whatever it leans on and does not contain.
 
@@ -1209,7 +1313,7 @@ def with_context(row, text):
     #
     # The lookup is read-only and keyed on the id itself -- see pcoin-facts. It
     # cannot see who the person is and cannot reach anybody else's payout.
-    for t in list(dict.fromkeys(re.findall(r"(?:0x)?[0-9a-fA-F]{64}", text or "")))[:4]:
+    for t in list(dict.fromkeys(re.findall(r"\b(?:0x)?[0-9a-fA-F]{64}\b", text or "")))[:4]:
         try:
             r = subprocess.run(["/usr/local/bin/pcoin-facts", "--txid", t],
                                capture_output=True, text=True, timeout=45)
@@ -1228,28 +1332,84 @@ def with_context(row, text):
     return text + "\n\n--- context you did not ask for but need ---\n" + "\n\n".join(out)
 
 
-def ask_model_with_fallback(cfg, system, message, author, image=None):
-    """Try each model in turn. Returns (parsed, model_used).
+def ask_model_with_fallback(cfg, system, message, author, image=None, place="group"):
+    """The first good answer of the models. Returns (parsed, model_used).
 
-    A model that answers with something unparseable is a FAILURE, not an answer:
-    falling through to the next one is the whole point. The last error is raised
-    if every model fails, so the caller still records the message as unhandled
-    and retries it next run rather than losing it.
+    The first model is asked. When it fails, or says nothing for SECOND_AFTER seconds,
+    the next one is asked as well, and so on; the slow one may still win. Until
+    2026-12-24 they were asked one after the other, each with 120 seconds, so one model
+    having a bad minute made a person wait for all of it.
+
+    An answer that cannot be read is a FAILURE, not an answer, and so is one the guard
+    would not let out: the next model usually says it properly. If every model fails
+    this way the refused answer is returned, and the caller holds it for a person. If
+    none answered at all the last error is raised: the message stays unhandled and the
+    next run tries again.
     """
-    last = None
-    models = models_for(cfg)
-    for i, model in enumerate(models):
+    models, done = models_for(cfg), queue.Queue()
+
+    def ask(model):
         try:
-            return ask_model(cfg, system, message, author, model, image=image), model
+            done.put((model, ask_model(cfg, system, message, author, model, image=image, place=place), None))
         except Exception as e:
-            last = e
-            detail = str(e) if isinstance(e, (RuntimeError, ValueError)) else type(e).__name__
-            print("  model %s failed (%s)%s" % (model, detail,
-                  "; falling back" if i < len(models) - 1 else ""), file=sys.stderr)
-    raise last if last else RuntimeError("no model configured")
+            done.put((model, None, e))
+
+    start, next_at = time.monotonic(), 0.0
+    asked = running = 0
+    refused = last = None
+    while True:
+        spent = time.monotonic() - start
+        if asked < len(models) and spent < MODEL_SECONDS and (running == 0 or spent >= next_at):
+            threading.Thread(target=ask, args=(models[asked],), daemon=True).start()
+            asked, running, next_at = asked + 1, running + 1, spent + SECOND_AFTER
+        if not running or spent >= MODEL_SECONDS:
+            break
+        until = min(next_at, MODEL_SECONDS) if asked < len(models) else MODEL_SECONDS
+        try:
+            model, out, err = done.get(timeout=max(0.05, until - spent))
+        except queue.Empty:
+            continue
+        running -= 1
+        if err is None:
+            why = refusal(out)
+            if not why:
+                return out, model
+            refused, err = refused or (out, model), RuntimeError("its answer must not go out: %s" % why)
+        last, next_at = err, 0.0            # do not wait any longer for the next one
+        detail = str(err) if isinstance(err, (RuntimeError, ValueError)) else type(err).__name__
+        print("  model %s failed after %.0f s (%s)" % (model, time.monotonic() - start, detail), file=sys.stderr)
+    if refused:
+        return refused
+    raise last or RuntimeError("no model answered within %d s" % MODEL_SECONDS)
 
 
-def ask_model(cfg, system, message, author, model=None, image=None):
+def refusal(out):
+    """Why the answer in this model output must not go out, or None (also: no answer)."""
+    answer = out.get("answer") if isinstance(out, dict) else None
+    if not isinstance(answer, str) or not answer.strip():
+        return None
+    try:
+        return guard(answer)
+    except Exception as e:
+        # Unchecked is not "passed". And without this one odd draft would end the run.
+        return "the check itself failed (%s) -- a person has to read it" % type(e).__name__
+
+
+# What the model is told about where the message was written.
+WRITTEN = {
+    "group": "A message was just posted in the PCoin Telegram group.",
+    "discord": "A message was just posted in the PCoin Discord.",
+    "private": "Somebody wrote to you, the PCoin bot, in a PRIVATE Telegram chat. Nobody else can read "
+               "it, and this person is looking at the screen and waiting for you. Rule for private "
+               "chats: ALWAYS answer, also a greeting, a thank-you or a question about yourself (one "
+               "friendly sentence is enough then); only spam gets no answer. Do not say \"here in the "
+               "group\". This person cannot see what the group sees. You can read text and look at "
+               "pictures; you cannot listen to voice messages, watch videos or open files, so ask them "
+               "to write it.",
+}
+
+
+def ask_model(cfg, system, message, author, model=None, image=None, place="group"):
     url = cfg.get("OONA_API_URL", "https://api.oonacode.oonak.ai/v1/messages")
     key = cfg.get("OONA_API_KEY", "")
     model = model or cfg.get("OONA_MODEL", "deepseek-v4-flash")
@@ -1271,9 +1431,7 @@ def ask_model(cfg, system, message, author, model=None, image=None):
             "content": ([{"type": "image", "source": {"type": "base64",
                                                       "media_type": image[0], "data": image[1]}}] if image else []) + [
                 {"type": "text", "text": (
-                    ("A message was just posted in the PCoin Discord.\n\n"
-                     if "(on Discord)" in str(author)
-                     else "A message was just posted in the PCoin Telegram group.\n\n")
+                    WRITTEN[place] + "\n\n"
                     + f"From: {author}\n"
                     f"Message: {message}\n\n"
                     + ("The image above is what they attached. Read it carefully and answer "
@@ -1305,7 +1463,10 @@ def ask_model(cfg, system, message, author, model=None, image=None):
     if not m:
         raise RuntimeError("model did not return JSON (stop_reason=%s): %s"
                            % (j.get("stop_reason"), " ".join(raw.split())[:200]))
-    return json.loads(m.group(0))
+    out = json.loads(m.group(0))
+    if not isinstance(out, dict):
+        raise RuntimeError("model did not return a JSON object")
+    return out
 
 
 # ---- telegram (reply only, into the one permitted chat) ------------------
@@ -1582,7 +1743,7 @@ def hold_reasons(question, answer, confidence, report, row, thread=(), needs_rev
     return why
 
 
-def reply(token, message_id, text, dest="group", hold=None):
+def reply(token, message_id, text, dest="group", hold=None, direct=False, asked=""):
     """QUEUE a reply for the owner's approval. This function no longer publishes.
 
     It used to POST straight into the public group. It does not any more, and the
@@ -1610,13 +1771,18 @@ def reply(token, message_id, text, dest="group", hold=None):
               file=sys.stderr)
         return False
     try:
+        # --name=value, in one piece. Somebody called "-h" makes "--asked", "-h: hello" an
+        # option of its own, and their question then failed on every run. Half an emoji or
+        # a zero byte cannot be handed over at all.
         cmd = [APPROVE, "submit", "--dest", dest,
                "--reply-to", str(message_id),
                "--source", "pcoin-group-answer",
-               "--key", "answer-%s" % message_id,
-               "--text", text]
-        if hold:
-            cmd += ["--hold", "; ".join(hold)]
+               "--key", "answer-%s" % message_id]
+        for name, words in (("text", text), ("hold", "; ".join(hold or ())), ("asked", asked)):
+            if words:
+                cmd += ["--%s=%s" % (name, words.encode("utf-8", "replace").decode().replace("\0", " "))]
+        if direct:
+            cmd += ["--direct"]
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
     except Exception as e:
         print("  could not reach the approval gate (%s)" % type(e).__name__, file=sys.stderr)
@@ -1626,10 +1792,72 @@ def reply(token, message_id, text, dest="group", hold=None):
               % (r.stderr or r.stdout or "").strip().splitlines()[-1:], file=sys.stderr)
         return False
     print("  queued for approval: %s" % (r.stdout or "").strip())
+    work_the_gate()
     return True
 
 
+def work_the_gate():
+    """Let the gate look at its queue now. Its own timer comes only every 15 seconds.
+
+    It answers "another tick holds the lock" when somebody else is writing the queue,
+    so it is asked again for a moment. Whatever happens here, the timer still comes.
+    No time limit: killed in the middle of a send, it could not say whether that
+    answer is out, and the owner would have to look. --at-once: what waits for the owner
+    is left to the timer, which reads their decisions from the panel first.
+    """
+    for _ in range(4):
+        try:
+            r = subprocess.run([APPROVE, "tick", "--at-once"], capture_output=True, text=True)
+        except OSError as e:
+            print("  the gate did not start (%s); its timer goes on" % type(e).__name__, file=sys.stderr)
+            return
+        if "holds the lock" not in (r.stdout or ""):
+            return
+        time.sleep(1)
+
+
+def queued_item(message_id):
+    """What the gate made of the answer to this message: {} when it cannot be read."""
+    for it in reversed(_queue_items()):
+        if isinstance(it, dict) and it.get("key") == "answer-%s" % message_id:
+            return it
+    return {}
+
+
+def passed_on(row):
+    """Tell somebody in a private chat that a person has to answer. True when told."""
+    try:
+        r = subprocess.run([APPROVE, "passed-on", "--dest", str(row.get("chat")),
+                            "--reply-to", str(row.get("message_id"))],
+                           capture_output=True, text=True, timeout=90)
+    except Exception as e:
+        print("  could not tell them (%s)" % type(e).__name__, file=sys.stderr)
+        return False
+    return r.returncode == 0 and (r.stdout or "").strip() == "told"
+
+
+class Typing:
+    """"typing..." in one private chat, until stop() or the end of the run."""
+
+    def __init__(self, token, chat_id):
+        self.over = threading.Event()
+        threading.Thread(target=self.show, args=(token, chat_id), daemon=True).start()
+
+    def show(self, token, chat_id):
+        for _ in range(40):                 # Telegram shows it for five seconds each time
+            _tg_call(token, "sendChatAction", {"chat_id": chat_id, "action": "typing"})
+            if self.over.wait(4.5):
+                return
+
+    def stop(self):
+        self.over.set()
+
+
 def file_reports(cfg, reports):
+    """Send reports to the admin panel. False: it did not take them, so keep them."""
+    if DRY:
+        print(json.dumps(reports, indent=2, ensure_ascii=False)[:4000])
+        return
     if not reports:
         return
     url = cfg.get("REPORTS_URL", "")
@@ -1643,10 +1871,11 @@ def file_reports(cfg, reports):
         headers={"content-type": "application/json", "authorization": "Bearer " + token},
         method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with urllib.request.urlopen(req, timeout=10) as r:
             print("  filed: " + r.read().decode().strip())
     except Exception as e:
-        print("  filing failed (%s)" % type(e).__name__, file=sys.stderr)
+        print("  filing failed (%s), kept for later" % type(e).__name__, file=sys.stderr)
+        return False
 
 
 def read_spool():
@@ -1666,6 +1895,490 @@ def read_spool():
     return rows
 
 
+def only_one():
+    """Keep a second run out: a file lock until this process ends, or None.
+
+    systemd never starts the unit twice, but a run by hand next to it would answer
+    the same message, and both would write the state file.
+    """
+    try:
+        import fcntl
+    except ImportError:
+        return True                             # Windows: only the tests run there
+    os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    fh = open(STATE + ".lock", "a+")
+    try:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.close()
+        return None
+    return fh
+
+
+class LiveFacts:
+    """The numbers from pcoin-facts, read while the bot waits for the next line.
+
+    Read-only, public sources only -- see pcoin-facts. This is what stops the bot
+    answering out of a prompt that went stale: every setting an admin can change from
+    a web page is read at answer time instead of remembered.
+
+    A failure here is NOT fatal, and must not be: the bot can still answer the many
+    questions that are not about a number, and pcoin-facts prints its own UNREADABLE
+    lines, which tell the model to decline rather than guess. What a failure DOES do is
+    leave LIVE_RATES empty, so no rate can be quoted at all -- silence about a price
+    beats a stale price.
+    """
+    GOOD_FOR = 90
+
+    def __init__(self):
+        self.job, self.read, self.at, self.text = None, None, None, ""
+
+    def start(self):
+        """Begin to read, unless what we have is still fresh."""
+        if self.job is None and (self.at is None or time.monotonic() - self.at > self.GOOD_FOR):
+            self.job = threading.Thread(target=self._read, daemon=True)
+            self.job.start()
+
+    def _read(self):
+        try:
+            facts = subprocess.run(["/usr/local/bin/pcoin-facts"], capture_output=True, text=True, timeout=45)
+            blob = subprocess.run(["/usr/local/bin/pcoin-facts", "--json"],
+                                  capture_output=True, text=True, timeout=45)
+            self.read = (facts, json.loads(blob.stdout))
+        except Exception as e:
+            self.read = type(e).__name__
+
+    def get(self):
+        """The block for the prompt. Also sets what the guard lets through."""
+        self.start()
+        if self.job is None:
+            return self.text
+        self.job.join(20)
+        self.text = ""
+        global LAST_BLOCK
+        LAST_BLOCK = None
+        LIVE_RATES.clear()
+        LIVE_AMOUNTS.clear()
+        if self.job.is_alive():                 # it goes on for the next message
+            print("live facts not there after 20 s -- no rate may be quoted in this answer")
+            return ""
+        self.job, self.at = None, time.monotonic()
+        if isinstance(self.read, str):
+            print("live facts UNAVAILABLE (%s) -- no rate may be quoted this run" % self.read)
+            return ""
+        facts, parsed = self.read
+        self.text = facts.stdout.strip()
+        LIVE_AMOUNTS.extend(float(v.replace(",", "")) for v in
+                            re.findall(r"\$\s?(\d[\d,]*(?:\.\d+)?)", facts.stdout))
+        d, derived = parsed.get("data") or {}, parsed.get("derived") or {}
+        LAST_BLOCK = derived.get("last_block")
+        stx = (d.get("exchange") or {}).get("stats") or {}
+        la = d.get("ladder") or {}
+        # THE PCN INDEX (since 2026-09-25 the PCN price). Quotable only when price.pc.am
+        # says it is fresh and priced -- the same test pcoin-facts applies before printing
+        # it. While the index is IN USE but unknown, the credit rate and the market price
+        # are not quotable either: the rails hold and the market is closed, and a
+        # remembered number is the thing this list exists to stop.
+        #
+        # Taken from pcoin-facts' OWN reading (derived.price), not re-parsed here:
+        # price.pc.am's body changes shape and two parsers of one body is how the facts
+        # and this list come to disagree. A pcoin-facts too old to publish derived.price
+        # gives no price rates at all -- silence, never a guess.
+        pv = derived.get("price") or {}
+        priced = pv.get("quotable") is True
+        ix_ok = pv.get("ix_ok") is True
+        for v in ((pv.get("credit") if priced else None),
+                  (pv.get("sell") if priced else None),
+                  ((pv.get("index") or {}).get("usd") if ix_ok else None), pv.get("floor"),
+                  pv.get("pool_spot"), pv.get("pool_median"),
+                  stx.get("bestBidUsd"), stx.get("bestAskUsd"),
+                  stx.get("lastPriceUsd"), stx.get("highUsd"), stx.get("lowUsd"),
+                  (la.get("marginalPrice") if priced else None)):
+            try:
+                if v is not None:
+                    LIVE_RATES.append(float(v))
+            except (TypeError, ValueError):
+                pass
+        print("live facts: %d chars, %d quotable rates%s"
+              % (len(facts.stdout), len(LIVE_RATES),
+                 "" if facts.returncode == 0 else " (some sources unreadable)"))
+        return self.text
+
+
+NOTIFY = "/usr/local/bin/pcoin-notify"
+TELL_AFTER = 3
+
+
+def resting(st, row, now):
+    """True while a message that got no answer waits for its next try.
+
+    30 seconds, then twice as long each time, ten minutes at most. Until 2026-12-24 every
+    open message was tried on every run: a few that no model could answer used up the run
+    each time, for six hours, and nobody else got an answer.
+    """
+    tries, last = st["failed"].get(str(row.get("message_id")), (0, 0))
+    return tries > 0 and now - last < min(600, 15 * 2 ** min(tries, 10))
+
+
+def it_failed(st, row, why, live):
+    """Remember a message without an answer; after three tries somebody has to know."""
+    mid = str(row.get("message_id"))
+    tries = st["failed"].get(mid, (0, 0))[0] + 1
+    st["failed"][mid] = [tries, int(time.time())]
+    if tries < TELL_AFTER or not live:
+        return
+    if (tries == TELL_AFTER and is_private(row) and str(row.get("from_id")) not in OWNER_IDS and passed_on(row)):
+        act(action="passed-to-owner", message_id=mid, who=row.get("from") or "someone",
+            asked=askable_text(row)[:300], where="private", reason="no answer after %d tries" % tries)
+    # Same key, same alarm: pcoin-notify sends it once in six hours, however often this runs.
+    where = {"private": "in a private chat", "discord": "on Discord"}.get(place_of(row), "in the group")
+    try:
+        subprocess.run([NOTIFY, "PCoin bot: a question is still without an answer",
+                        "@PCoinPCNBot tried %d times to answer a message %s and could not. The last reason: %s."
+                        "\n\nThe question stays open and is tried again, every ten minutes at most, until it is "
+                        "%d hours old.\n\nWhat to do: open admin.pc.am, page @PCoinPCNBot, and look at the models. "
+                        "If the first ones fail, choose others there. If they all fail, the OonaCode API is probably "
+                        "down, and the bot goes on by itself when it is back."
+                        % (tries, where, re.sub(r"[^\w .,:;()=/%-]+|_", " ", why or "unknown")[:200],
+                           MAX_AGE_SECONDS // 3600)],
+                       env=dict(os.environ, ALERT_KEY="answer-bot-fails"), capture_output=True, text=True, timeout=60)
+    except Exception as e:
+        print("  could not raise the alarm (%s)" % type(e).__name__, file=sys.stderr)
+
+
+def expected_wait(rows):
+    """How long the gate will let the answer to these lines wait for the owner, in seconds."""
+    if is_private(rows[-1]):
+        return 0 if str(rows[-1]["chat"])[5:] in OWNER_IDS else WAITS["private"]
+    return WAITS["direct" if any(map(asked_the_bot, rows)) else "group"]
+
+
+def settled_in(rows, now):
+    """Seconds until this person's latest lines may be answered; 0 or less: now.
+
+    People send one question as several short messages, so the bot waits for the next
+    line: a few seconds when somebody is waiting for this answer, longer when it waits
+    for the owner anyway. Somebody who never stops typing is answered all the same.
+    """
+    pause = 0 if DRY else SETTLE_QUICK if expected_wait(rows) < QUICK_BELOW else SETTLE
+    first, last = (float(r.get("date") or 0) for r in (rows[0], rows[-1]))
+    return min(last + pause, first + 5 * pause) - now
+
+
+def new_lines(st, rows):
+    """The lines nobody has looked at yet: only those can still be going on."""
+    return [r for r in rows if str(r.get("message_id")) not in st["failed"]
+            and str(r.get("message_id")) not in st["deferred"]] or rows[-1:]
+
+
+def over_the_limit(st, row, now):
+    """Why this person or this group has had enough answers for now, or None."""
+    uid, private = str(row.get("from_id") or "?"), is_private(row)
+    key = "dm:" + uid if private else uid
+    st["all_window"] = [t for t in st["all_window"] if now - t < WINDOW]
+    st["dm_window"] = [t for t in st["dm_window"] if now - t < WINDOW]
+    mine = [t for t in (st["user_window"].get(key) or []) if now - t < WINDOW]
+    st["user_window"][key] = mine
+    pause, per_person = (PRIVATE_COOLDOWN, PRIVATE_PER_USER_HOUR) if private else (USER_COOLDOWN, PER_USER_HOUR)
+    if now - float(st["last_user_answer"].get(key, 0)) < pause:
+        return "%d seconds between two answers to one person" % pause
+    # A quiet person who asked during somebody else's flood did nothing wrong and must
+    # still get an answer once the window clears -- otherwise one spammer silences
+    # the group, which is worse than the spam.
+    if len(st["dm_window"] if private else st["all_window"]) >= (PRIVATE_PER_HOUR if private else PER_HOUR):
+        return "the limit for everybody together is reached"
+    if len(mine) >= per_person:
+        return "%d answers to this person within the hour" % len(mine)
+    return None
+
+
+def count_answer(st, row, now):
+    """One answer given. A queued draft counts: it has used that person's turn."""
+    uid, private = str(row.get("from_id") or "?"), is_private(row)
+    key = "dm:" + uid if private else uid
+    st["last_user_answer"][key] = int(now)
+    st["user_window"].setdefault(key, []).append(int(now))
+    st["dm_window" if private else "all_window"].append(int(now))
+    # QUEUED, not answered. At this moment the words are in the approval queue and may
+    # never be published. Conflating the two would make the panel claim the group was
+    # answered when it was not.
+    st["queued"] = st.get("queued", 0) + 1
+
+
+def needs_an_answer(st, row, mine, spool_by_mid, now):
+    """The cheap questions, before a model is asked. `mine` is every open message of the
+    same person in the same chat, oldest first. False when there is nothing to do now:
+    then the message is marked handled, or stays open for a later run."""
+    mid, uid = str(row.get("message_id")), str(row.get("from_id") or "?")
+    text, d, author = askable_text(row), int(row.get("date") or 0), row.get("from") or "someone"
+
+    # ONE REPLY PER BURST. On 2026-09-28 one member sent five messages in two minutes
+    # ("I tune Xeon...", "...drops...", "Can you add...", "Cause...", "What if I want
+    # cpu2"). Each was drafted separately, and the later drafts repeated a reply that had
+    # already been posted. So a message followed within BURST_SECONDS by another one from
+    # the same person is merged into the later one, whose context already holds it.
+    #
+    # Nor is a line that got no answer yet asked again beside a newer one. They are one
+    # question by then, and two answers to it is what the group saw on a bad day.
+    after = mine[mine.index(row) + 1:]
+    burst = [str(x.get("message_id")) for x in after if int(x.get("date") or 0) - d <= BURST_SECONDS]
+    if after and not burst and mid in st["failed"]:
+        burst = [str(after[0].get("message_id"))]
+    if burst:
+        st["handled"][mid], st["merged"][mid] = int(now), burst[-1]
+        act(action="merged", message_id=mid, who=author, asked=text[:300],
+            reason="part of a burst; answered with the later message %s" % burst[-1])
+        print("  merged %s into %s (same person)" % (mid, burst[-1]))
+        return False
+
+    # ALREADY ANSWERED. A reply published AFTER this message, to this message itself or
+    # drafted AFTER this message for a later message of the same person's burst.
+    hit = already_answered_by(mid, uid, d, published_replies_by_target(), spool_by_mid, chat=row.get("chat"))
+    if hit:
+        st["handled"][mid] = int(now)
+        act(action="already-answered", message_id=mid, who=author, asked=text[:300],
+            reason="a reply to %s (same person, same burst) was already posted" % hit)
+        print("  %s already answered by the reply to %s" % (mid, hit))
+        return False
+
+    why = over_the_limit(st, row, now)
+    if not why:
+        return True
+    # DEFER. DO NOT DISCARD. On 2026-09-16 a member asked "What if i sell token worth 9$
+    # then how i get the withdraw" and got nothing: the message was over the limit and was
+    # marked handled. That question needed answering BEFORE he sold, because $9 cannot be
+    # withdrawn at all. So the message stays open and is answered once the limit clears.
+    #
+    # Only that person's NEWEST question is kept. Otherwise a flood would arrive in full an
+    # hour later, which is what the limit is there to prevent.
+    if after:
+        st["handled"][mid] = int(now)
+        act(action="superseded", message_id=mid, who=author, asked=text[:300],
+            reason="over the limit (%s) and followed by a newer question from the same person" % why)
+        print("  superseded %s (%s)" % (mid, why))
+    elif mid not in st["deferred"]:
+        # Once per message. It used to be written on every run: 45 lines for 16 messages.
+        st["deferred"][mid] = int(now)
+        act(action="deferred", message_id=mid, who=author, asked=text[:300],
+            reason="%s; it is answered when the limit clears" % why)
+        print("  %s stays open for later (%s)" % (mid, why))
+    return False
+
+
+def answer_one(cfg, st, row, system, live, tg, spool):
+    """Ask the models about one message and carry out what they say.
+
+    Marks the message handled when it is dealt with. When it is not -- no model
+    answered, nobody could be told -- it stays open, the reason is returned, and it
+    is tried again later.
+    """
+    now = time.time()
+    lines, said = question_of(row, spool, st["merged"])
+    mid, text = str(row.get("message_id")), NL.join(map(askable_text, lines))[-QUESTION_CHARS:]
+    author, private = row.get("from") or "someone", is_private(row)
+    row["_question"] = [str(r.get("message_id")) for r in lines]
+    for r in reversed(lines[:-1]):              # what an earlier line replied to is part of it
+        if r.get("reply_to_text") and not row.get("reply_to_text"):
+            row.update({k: r.get(k) for k in ("reply_to_text", "reply_to_from", "reply_to_id")})
+
+    # Fetched ONCE per message: every model must be shown the same picture, and a flaky
+    # link must not change the answer between models. Also checks reply_to and earlier
+    # messages in the same user's burst so a screenshot posted right before a text
+    # question (e.g. "Is this the exchange") is shown.
+    image = None
+    img_row = image_source_row(row, spool)
+    if img_row is not None:
+        try:
+            image = fetch_image(img_row, cfg)
+        except Exception as e:                       # never let a picture stop a reply
+            print("  image not fetched (%s)" % type(e).__name__, file=sys.stderr)
+        print("  image: %s%s" % (
+            "%s, %d KB" % (image[0], len(image[1]) * 3 // 4096)
+            if image else "could not be shown",
+            "" if img_row is row else " (from %s in burst)" % img_row.get("message_id")))
+    row["_has_context_image"] = img_row is not None
+    row["_image"] = bool(image)
+
+    try:
+        out, used_model = ask_model_with_fallback(cfg, system, with_context(row, text), author,
+                                                  image=image, place=place_of(row))
+    except Exception as e:
+        # A RuntimeError we raised says something useful and carries no URL. A
+        # transport error can carry the request URL, and the URL carries the
+        # key -- those stay reported by TYPE only.
+        detail = str(e) if isinstance(e, (RuntimeError, ValueError)) else type(e).__name__
+        print("  model failed on %s: %s" % (mid, detail), file=sys.stderr)
+        return "no usable answer from a model: " + detail       # NOT handled -- a failure resolves nothing
+    took = max(0, int(time.time() - float(row.get("date") or now)))
+
+    if out.get("listing_offer") is True and str(row.get("from_id")) not in OWNER_IDS:
+        if not report_listing_offer(tg, row, author, text, used_model):
+            return "the private channel did not take a report"      # nobody has been told, so it is not done
+        act(action="listing-offer-reported", message_id=mid, who=author,
+            asked=text[:300], model=used_model)
+        st["handled"][mid] = int(now)
+        print("  listing offer %s reported, message left in place" % mid)
+        return
+
+    if out.get("spam") is True and str(row.get("from_id")) not in OWNER_IDS:
+        if private:
+            act(action="ignored-dm-spam", message_id=mid, who=author,
+                asked=text[:300], model=used_model)
+            st["handled"][mid] = int(now)
+            print("  private DM spam %s ignored (cannot delete in 1:1 DM)" % mid)
+            return
+        for r in lines:                         # an advert in three lines is three messages
+            rid = str(r.get("message_id"))
+            ok_removed = remove_advert(tg, r, author, askable_text(r), used_model)
+            if ok_removed is None:              # the report did not go out, so nothing was deleted
+                return "the private channel did not take a report"
+            act(action="removed-advert" if ok_removed else "advert-not-removed",
+                message_id=rid, who=author, asked=askable_text(r)[:300], model=used_model)
+            st["handled"][rid] = int(now)
+            st["merged"].pop(rid, None)         # done: the next try does not report it again
+            print("  advert %s %s" % (rid, "removed" if ok_removed else "NOT removed"))
+        return
+
+    # The model is asked for a string and an object here. What it sends is
+    # its own affair, and a wrong type must not end the run.
+    answer = out.get("answer")
+    answer = (answer.strip() or None) if isinstance(answer, str) else None
+    conf_level = str(out.get("confidence") or "low").lower()
+    needs_review = bool(out.get("needs_review"))
+    review_reason = out.get("review_reason") or None
+    rep = out.get("report") or None
+    if rep is not None and not isinstance(rep, dict):
+        rep = {"kind": "question", "summary": str(rep)[:300]}
+
+    # A CHAIN PROBLEM IS CHECKED, AND FILED AS A BUG WITH THE MEASUREMENT.
+    # 2026-09-24: 2 h 19 min without a block, a user asked twice, and the
+    # reply was generic. When somebody raises the chain during a gap that
+    # pcoin-facts has MEASURED as long or a stall, the report goes to the
+    # admin as a bug with the numbers in it -- whatever the model decided --
+    # so the owner sees a confirmed problem, not an ordinary question.
+    chain_note = ""
+    if LAST_BLOCK and LAST_BLOCK.get("state") in ("long", "stalled") and CHAIN_WORDS.search(text or ""):
+        age = round(LAST_BLOCK.get("age_min") or 0)
+        rep = {"kind": "bug",
+               "summary": "CHAIN %s -- confirmed by live check: no block since height %s, %d min ago (user report)"
+                          % (LAST_BLOCK["state"].upper(), LAST_BLOCK.get("height"), age)}
+        chain_note = ("LIVE CHECK when this was read: last block %s at %s UTC, %d minutes earlier; "
+                      "pool node height %s (%s).\n\n"
+                      % (LAST_BLOCK.get("height"),
+                         time.strftime("%H:%M", time.gmtime(LAST_BLOCK.get("time") or 0)), age,
+                         LAST_BLOCK.get("pool_height"),
+                         "agrees" if LAST_BLOCK.get("agree") is True
+                         else "DIFFERS" if LAST_BLOCK.get("agree") is False else "unreadable"))
+
+    held_why = refusal(out) if answer else None
+    if answer and not held_why and not live:
+        held_why = "shadow mode — nothing is posted yet"
+
+    send_failed, item, reasons = False, {}, []
+    if answer and not held_why:
+        dest = dest_for(row.get("chat"))
+        reasons = hold_reasons(" ".join(map(askable_text, said)), answer, conf_level, rep, row, recent_thread(row),
+                               needs_review=needs_review, review_reason=review_reason)
+        if dest is None:
+            # Relayed from a chat this bot is not allowed to answer. Say so
+            # loudly rather than silently dropping it: it means the poller
+            # and this script disagree about which chats exist.
+            held_why = ("it arrived from a chat this bot has no destination for "
+                        "(chat %s) -- NOT answered" % row.get("chat"))
+            st["held"] += 1
+            print("  held %s: %s" % (mid, held_why), file=sys.stderr)
+        elif reply(tg, row.get("message_id"), answer, dest, hold=reasons,
+                   direct=not private and any(map(asked_the_bot, lines)),
+                   asked="%s: %s" % (author, " / ".join(map(askable_text, said))[-300:])):
+            item = queued_item(row.get("message_id"))
+            act(action="queued-for-approval", message_id=mid, who=author,
+                asked=text[:300], answer=answer[:600],
+                model=used_model, confidence=conf_level,
+                hold=item.get("hold", "; ".join(reasons)) or None,
+                where=place_of(row), took=took,
+                wait=None if item.get("hold", reasons) else item.get("wait"))
+            count_answer(st, row, now)
+            print("  queued %s for approval" % mid)
+        else:
+            # A send failure here is almost never a blip -- it is the bot not
+            # being allowed to post in the group. That was visible only in a
+            # journal nobody reads, which is the exact shape of failure this
+            # estate keeps getting caught by. File it so it shows on the panel,
+            # AND keep retrying: the ingest route dedupes on the report id, so
+            # re-filing the same one every run costs nothing.
+            send_failed = True
+            held_why = ("the reply could NOT be queued for approval -- check that "
+                        "/usr/local/bin/pcoin-approve exists and that the approval "
+                        "queue is readable. NOTHING was posted")
+            st["held"] += 1
+            print("  send failed for %s -- filed, left unhandled for retry" % mid,
+                  file=sys.stderr)
+    elif answer:
+        act(action="held", message_id=mid, who=author, asked=text[:300],
+            answer=answer[:600], model=used_model, confidence=conf_level,
+            reason=held_why)
+        st["held"] += 1
+        print("  held %s: %s" % (mid, held_why))
+
+    # SOMEBODY ALONE WITH THE BOT IS TOLD when a person has to answer. Before
+    # 2026-12-24 such a draft waited for the owner for hours, and from the other
+    # side of the chat it looked as if nobody was there.
+    waits = bool(item.get("hold")) or bool(held_why and not send_failed) or bool(rep and not answer)
+    if private and live and waits and str(row.get("from_id")) not in OWNER_IDS and passed_on(row):
+        act(action="passed-to-owner", message_id=mid, who=author, asked=text[:300], where="private",
+            reason=item.get("hold") or held_why or "the bot had no answer of its own")
+
+    # File whenever the model asked for it, whenever a draft was held, and whenever
+    # something was POSTED. Not optional: without it, an answer the model saw no
+    # reason to flag went into a public group with no record anywhere of what it
+    # said, and the bot could not be audited afterwards. Two answers went out that
+    # way before this existed. A held answer is precisely the case a person needs
+    # to see.
+    if rep or answer:
+        out_now = item.get("state") == "published"
+        # Say plainly, in the record itself, whether this went out.
+        note = ("" if held_why or not answer else
+                "ANSWERED AT ONCE -- it is out\n\n" if out_now else
+                "QUEUED FOR YOUR APPROVAL -- not yet public\n\n")
+        detail = chain_note + note + "They said:\n" + text[:1500]
+        if answer:
+            detail += ("\n\nDraft reply (%s):\n%s"
+                       % ("NOT queued — " + held_why if held_why else
+                          "sent" if out_now else "QUEUED for approval", answer[:1500]))
+        report = {
+            "id": "tg-%s" % mid,
+            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(row.get("date", now))),
+            "kind": "bug" if send_failed else ((rep or {}).get("kind") or "question"),
+            "summary": ((rep or {}).get("summary")
+                        or (text[:120] + ("…" if len(text) > 120 else ""))),
+            "detail": detail,
+            "from": author,
+            "link": ("https://discord.com/channels/1547398066313891890/%s/%s"
+                     % (str(row.get("chat")).split(":", 1)[1], mid)
+                     if str(row.get("chat") or "").startswith("discord:")
+                     else ("tg://user?id=%s" % str(row.get("chat")).split(":", 1)[1]
+                           if private else "https://t.me/PCoinPCNChat/%s" % mid)),
+            # A queued draft can still be cancelled, and one already had been, so the
+            # panel once claimed a question had been answered when nothing had been
+            # posted. `answered` is said only when the gate says it is out; what
+            # becomes of a queued one is on /approvals.
+            "answered": out_now,
+            "queued_for_approval": bool(answer and not held_why and not out_now),
+            "model": used_model,
+        }
+        if file_reports(cfg, [report]) is False:
+            st["unfiled"], st["unfiled_at"] = (st["unfiled"] + [report])[-50:], int(now)
+    elif private:
+        act(action="no-answer", message_id=mid, who=author, asked=text[:300], model=used_model, where="private",
+            reason="the model gave neither an answer nor a report")
+
+    # A message whose reply could not be sent stays unhandled, so the next
+    # run tries again until it ages out of the window.
+    if send_failed:
+        return "the approval gate did not take the answer"
+    st["handled"][mid] = int(now)
+
+
 def main():
     # FIRST. Before the config, before the spool, before any network call.
     if os.path.exists(DISABLED):
@@ -1682,19 +2395,28 @@ def main():
 
     cfg = conf(CONF)
     global MAX_AGE_SECONDS, MAX_PER_RUN, USER_COOLDOWN, PER_USER_HOUR, PER_HOUR, MAX_TOKENS
+    global PRIVATE_PER_USER_HOUR, PRIVATE_COOLDOWN, SECOND_AFTER
     MAX_AGE_SECONDS = cfg_int(cfg, "ANSWER_MAX_AGE", MAX_AGE_SECONDS, 600, 72 * 3600)
     MAX_PER_RUN = cfg_int(cfg, "ANSWER_MAX_PER_RUN", MAX_PER_RUN, 1, 20)
     USER_COOLDOWN = cfg_int(cfg, "ANSWER_USER_COOLDOWN", USER_COOLDOWN, 0, 86400)
     PER_USER_HOUR = cfg_int(cfg, "ANSWER_PER_USER_HOUR", PER_USER_HOUR, 1, 30)
     PER_HOUR = cfg_int(cfg, "ANSWER_PER_HOUR", PER_HOUR, 1, 100)
     MAX_TOKENS = cfg_int(cfg, "ANSWER_MAX_TOKENS", MAX_TOKENS, 200, 16000)
+    PRIVATE_PER_USER_HOUR = cfg_int(cfg, "ANSWER_PRIVATE_PER_USER_HOUR", PRIVATE_PER_USER_HOUR, 1, 60)
+    PRIVATE_COOLDOWN = cfg_int(cfg, "ANSWER_PRIVATE_COOLDOWN", PRIVATE_COOLDOWN, 0, 3600)
+    SECOND_AFTER = cfg_int(cfg, "ANSWER_SECOND_AFTER", SECOND_AFTER, 5, 110)
+    for kind in WAITS:
+        WAITS[kind] = cfg_int(cfg, "ANSWER_WAIT_%s" % kind.upper(), WAITS[kind], 0, 3600)
     st = load_state()
 
     if "--status" in sys.argv:
         print("  mode        : %s" % cfg.get("ANSWER_MODE", "shadow"))
-        print("  models      : %s" % " then ".join(models_for(cfg)))
+        print("  models      : %s (the next one joins after %d s)" % (" then ".join(models_for(cfg)), SECOND_AFTER))
+        print("  waits       : private %(private)d s, to the bot %(direct)d s, group %(group)d s" % WAITS)
         print("  spool       : %d message(s)" % len(read_spool()))
         print("  handled     : %d" % len(st["handled"]))
+        print("  tried again : %d without an answer, %d report(s) not filed yet"
+              % (sum(1 for m in st["failed"] if m not in st["handled"]), len(st["unfiled"])))
         print("  answered    : %d posted, %d held" % (st["answered"], st["held"]))
         print("  last run    : %s" % (time.strftime("%Y-%m-%d %H:%M:%SZ",
               time.gmtime(st["last_run"])) if st["last_run"] else "never"))
@@ -1713,433 +2435,114 @@ def main():
 
     try:
         with open(PROMPT, encoding="utf-8") as fh:
-            system = fh.read()
+            prompt = fh.read()
     except OSError as e:
         sys.exit("cannot read the prompt at %s: %s" % (PROMPT, e))
-
-    # LIVE FACTS. Read-only, public sources only -- see pcoin-facts. This is
-    # what stops the bot answering out of a prompt that went stale: every
-    # setting an admin can change from a web page is read at answer time
-    # instead of remembered.
-    #
-    # A failure here is NOT fatal, and must not be: the bot can still answer
-    # the many questions that are not about a number, and pcoin-facts prints
-    # its own UNREADABLE lines, which tell the model to decline rather than
-    # guess. What a failure DOES do is leave LIVE_RATES empty, so no rate can
-    # be quoted at all -- silence about a price beats a stale price.
-    try:
-        facts = subprocess.run(["/usr/local/bin/pcoin-facts"],
-                               capture_output=True, text=True, timeout=45)
-        if facts.stdout.strip():
-            system = system + NL + NL + facts.stdout.strip()
-        LIVE_AMOUNTS.extend(float(v.replace(",", "")) for v in
-                            re.findall(r"\$\s?(\d[\d,]*(?:\.\d+)?)", facts.stdout))
-        blob = subprocess.run(["/usr/local/bin/pcoin-facts", "--json"],
-                              capture_output=True, text=True, timeout=45)
-        parsed = json.loads(blob.stdout)
-        d = parsed.get("data", {})
-        global LAST_BLOCK
-        LAST_BLOCK = (parsed.get("derived") or {}).get("last_block")
-        x = d.get("exchange") or {}
-        stx = x.get("stats") or {}
-        la = d.get("ladder") or {}
-        # THE PCN INDEX (since 2026-09-25 the PCN price). Quotable only when
-        # price.pc.am says it is fresh and priced -- the same test pcoin-facts
-        # applies before printing it. While the index is IN USE but unknown,
-        # the credit rate and the market price are not quotable either: the
-        # rails hold and the market is closed, and a remembered number is the
-        # thing this list exists to stop.
-        #
-        # Taken from pcoin-facts' OWN reading (derived.price), not re-parsed
-        # here: price.pc.am's body changes shape (owner, 2026-09-25: "simplify
-        # the price.pc.am json response") and two parsers of one body is how
-        # the facts and this list come to disagree. The old parser, fed the
-        # minimal body, found no `index` block, read that as "not in use", and
-        # would have allowed a STALE credit rate. A pcoin-facts too old to
-        # publish derived.price gives no price rates at all -- silence, never a
-        # guess.
-        pv = (parsed.get("derived") or {}).get("price") or {}
-        priced = pv.get("quotable") is True
-        ix_ok = pv.get("ix_ok") is True
-        for v in ((pv.get("credit") if priced else None),
-                  (pv.get("sell") if priced else None),
-                  ((pv.get("index") or {}).get("usd") if ix_ok else None), pv.get("floor"),
-                  pv.get("pool_spot"), pv.get("pool_median"),
-                  stx.get("bestBidUsd"), stx.get("bestAskUsd"),
-                  stx.get("lastPriceUsd"), stx.get("highUsd"), stx.get("lowUsd"),
-                  (la.get("marginalPrice") if priced else None)):
-            try:
-                if v is not None:
-                    LIVE_RATES.append(float(v))
-            except (TypeError, ValueError):
-                pass
-        print("live facts: %d chars, %d quotable rates%s"
-            % (len(facts.stdout), len(LIVE_RATES),
-               "" if facts.returncode == 0 else " (some sources unreadable)"))
-    except Exception as e:
-        print("live facts UNAVAILABLE (%s) -- no rate may be quoted this run"
-            % type(e).__name__)
 
     tg = conf(ALERT_CONF).get("TELEGRAM_TOKEN", "")
     if live and not tg:
         sys.exit("ANSWER_MODE=live but there is no TELEGRAM_TOKEN -- refusing to pretend")
 
-    now = time.time()
-    all_spool = read_spool()
-    rows = [r for r in all_spool
-            if str(r.get("message_id")) not in st["handled"]
-            and now - float(r.get("date", 0)) <= MAX_AGE_SECONDS]
-    # Oldest first: a conversation answered out of order reads as nonsense.
-    rows.sort(key=lambda r: r.get("date", 0))
+    lock = True if DRY else only_one()
+    if lock is None:
+        print("  another run is at it; leaving it to that one")
+        return 0
+    st = load_state()                           # again: the other run may just have ended
 
-    if not rows:
-        st["last_run"] = int(now)
+    started, facts, typing = time.monotonic(), LiveFacts(), {}
+    seen, asked, looked_at = set(), 0, 0        # seen: looked at in this run
+    while True:
+        now = time.time()
+        spool = read_spool()
+        talks = {}                              # (person, chat) -> their open messages, oldest first
+        for r in sorted(spool, key=lambda r: r.get("date", 0)):
+            mid = str(r.get("message_id"))
+            if mid in st["handled"] or now - float(r.get("date", 0)) > MAX_AGE_SECONDS:
+                continue
+            if not askable_text(r):
+                st["handled"][mid] = int(now)
+                if is_private(r):
+                    act(action="no-answer", message_id=mid, who=r.get("from") or "someone", where="private",
+                        reason="nothing in it that can be read")
+                continue
+            talk = talks.setdefault((str(r.get("from_id") or "?"), str(r.get("chat"))), [])
+            # The spool deliberately holds duplicates: the watchers read a batch again when
+            # its relay failed. "Duplicates are cheap, a lost bug report is not."
+            if all(str(x.get("message_id")) != mid for x in talk):
+                talk.append(r)
+        # Nothing to do for somebody whose LAST line was looked at in this run or waits for
+        # its next try. A new line opens the talk again, with everything that is still open.
+        talks = {who: t for who, t in talks.items()
+                 if str(t[-1].get("message_id")) not in seen and not resting(st, t[-1], now)}
+        if not talks:
+            break
+        # Messages that wait for a limit to clear are looked at on every run, for up to an
+        # hour. They need no facts and nobody sees the bot "typing" until it is their turn.
+        fresh = [t[-1] for t in talks.values() if str(t[-1].get("message_id")) not in st["deferred"]]
+        if fresh:
+            facts.start()                       # while we wait for the next line
+        for r in fresh:
+            if live and is_private(r) and r["chat"] not in typing:
+                typing[r["chat"]] = Typing(tg, r["chat"][5:])
+        # Somebody alone with the bot comes before the group; then the oldest first,
+        # because a conversation answered out of order reads as nonsense. What failed
+        # before comes after everything else.
+        ready = sorted((t for t in talks.values() if settled_in(new_lines(st, t), now) <= 0),
+                       key=lambda t: (str(t[-1].get("message_id")) in st["failed"],
+                                      not is_private(t[0]), t[0].get("date", 0)))
+        if os.path.exists(DISABLED):
+            print("  switched off on the admin page; stopping here")
+            break
+        if asked >= MAX_PER_RUN or time.monotonic() - started > RUN_SECONDS:
+            print("  enough for one run; the next start goes on")
+            break
+        if not ready:
+            time.sleep(min(1.0, max(0.05, min(settled_in(new_lines(st, t), now) for t in talks.values()))))
+            continue
+        # One question, then look again: a private one must not wait behind the whole group.
+        # The lines before it are settled in the same step. One step for each line would
+        # start the wait anew for whoever goes on typing.
+        talk = ready[0]
+        everyone = {str(x.get("message_id")): x for t in talks.values() for x in t}
+        for row in talk:
+            mid = str(row.get("message_id"))
+            seen.add(mid)
+            looked_at += 1
+            if needs_an_answer(st, row, talk, everyone, now):
+                asked += 1
+                block = facts.get()
+                why = answer_one(cfg, st, row, prompt + (NL + NL + block if block else ""), live, tg, spool)
+                if mid not in st["handled"]:
+                    seen.discard(mid)           # from here on its pause decides, not this run
+                    it_failed(st, row, why, live)
+                break
+        if row is talk[-1] and row.get("chat") in typing:
+            typing.pop(row["chat"]).stop()
         if not DRY:
             save_state(st)
-        print("  nothing to answer")
-        return 0
+    for t in typing.values():
+        t.stop()
 
-    # For the per-user cap below: each person's NEWEST still-unhandled message.
-    # rows is oldest-first, so the last write per user wins.
-    newest_pending = {}
-    for r in rows:
-        newest_pending[str(r.get("from_id") or "?")] = str(r.get("message_id"))
+    now = time.time()
+    if st["unfiled"] and not DRY and now - st["unfiled_at"] > 300:
+        st["unfiled_at"] = int(now)             # last, because a panel that hangs must hold up nobody
+        if file_reports(cfg, st["unfiled"]) is not False:
+            st["unfiled"] = []
 
-    # ONE REPLY PER BURST. People type a question as several short messages --
-    # on 2026-09-28 one member sent five in two minutes ("I tune Xeon...",
-    # "...drops...", "Can you add...", "Cause...", "What if I want cpu2"). Each
-    # was drafted separately, minutes apart, and the later drafts repeated a
-    # reply that had already been posted: own_replies() only shows replies
-    # published BEFORE a message, and a reply to the burst lands after all of it.
-    # So: a message followed within BURST_SECONDS by another askable message from
-    # the same person is merged into that later one, whose thread context already
-    # holds it. Only the last message of a burst is answered.
-    later_from_same = {}
-    for r in rows:
-        if askable_text(r):
-            later_from_same.setdefault(str(r.get("from_id") or "?"), []).append(
-                (int(r.get("date") or 0), str(r.get("message_id"))))
-    covered = published_replies_by_target()
-    spool_by_mid = {str(x.get("message_id")): x for x in rows}
-
-    reports, posted = [], 0
-    for r in rows:
-        mid = str(r.get("message_id"))
-        uid = str(r.get("from_id") or "?")
-        text = askable_text(r)
-        author = r.get("from") or "someone"
-        if not text:
-            st["handled"][mid] = int(now)
-            continue
-        if mid in st["handled"]:
-            continue
-        d = int(r.get("date") or 0)
-        def later(t, m):
-            # Same second: the higher message id is the later one.
-            if t != d:
-                return t > d
-            return m.isdigit() and mid.isdigit() and int(m) > int(mid)
-        nxt = [m for (t, m) in later_from_same.get(uid, [])
-               if m != mid and m not in st["handled"] and t - d <= BURST_SECONDS and later(t, m)]
-        if nxt:
-            st["handled"][mid] = int(now)
-            act(action="merged", message_id=mid, who=author, asked=text[:300],
-                reason="part of a burst; answered with the later message %s" % nxt[-1])
-            print("  merged %s into %s (same person, within %d s)" % (mid, nxt[-1], BURST_SECONDS))
-            continue
-        # ALREADY ANSWERED IN THE GROUP. A reply published AFTER this message,
-        # to this message itself or drafted AFTER this message for a later
-        # message of the same person's burst, has answered it.
-        hit = already_answered_by(mid, uid, d, covered, spool_by_mid)
-        if hit:
-            st["handled"][mid] = int(now)
-            act(action="already-answered", message_id=mid, who=author, asked=text[:300],
-                reason="a reply to %s (same person, same burst) was already posted" % hit)
-            print("  %s already answered by the reply to %s" % (mid, hit))
-            continue
-        # RE-CHECK INSIDE THE LOOP. group-watch re-reads a batch whose relay
-        # failed, so the spool deliberately holds duplicates -- "duplicates are
-        # cheap, a lost bug report is not". The filter that built `rows` ran
-        # once, before any of this, so without this second check the same
-        # message_id is processed twice in one pass. Not theoretical: message
-        # 104 was HELD as low-confidence and then ANSWERED from its own
-        # duplicate, seconds apart, in the same run.
-        if mid in st["handled"]:
-            continue
-        if posted >= MAX_PER_RUN:
-            break                                   # the rest wait for the next run
-        if now - float(st["last_user_answer"].get(uid, 0)) < USER_COOLDOWN:
-            continue                                # not marked handled: try again later
-
-        # --- sliding windows ------------------------------------------------
-        st["all_window"] = [t for t in st.get("all_window", []) if now - t < WINDOW]
-        uw = [t for t in (st.get("user_window", {}).get(uid) or []) if now - t < WINDOW]
-        st.setdefault("user_window", {})[uid] = uw
-
-        if len(st["all_window"]) >= PER_HOUR:
-            # NOT marked handled. A quiet person who asked during somebody
-            # else's flood did nothing wrong and must still get an answer once
-            # the window clears -- otherwise one spammer silences the group,
-            # which is worse than the spam.
-            print("  global cap reached (%d/h) -- %s left for later" % (PER_HOUR, mid))
-            continue
-
-        if len(uw) >= PER_USER_HOUR:
-            # DEFER. DO NOT DISCARD.
-            #
-            # This used to mark the message handled, which threw the question
-            # away for good -- not answered, not retried once the window
-            # cleared, not filed for anybody. On 2026-09-16 a member asked
-            # "What if i sell token worth 9$ then how i get the withdraw" and
-            # got nothing. That question needed answering BEFORE he sold,
-            # because the minimum withdrawal is $30 and $9 cannot be withdrawn
-            # at all. From his side the bot replied twice and then ignored him,
-            # and nothing anywhere said a question had been dropped.
-            #
-            # The cap itself is right: it stops one person monopolising the bot.
-            # What was wrong was what it did with the message it refused. The
-            # window is an hour (WINDOW) and the spool holds six (MAX_AGE_
-            # SECONDS), so holding costs nothing and the question gets answered
-            # late instead of never.
-            #
-            # Only that person's NEWEST pending question is held. Otherwise a
-            # flood would arrive in full an hour later, which is the exact
-            # failure the original marking was written to prevent -- so keep
-            # both properties rather than trading one for the other.
-            if newest_pending.get(uid) not in (None, mid):
-                st["handled"][mid] = int(now)
-                act(action="superseded", message_id=mid, who=author,
-                    asked=text[:300],
-                    reason="over the per-user cap (%d/h) and followed by a newer "
-                           "question from the same person" % PER_USER_HOUR)
-                print("  superseded %s (%s: over the cap, newer question pending)"
-                      % (mid, author))
-            else:
-                act(action="deferred", message_id=mid, who=author,
-                    asked=text[:300],
-                    reason="%s has had %d answers this hour; holding until the "
-                           "window clears" % (author, len(uw)))
-                print("  per-user cap (%d/h) -- %s HELD for later, not dropped"
-                      % (PER_USER_HOUR, mid))
-            continue
-
-        # Fetched ONCE per message: the fallback model must be shown the same
-        # picture as the first, and re-downloading per attempt would also mean a
-        # flaky link changing the answer between models. Also checks reply_to
-        # and earlier messages in the same user's burst so a screenshot posted
-        # right before a text question (e.g. "Is this the exchange") is shown.
-        image = None
-        img_row = image_source_row(r, all_spool)
-        if img_row is not None:
-            try:
-                image = fetch_image(img_row, cfg)
-            except Exception as e:                       # never let a picture stop a reply
-                print("  image not fetched (%s)" % type(e).__name__, file=sys.stderr)
-            print("  image: %s%s" % (
-                "%s, %d KB" % (image[0], len(image[1]) * 3 // 4096)
-                if image else "could not be shown",
-                "" if img_row is r else " (from %s in burst)" % img_row.get("message_id")))
-        r["_has_context_image"] = img_row is not None
-        r["_image"] = bool(image)
-
-        try:
-            out, used_model = ask_model_with_fallback(cfg, system, with_context(r, text), author, image=image)
-        except Exception as e:
-            # A RuntimeError we raised says something useful and carries no URL. A
-            # transport error can carry the request URL, and the URL carries the
-            # key -- those stay reported by TYPE only.
-            detail = str(e) if isinstance(e, (RuntimeError, ValueError)) else type(e).__name__
-            print("  model failed on %s: %s" % (mid, detail), file=sys.stderr)
-            continue                                # NOT handled -- a failure resolves nothing
-
-        if out.get("listing_offer") is True and str(r.get("from_id")) not in OWNER_IDS:
-            if not report_listing_offer(tg, r, author, text, used_model):
-                continue        # nobody has been told, so it is not done: retry next run
-            act(action="listing-offer-reported", message_id=mid, who=author,
-                asked=text[:300], model=used_model)
-            st["handled"][mid] = int(now)
-            print("  listing offer %s reported, message left in place" % mid)
-            continue
-
-        if out.get("spam") is True and str(r.get("from_id")) not in OWNER_IDS:
-            if str(r.get("chat") or "").startswith("tgdm:"):
-                act(action="ignored-dm-spam", message_id=mid, who=author,
-                    asked=text[:300], model=used_model)
-                st["handled"][mid] = int(now)
-                print("  private DM spam %s ignored (cannot delete in 1:1 DM)" % mid)
-                continue
-            ok_removed = remove_advert(tg, r, author, text, used_model)
-            if ok_removed is None:
-                continue        # the report did not go out, so nothing was deleted: retry next run
-            act(action="removed-advert" if ok_removed else "advert-not-removed",
-                message_id=mid, who=author, asked=text[:300], model=used_model)
-            st["handled"][mid] = int(now)
-            print("  advert %s %s" % (mid, "removed" if ok_removed else "NOT removed"))
-            continue
-
-        # The model is asked for a string and an object here. What it sends is
-        # its own affair, and a wrong type must not end the run (see guard below).
-        answer = out.get("answer")
-        answer = (answer.strip() or None) if isinstance(answer, str) else None
-        conf_level = str(out.get("confidence") or "low").lower()
-        needs_review = bool(out.get("needs_review"))
-        review_reason = out.get("review_reason") or None
-        rep = out.get("report") or None
-        if rep is not None and not isinstance(rep, dict):
-            rep = {"kind": "question", "summary": str(rep)[:300]}
-
-        # A CHAIN PROBLEM IS CHECKED, AND FILED AS A BUG WITH THE MEASUREMENT.
-        # 2026-09-24: 2 h 19 min without a block, a user asked twice, and the
-        # reply was generic. When somebody raises the chain during a gap that
-        # pcoin-facts has MEASURED as long or a stall, the report goes to the
-        # admin as a bug with the numbers in it -- whatever the model decided --
-        # so the owner sees a confirmed problem, not an ordinary question.
-        chain_note = ""
-        if LAST_BLOCK and LAST_BLOCK.get("state") in ("long", "stalled") and CHAIN_WORDS.search(text or ""):
-            age = round(LAST_BLOCK.get("age_min") or 0)
-            rep = {"kind": "bug",
-                   "summary": "CHAIN %s -- confirmed by live check: no block since height %s, %d min ago (user report)"
-                              % (LAST_BLOCK["state"].upper(), LAST_BLOCK.get("height"), age)}
-            chain_note = ("LIVE CHECK when this was read: last block %s at %s UTC, %d minutes earlier; "
-                          "pool node height %s (%s).\n\n"
-                          % (LAST_BLOCK.get("height"),
-                             time.strftime("%H:%M", time.gmtime(LAST_BLOCK.get("time") or 0)), age,
-                             LAST_BLOCK.get("pool_height"),
-                             "agrees" if LAST_BLOCK.get("agree") is True
-                             else "DIFFERS" if LAST_BLOCK.get("agree") is False else "unreadable"))
-
-        held_why = None
-        if answer:
-            try:
-                held_why = guard(answer)
-            except Exception as e:
-                # Unchecked is not "passed". And without this one odd draft would
-                # end the run before the state is saved, every run, for hours.
-                held_why = "the check itself failed (%s) -- a person has to read it" % type(e).__name__
-            if not held_why and not live:
-                held_why = "shadow mode — nothing is posted yet"
-
-        send_failed = False
-        if answer and not held_why:
-            dest = dest_for(r.get("chat"))
-            reasons = hold_reasons(text, answer, conf_level, rep, r, recent_thread(r),
-                                   needs_review=needs_review, review_reason=review_reason)
-            if dest is None:
-                # Relayed from a chat this bot is not allowed to answer. Say so
-                # loudly rather than silently dropping it: it means the poller
-                # and this script disagree about which chats exist.
-                held_why = ("it arrived from a chat this bot has no destination for "
-                            "(chat %s) -- NOT answered" % r.get("chat"))
-                st["held"] += 1
-                print("  held %s: %s" % (mid, held_why), file=sys.stderr)
-            elif reply(tg, r.get("message_id"), answer, dest, hold=reasons):
-                act(action="queued-for-approval", message_id=mid, who=author,
-                    asked=text[:300], answer=answer[:600],
-                    model=used_model, confidence=conf_level,
-                    hold="; ".join(reasons) or None)
-                posted += 1
-                # QUEUED, not answered. At this moment the words are in the
-                # approval queue and may never be published. `answered` is left
-                # for what the gate actually publishes; conflating the two would
-                # make the panel claim the group was answered when it was not.
-                st["queued"] = st.get("queued", 0) + 1
-                # The cooldown DOES advance: it exists to stop the bot replying
-                # to one person over and over, and a queued draft has already
-                # used that person's turn.
-                st["last_user_answer"][uid] = int(now)
-                st.setdefault("user_window", {}).setdefault(uid, []).append(int(now))
-                st.setdefault("all_window", []).append(int(now))
-                print("  queued %s for approval" % mid)
-            else:
-                # A send failure here is almost never a blip -- it is the bot not
-                # being allowed to post in the group. That was visible only in a
-                # journal nobody reads, which is the exact shape of failure this
-                # estate keeps getting caught by. File it so it shows on the panel,
-                # AND keep retrying: the ingest route dedupes on the report id, so
-                # re-filing the same one every run costs nothing.
-                send_failed = True
-                held_why = ("the reply could NOT be queued for approval -- check that "
-                            "/usr/local/bin/pcoin-approve exists and that the approval "
-                            "queue is readable. NOTHING was posted")
-                st["held"] += 1
-                print("  send failed for %s -- filed, left unhandled for retry" % mid,
-                      file=sys.stderr)
-        elif answer:
-            act(action="held", message_id=mid, who=author, asked=text[:300],
-                answer=answer[:600], model=used_model, confidence=conf_level,
-                reason=held_why)
-            st["held"] += 1
-            print("  held %s: %s" % (mid, held_why))
-
-        # File whenever the model asked for it, AND whenever a draft was held --
-        # ALSO file whenever something was actually POSTED. Not optional:
-        # without it, an answer the model saw no reason to flag went into a
-        # public group with no record anywhere of what it said, and the bot
-        # could not be audited afterwards. Two answers went out that way
-        # before this line existed.
-        # a held answer is precisely the case a person needs to see.
-        if rep or held_why or (answer and not held_why):
-            # Say plainly, in the record itself, whether this went out. The
-            # operator reading /user-reports needs to tell an answer that was
-            # POSTED from a draft that was held.
-            # It says QUEUED because that is what happened. It is not in the
-            # group yet and may never be; /approvals is where its fate is.
-            posted_note = ("QUEUED FOR YOUR APPROVAL -- not yet public\n\n"
-                           if (answer and not held_why) else "")
-            detail = chain_note + posted_note + "They said:\n" + text[:1500]
-            if answer:
-                detail += ("\n\nDraft reply (%s):\n%s"
-                           % ("QUEUED for approval" if not held_why
-                              else "NOT queued — " + held_why, answer[:1500]))
-            reports.append({
-                "id": "tg-%s" % mid,
-                "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(r.get("date", now))),
-                "kind": "bug" if send_failed else ((rep or {}).get("kind") or "question"),
-                "summary": ((rep or {}).get("summary")
-                            or (text[:120] + ("…" if len(text) > 120 else ""))),
-                "detail": detail,
-                "from": author,
-                "link": ("https://discord.com/channels/1547398066313891890/%s/%s"
-                         % (str(r.get("chat")).split(":", 1)[1], mid)
-                         if str(r.get("chat") or "").startswith("discord:")
-                         else ("tg://user?id=%s" % str(r.get("chat")).split(":", 1)[1]
-                               if str(r.get("chat") or "").startswith("tgdm:")
-                               else "https://t.me/PCoinPCNChat/%s" % mid)),
-                # QUEUED, not answered. This said `answered: True` the moment a
-                # draft was handed to the approval gate -- but a queued draft can
-                # still be cancelled, and one already had been, so the panel was
-                # claiming a group question had been answered when nothing had
-                # been posted. Same error as the counter this file already fixed:
-                # an unresolved outcome recorded as a resolved one.
-                #
-                # `answered` now means what it says. Whether the queued draft
-                # ever reached the group is a fact the approval queue owns, and
-                # it is on /approvals.
-                "answered": False,
-                "queued_for_approval": bool(answer and not held_why),
-                "model": used_model,
-            })
-
-        # A message whose reply could not be sent stays unhandled, so the next
-        # run tries again until it ages out of the window.
-        if not send_failed:
-            st["handled"][mid] = int(now)
-
-    # Keep the handled map from growing without bound: a week is far longer than
+    # Keep the maps from growing without bound: a week is far longer than
     # MAX_AGE_SECONDS, so nothing can be re-answered because it was forgotten.
-    cutoff = now - 7 * 86400
-    st["handled"] = {k: v for k, v in st["handled"].items() if v >= cutoff}
+    for name in ("handled", "deferred", "last_user_answer"):
+        st[name] = {k: v for k, v in st[name].items() if v >= now - 7 * 86400}
+    st["merged"] = {k: v for k, v in st["merged"].items() if k in st["handled"]}
+    st["failed"] = {k: v for k, v in st["failed"].items() if k not in st["handled"] and v[1] >= now - 7 * 86400}
+    st["user_window"] = {k: v for k, v in st["user_window"].items() if v and now - v[-1] < WINDOW}
     st["last_run"] = int(now)
-
     if DRY:
-        print(json.dumps(reports, indent=2)[:4000])
-        print("\n  DRY RUN: %d would be posted, %d filed, nothing saved" % (posted, len(reports)))
+        print("  DRY RUN: %d message(s) looked at, %d put to a model, nothing saved" % (looked_at, asked))
         return 0
-
-    file_reports(cfg, reports)
     save_state(st)
-    print("  %d message(s) considered, %d posted, %d filed (mode=%s)"
-          % (len(rows), posted, len(reports), mode))
+    print("  %d message(s) looked at, %d put to a model (mode=%s)" % (looked_at, asked, mode)
+          if looked_at else "  nothing to answer")
     return 0
 
 

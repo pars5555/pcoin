@@ -379,6 +379,11 @@ def send(token, chat, text, notice=None):
 # TimeoutStartSec so systemd never kills a healthy wait.
 POLL_SECONDS = int(os.environ.get("GROUP_WATCH_POLL_SECONDS", "20"))
 
+# How long one start keeps listening. It used to read one batch and stop, and the
+# timer started it again 25 seconds after its last start: whoever wrote in that gap
+# waited for it, and a chat with the bot is one gap after the other (2026-12-24).
+LISTEN_SECONDS = int(os.environ.get("GROUP_WATCH_LISTEN_SECONDS", "60"))
+
 # How long the Telegram API must be unreachable before a failed poll is treated
 # as a fault rather than weather. The timer re-runs this every 25 s, so anything
 # shorter pages a human about a condition that fixes itself before they can read
@@ -456,10 +461,12 @@ def handle_callback(token, cb, tries=1):
         answer("not an approval button")
         return True          # permanent: nothing to retry
     parts = data.split(":")
-    if len(parts) != 3 or parts[2] not in ("c", "x"):
+    # c = publish it, x = do not, d = take back an answer that went out by itself.
+    decisions = {"c": "confirm", "x": "cancel", "d": "delete"}
+    if len(parts) != 3 or parts[2] not in decisions:
         answer("malformed button")
         return True          # permanent: nothing to retry
-    item_id, decision = parts[1], ("confirm" if parts[2] == "c" else "cancel")
+    item_id, decision = parts[1], decisions[parts[2]]
 
     if frm != APPROVE_OWNER:
         # These buttons only ever exist in a private DM to the owner, so this
@@ -482,8 +489,9 @@ def handle_callback(token, cb, tries=1):
     # "Will not be sent" rather than "nothing will be published": Cancel is also
     # the button for a post that may already be public (pcoin-approve, NEVER
     # TWICE), and there it means "do not send it again".
-    verdict = ("Confirmed - publishing now." if decision == "confirm"
-               else "Cancelled. It will not be sent.")
+    verdict = {"confirm": "Confirmed - publishing now.",
+               "cancel": "Cancelled. It will not be sent.",
+               "delete": "Deleting it now."}[decision]
     answer(verdict)
 
     def tell(msg):
@@ -497,7 +505,7 @@ def handle_callback(token, cb, tries=1):
         """Say so once at the start and once at the end, not on every run."""
         if tries >= PRESS_TRIES:
             tell("%s\nI tried %d times and stop here. The button still works: press it "
-                 "again.%s" % (why, PRESS_TRIES, "" if decision == "confirm" else
+                 "again.%s" % (why, PRESS_TRIES, "" if decision != "cancel" else
                                " Until then a post that publishes itself can still go out."))
         elif tries == 1:
             tell("%s\nI try it again by myself on the next runs." % why)
@@ -525,7 +533,12 @@ def handle_callback(token, cb, tries=1):
         except Exception:
             state = None
 
-        if state in ("published", "confirmed"):
+        if decision == "delete":
+            # The item is "published" either way, so its state says nothing here.
+            state = None
+            not_recorded("I could not record that press (%s). The answer is still there."
+                         % type(e).__name__)
+        elif state in ("published", "confirmed"):
             tell("Your %s DID register despite a %s -- the item is now '%s'. "
                  "Do NOT press again." % (decision, type(e).__name__, state))
         elif state == "cancelled":
@@ -567,7 +580,8 @@ def handle_callback(token, cb, tries=1):
         # The decision did NOT land. Do not drop the press: a read-only
         # filesystem, a locked queue or a full disk are all things that get
         # fixed, and when they are the owner should not have to press again.
-        not_recorded("That press was refused: %s\nNOTHING was published." % out)
+        not_recorded("That press was refused: %s\n%s" % (
+            out, "The answer is still there." if decision == "delete" else "NOTHING was published."))
         return False
 
     print("  approval %s: %s" % (item_id, decision))
@@ -581,13 +595,21 @@ def handle_callback(token, cb, tries=1):
     # another unit here would hold up every message queued behind this press, and
     # the gate publishing a moment later is fine. If the start fails the timer
     # still catches it, so this is an optimisation that cannot lose a message.
-    if decision == "confirm":
+    if decision in ("confirm", "delete"):
         try:
             subprocess.run(["systemctl", "start", "--no-block", "pcoin-approve.service"],
                            capture_output=True, timeout=15)
         except Exception as e:
             print("  could not kick the gate (%s); the timer will pick it up"
                   % type(e).__name__, file=sys.stderr)
+
+    if decision == "delete":
+        # The gate deletes the answer and writes the outcome into this message itself.
+        if "delete" not in out:
+            tell("I could not record that press (%s). The answer is still there." % (out or "no answer"))
+        elif "can be deleted" in out:
+            tell("There is nothing to delete: %s" % out)
+        return True
 
     # Replace the buttons with the outcome. Leaving a live Confirm button under a
     # decision already taken invites a second press days later against a queue
@@ -1040,6 +1062,20 @@ def clean(o):
 
 
 def main():
+    """Listen for about a minute. The timer starts the next run a few seconds later."""
+    listening = time.time()
+    while True:
+        if one_pass() is not True or DRY or time.time() - listening >= LISTEN_SECONDS:
+            return 0
+
+
+def one_pass():
+    """One request to Telegram and everything it brings. True when the next one may
+    follow at once.
+
+    Never True after a failure: Telegram out of reach, or an update that nobody
+    could be told about, would come straight back, without a pause, for a minute.
+    """
     c = conf()
     token = c.get("TELEGRAM_TOKEN")
     alert_to = c.get("ALERT_CHAT") or c.get("MARKET_CHAT")
@@ -1163,7 +1199,7 @@ def main():
         if not DRY:
             save_state(st)
         print("  nothing new")
-        return 0
+        return True
 
     def handle(u):
         """All of one update. True when it is dealt with; False when it has to be
@@ -1390,7 +1426,7 @@ def main():
                 "chat_id": str(APPROVE_OWNER), "text": "pcoin-group-watch is " + stuck}).get("ok"))
             save_state(st)
         sys.exit(stuck)
-    return 0
+    return not held and not st["presses"]
 
 
 if __name__ == "__main__":

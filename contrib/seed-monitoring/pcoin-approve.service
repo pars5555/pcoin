@@ -1,10 +1,18 @@
 [Unit]
-Description=PCoin approval gate: ask the owner, then publish only what he confirmed
+Description=PCoin approval gate: ask the owner, then publish only what may go out
 OnFailure=pcoin-alert@%n.service
 
 [Service]
 Type=oneshot
+EnvironmentFile=-/etc/pcoin/groups.conf
+# Order matters. Controls FIRST: a decision or an off switch recorded in the
+# panel must take effect before this tick does anything, or a message the owner
+# just cancelled could still be published by the same run that learns they
+# cancelled it. Report LAST, so the panel shows the state after the tick rather
+# than the state before it.
+ExecStartPre=/usr/local/bin/pcoin-approve controls
 ExecStart=/usr/local/bin/pcoin-approve tick
+ExecStartPost=/usr/local/bin/pcoin-approve report
 Nice=10
 MemoryMax=128M
 CPUQuota=20%

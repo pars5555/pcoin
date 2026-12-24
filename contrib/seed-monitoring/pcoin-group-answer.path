@@ -1,0 +1,13 @@
+[Unit]
+Description=PCoin -- answer a message the moment a watcher has written it down
+Documentation=https://github.com/pars5555/pcoin/blob/main/contrib/seed-monitoring/pcoin-group-answer
+
+[Path]
+# Written by pcoin-group-watch and pcoin-discord-watch. systemd does not look at the
+# file while the program runs; the program does that itself, and pcoin-group-answer.timer
+# catches what falls between the two.
+PathChanged=/var/lib/pcoin-group-watch/spool.jsonl
+Unit=pcoin-group-answer.service
+
+[Install]
+WantedBy=paths.target

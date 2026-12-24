@@ -1,14 +1,12 @@
 [Unit]
-Description=Run the PCoin approval gate every minute
+Description=Run the PCoin approval gate every 15 seconds
 
 [Timer]
 OnBootSec=2min
-OnUnitActiveSec=1min
-# One minute in both directions: the owner should not wait for a prompt after
-# something is queued, and a confirmed item should not sit unpublished. The
-# button press itself is carried by pcoin-group-watch, which runs on its own
-# one-minute timer, so worst case is about two minutes from press to publish.
-AccuracySec=10s
+# What waits for a decision or for its time is looked at four times a minute. A button
+# press and an answer of the bot do not wait for this: both start the gate themselves.
+OnUnitActiveSec=15s
+AccuracySec=1s
 
 [Install]
 WantedBy=timers.target

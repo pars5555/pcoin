@@ -1,0 +1,17 @@
+[Unit]
+Description=PCoin -- answer questions to the bot and in @PCoinPCNChat, file what needs a human
+Documentation=https://github.com/pars5555/pcoin/blob/main/contrib/seed-monitoring/pcoin-group-answer
+After=network-online.target
+Wants=network-online.target
+# A model outage does not end up here: the message stays open and the next run asks again.
+# This fires when the program itself breaks, and then nobody gets an answer.
+OnFailure=pcoin-alert@%n.service
+# It is started by every message, and five stickers in ten seconds are not a fault.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/pcoin/groups.conf
+ExecStart=/usr/local/bin/pcoin-group-answer
+# One run goes on for four minutes at most and then finishes the message it has.
+TimeoutStartSec=600

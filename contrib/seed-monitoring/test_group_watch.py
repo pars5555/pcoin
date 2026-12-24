@@ -155,11 +155,15 @@ class World:
             return types.SimpleNamespace(returncode=code, stdout="" if code else line + "\n", stderr=line if code else "")
         return types.SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    def run(self, *args, before=None, minutes=1):
-        """One run from the timer. Returns its exit code (a text means 1)."""
+    def run(self, *args, before=None, minutes=1, listen=0):
+        """One run from the timer. Returns its exit code (a text means 1).
+
+        `listen` is how many seconds it keeps listening; 0 is one request to Telegram.
+        Each request lets the clock run on by twenty seconds, as a real one may."""
         os.environ.update(GROUP_WATCH_STATE=self.path("state.json"), GROUP_WATCH_LOG=self.path("relay.log"),
                           GROUP_SPOOL=self.path("spool.jsonl"), GROUP_CHAT_ID=str(GROUP),
-                          GROUP_TEST_CHAT_ID=str(TEST), GROUP_WATCH_POLL_SECONDS="0")
+                          GROUP_TEST_CHAT_ID=str(TEST), GROUP_WATCH_POLL_SECONDS="0",
+                          GROUP_WATCH_LISTEN_SECONDS=str(listen))
         argv, sys.argv = sys.argv, ["pcoin-group-watch", *args]
         path = os.path.join(HERE, "pcoin-group-watch")
         loader = importlib.machinery.SourceFileLoader("group_watch", path)
@@ -172,7 +176,10 @@ class World:
                                        strftime=time.strftime, gmtime=time.gmtime)
         if before:
             before(m)
-        real, m.urllib.request.urlopen, out = m.urllib.request.urlopen, self.tg, io.StringIO()
+        def network(req, timeout=None):
+            self.now += 20 if listen and req.full_url.endswith("/getUpdates") else 0
+            return self.tg(req, timeout)
+        real, m.urllib.request.urlopen, out = m.urllib.request.urlopen, network, io.StringIO()
         try:
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
                 code = m.main()
@@ -454,6 +461,36 @@ def code_trips():
     check(w.state()["offset"] == 1000 and not w.rows("skipped.jsonl"), "nobody could be told: it is read again")
 
 
+def listens_for_a_minute():
+    """One start takes what comes while it is busy; a failure ends it."""
+    def polls(w):
+        return [int(f["offset"]) for m, f in w.tg.done if m == "getUpdates"]
+    w = World()
+    w.tg.add(message=msg(11, "first"))
+
+    def and_then(method, f):
+        if method == "getUpdates" and len(polls(w)) == 1 and len(w.tg.updates) == 1:
+            w.tg.add(message=msg(12, "second"))
+    w.tg.fault = and_then
+    check(w.run(listen=60) == 0 and polls(w) == [1000, 1001, 1002], "three requests in a minute, each from where the last one ended (%s)" % polls(w))
+    check([r["text"] for r in w.rows("spool.jsonl")] == ["first", "second"] and len(w.tg.to(OPS)) == 2, "both messages arrive, once")
+    w = World()
+    w.tg.add(message=msg(11, "first"))
+    w.tg.fault = lambda method, f: "down" if method == "sendMessage" else None
+    check(w.run(listen=60) == 0 and polls(w) == [1000], "a message that nobody could be told about is not read again at once")
+    w = World()
+    w.gate = lambda item, decision: (1, LOCKED)
+    w.tg.add(callback_query=press("pa:ab12:c"))
+    w.run(listen=60)
+    check(len(w.decided) == 1, "nor is a press tried three times within the minute (%d)" % len(w.decided))
+    w = World()
+    w.tg.fault = lambda method, f: "down" if method == "getUpdates" else None
+    check(w.run(listen=60) == 0 and "staying quiet" in w.said, "Telegram out of reach: the run ends, the timer tries again")
+    w = World()
+    w.tg.fault = lambda method, f: (409, "Conflict") if method == "getUpdates" else None
+    check(w.run(listen=60) == 1, "a second reader of the same bot is still an error")
+
+
 def half_an_emoji():
     """Half of a surrogate pair cannot be written as UTF-8."""
     w = World()
@@ -557,6 +594,34 @@ def words_of_a_decision():
           "Cancel does not claim that nothing is public: it is also the button for a post that may be")
 
 
+def take_an_answer_back():
+    """The button under an answer that went out by itself."""
+    w = World()
+    w.gate = lambda item, decision: (0, "%s -> will be deleted" % item)
+    w.tg.add(callback_query=press("pa:ab12:d"))
+    w.run()
+    toast = [f["text"] for m, f in w.tg.done if m == "answerCallbackQuery"]
+    check(w.decided == [("ab12", "delete")] and toast == ["Deleting it now."], "the press reaches the gate")
+    check(not w.tg.to(OWNER) and not w.tg.count("editMessageText"), "the gate writes the outcome into that message, not the watcher")
+    w = World()
+    w.gate = lambda item, decision: (0, "%s is not an answer that can be deleted (awaiting)" % item)
+    w.tg.add(callback_query=press("pa:ab12:d"))
+    w.run()
+    check(len(w.tg.to(OWNER)) == 1 and "nothing to delete" in w.tg.to(OWNER)[0], "nothing to delete: the owner is told")
+    w = World()
+    w.gate = lambda item, decision: (1, LOCKED)
+    w.tg.add(callback_query=press("pa:ab12:d"))
+    for _ in range(5):
+        w.run()
+    said = w.tg.to(OWNER)
+    check(len(w.decided) == 3 and len(said) == 2 and all("still there" in t and "NOTHING was published" not in t for t in said),
+          "not recorded: three tries, and it says that the answer is still there")
+    w = World()
+    w.tg.add(callback_query=press("pa:ab12:d", uid=666))
+    w.run()
+    check(not w.decided, "nobody else can delete")
+
+
 def broken_state():
     """A damaged state file never stops the only poller."""
     for state in ({"offset": 1000, "seen": 0, "last_run": 0, "presses": [1, {"cb": 5}, None], "held": 7},
@@ -591,9 +656,9 @@ def looking_changes_nothing():
 
 for fn in (phishing_as_a_channel, question_as_a_channel, passed_over, foreign_automatic_copy, two_channels_are_two_senders,
            listed_pool, admin_list_unreadable, members_and_bots, command_with_a_question, crafted_lengths, html_refused, words_refused,
-           first_in_line, held_for_long, code_trips, half_an_emoji, not_deleted, press_survives_a_locked_queue,
-           press_that_never_works, two_presses_one_lock, presses_that_need_no_retry, words_of_a_decision, broken_state,
-           looking_changes_nothing):
+           first_in_line, held_for_long, code_trips, listens_for_a_minute, half_an_emoji, not_deleted,
+           press_survives_a_locked_queue, press_that_never_works, two_presses_one_lock, presses_that_need_no_retry,
+           words_of_a_decision, take_an_answer_back, broken_state, looking_changes_nothing):
     scenario(fn)
 
 shutil.rmtree(SCRATCH, ignore_errors=True)

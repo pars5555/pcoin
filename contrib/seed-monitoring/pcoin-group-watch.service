@@ -8,6 +8,7 @@ OnFailure=pcoin-alert@%n.service
 
 [Service]
 Type=oneshot
+EnvironmentFile=-/etc/pcoin/groups.conf
 ExecStart=/usr/local/bin/pcoin-group-watch
 
 # The local transcript lives in the STATE directory, not /var/log: under
@@ -18,9 +19,14 @@ ExecStart=/usr/local/bin/pcoin-group-watch
 Environment=GROUP_WATCH_LOG=/var/lib/pcoin-group-watch/relay.log
 Nice=10
 MemoryMax=128M
-TimeoutStartSec=180
+# It listens for about a minute; then one last batch has to be finished in time.
+TimeoutStartSec=240
 
-# Its own state directory, and nothing else writable.
+# Its own state directory, and nothing else writable -- except the queue of the
+# approval gate: a press on Confirm, Cancel or Delete is recorded there. Without
+# this line it failed with "Read-only file system". Not a second StateDirectory=,
+# because the directory belongs to the gate.
+ReadWritePaths=-/var/lib/pcoin-approve
 ProtectSystem=strict
 StateDirectory=pcoin-group-watch
 StateDirectoryMode=0750

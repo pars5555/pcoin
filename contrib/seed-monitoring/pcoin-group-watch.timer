@@ -1,12 +1,14 @@
 [Unit]
-Description=PCoin -- check the discussion group every minute
+Description=PCoin -- listen to the bot's messages and buttons, all the time
 
 [Timer]
-# A minute, not five. This is the path a bug report arrives on, and getUpdates
-# is cheap: one HTTP call that returns an empty list when nothing was said.
+# One run listens for about a minute (GROUP_WATCH_LISTEN_SECONDS) and holds a request
+# open meanwhile, so a message or a button is seen the moment it is sent. The next run
+# starts three seconds after it. Not less: a run that fails at once would be started five
+# times in ten seconds, and systemd then stops starting it at all.
 OnBootSec=90
-OnUnitActiveSec=60
-AccuracySec=15
+OnUnitInactiveSec=3s
+AccuracySec=1s
 Unit=pcoin-group-watch.service
 
 [Install]

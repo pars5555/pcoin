@@ -1,0 +1,12 @@
+[Unit]
+Description=PCoin -- look again for messages without an answer (pcoin-group-answer.path starts it at once)
+
+[Timer]
+OnBootSec=1min
+# For a message that came while a run was ending, for one whose model failed, and for
+# those that wait until a limit clears.
+OnUnitInactiveSec=30s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target
