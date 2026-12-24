@@ -12,6 +12,8 @@ import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { aiPage } from './ai.mjs';
 import { approvalsPage } from './approvals.mjs';
+import { settleReports, reportSettled, answeredReplies, reportsPage, saveReports } from './reports.mjs';
+import { needsYou } from './needs-you.mjs';
 import {
   pcoinbotPage, pcoinbotAction, aiPendingStatus, orderedModelsOf,
   parseGroupAnswerConfigForm, parseGroupAnswerPromptForm,
@@ -340,15 +342,39 @@ await check('every place the gate can publish to says on /approvals how far it r
   assert.match(cell('something-new'), /unknown reach/);
 });
 
+// ---- the page /user-reports ------------------------------------------------------------------------------------------
+
+await check('a question stays answered after its answer has left the log; one nobody dealt with stays open', () => {
+  const rows = ['11', '12', '13', '14', '15', 'tgdm:55:16'].map((id) => ({ id: `tg-${id}`, status: 'open', kind: 'question', summary: `q${id}`, answered: false, at: iso(90) }));
+  const log = [{ reply_to: '11', state: 'published' }, { reply_to: 12, state: 'cancelled' }, { reply_to: '12', state: 'cancelled' }, { reply_to: '13', state: 'cancelled' }, { reply_to: '13', state: 'awaiting' },
+    { reply_to: '14', state: 'failed' }, { reply_to: 'tgdm:55:16', state: 'published' }, { state: 'published' }, null];
+  assert.equal(settleReports(rows, log), 3);
+  assert.deepEqual(rows.map((r) => r.outcome), ['answered', 'declined', undefined, undefined, undefined, 'answered']);
+  assert.equal(settleReports(rows, log), 0, 'nothing is written twice');
+  const settled = () => rows.map((r) => reportSettled(r, new Set()));
+  assert.deepEqual(settled(), [true, true, false, false, false, true]);
+  // The answer written by hand in place of the cancelled one, then the one that was waiting; and never back.
+  assert.equal(settleReports(rows, [{ reply_to: '12', state: 'published' }, { reply_to: '13', state: 'published' }, { reply_to: '11', state: 'cancelled' }]), 2);
+  assert.deepEqual(settled(), [true, true, true, false, false, true]); assert.equal(rows[0].outcome, 'answered');
+  const mine = (list) => needsYou({ reports: rows, answeredIds: answeredReplies({ [HOST]: { items: list } }) }).find((i) => /user report/.test(i.title));
+  assert.match(mine([]).title, /^2 user reports unresolved/); assert.match(mine([{ reply_to: '15', state: 'published' }]).title, /^1 user report unresolved/);
+  const dir = mkdtempSync(join(tmpdir(), 'pcoin-reports-test-'));
+  try {
+    rows[1].outcome = 'declined'; rows[1].answered = false; saveReports(dir, rows);
+    const text = textOf(reportsPage(dir, '', false));
+    assert.match(text, /Needs an answer 2/); assert.equal((text.match(/looked at, no answer sent/g) || []).length, 1); assert.equal((text.match(/not answered/g) || []).length, 2);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 // ---- through the real server ---------------------------------------------------------------------------------------
 
 {
   const tmp = mkdtempSync(join(tmpdir(), 'pcoin-admin-ai-test-'));
   const port = 18795 + Math.floor(Math.random() * 1000);
-  const tok = 'test-ingest-token-0123456789abcdef';
+  const tok = 'test-ingest-token-0123456789abcdef', botTok = 'test-group-bot-token-0123456789';
   const ingestFile = join(tmp, 'ingest.json');
   const credFile = join(tmp, 'auth.json');
-  writeFileSync(ingestFile, JSON.stringify({ tokens: { [HOST]: tok } }));      // a token speaks for the host it is named after
+  writeFileSync(ingestFile, JSON.stringify({ tokens: { [HOST]: tok, 'group-bot': botTok } }));      // a token speaks for the host it is named after
   // Seed test credential file directly (auth.mjs reads ADMIN_CRED at import time)
   writeFileSync(credFile, JSON.stringify({ username: 'tester', ...hashPassword('test-password-12345') }));
 
@@ -366,8 +392,8 @@ await check('every place the gate can publish to says on /approvals how far it r
   let cookie = '';
   const get = (path, headers = {}) => fetch(base + path, { redirect: 'manual', headers: { cookie, ...headers } });
   const post = (path, fields, headers = {}) => fetch(base + path, { method: 'POST', redirect: 'manual', headers: { cookie, ...headers }, body: new URLSearchParams(fields) });
-  const host = async (path, body) => {
-    const r = await fetch(base + path, { method: 'POST', headers: { authorization: `Bearer ${tok}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const host = async (path, body, token = tok) => {
+    const r = await fetch(base + path, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
     const text = await r.text();
     assert.equal(r.status, 200, text);
     return text;
@@ -389,6 +415,15 @@ await check('every place the gate can publish to says on /approvals how far it r
       await host('/ingest/ai', { host: HOST, hostname: 'test-host', agents: [agent({ prompt: bigPrompt, speed: SPEED })] });
       const stored = JSON.parse(readFileSync(join(tmp, 'ai.json'), 'utf8'))[HOST].agents[0];
       assert.equal(stored.prompt, bigPrompt); assert.deepEqual(stored.speed, SPEED); assert.equal(stored.settings.wait_group, 900);
+    });
+    await check('the gate reports its queue: what became of a question is written into its report', async () => {
+      const at = (id) => JSON.parse(readFileSync(join(tmp, 'reports.json'), 'utf8')).find((r) => r.id === id);
+      await host('/ingest/reports', { reports: ['tg-1', 'tg-2'].map((id) => ({ id, kind: 'question', summary: 'q', detail: 'They said: q' })) }, botTok);
+      const queue = (items) => host('/ingest/approvals', { host: HOST, items, dests: {} });
+      assert.match(await queue([{ id: 'a', reply_to: '1', state: 'awaiting' }]), /stored 1/); assert.equal(at('tg-1').outcome, undefined);
+      await queue([{ id: 'a', reply_to: '1', state: 'published' }, { id: 'b', reply_to: '2', state: 'cancelled' }]);
+      await queue([]);
+      assert.deepEqual([at('tg-1').answered, at('tg-1').outcome, at('tg-2').answered, at('tg-2').outcome], [true, 'answered', false, 'declined']);
     });
     await check('without signing in: no page, no script, no status, no button', async () => {
       for (const path of ['/pcoinbot', '/ai', '/pcoinbot.js', '/model-picker.js', '/pcoinbot/status', '/ai/status']) {

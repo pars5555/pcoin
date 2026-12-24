@@ -52,7 +52,7 @@ import { transferRoute } from './transfer.mjs';
 import { exchangeSection, exchangeCall } from './exchange.mjs';
 import { needsYou, needsYouCard } from './needs-you.mjs';
 import { programsPage, programsData, programsAction } from './programs.mjs';
-import { reportsPage, loadReports, saveReports, answeredReplies } from './reports.mjs';
+import { reportsPage, loadReports, saveReports, answeredReplies, settleReports } from './reports.mjs';
 import { contactsPage, loadContacts, saveContacts, mergeContacts, applyContactAction } from './contacts.mjs';
 import { cachedVerdicts, verdictCell, vtKey } from './virustotal.mjs';
 import { CONFIRM_CSS, CONFIRM_JS } from './confirm-modal.mjs';
@@ -759,6 +759,8 @@ async function handle(req, res) {
         dests: payload.dests && typeof payload.dests === 'object' ? payload.dests : {},
       };
       writeFileSync(APPR, JSON.stringify(all, null, 2));
+      const reports = loadReports(DATA);
+      if (settleReports(reports, all[host].items)) saveReports(DATA, reports);
       return ok(`stored ${all[host].items.length} approval item(s)`);
     }
 
