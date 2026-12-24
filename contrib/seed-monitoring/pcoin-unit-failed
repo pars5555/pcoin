@@ -338,6 +338,10 @@ case "${UNIT%.service}" in
         NAME="Key vault audit"
         WHAT="checks that every payment rail's keys are backed up in the vault, and that the sealed pack of secrets and runbooks there is not old"
         IMPACT_BROKE="no -- only the audit is missing." ;;
+    pcoin-vault-copies)
+        NAME="Vault copies"
+        WHAT="brings one encrypted copy a day of every PCoin database to the vault servers and checks that none is missing"
+        IMPACT_BROKE="no -- the hourly backups are a separate thing. Only today's encrypted copies may be missing here." ;;
     pcoin-owner-actions)
         NAME="Needs-you digest"
         WHAT="collects everything waiting on you into one message"
