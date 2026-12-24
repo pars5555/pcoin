@@ -123,7 +123,7 @@ export function exchangeSection({ base, creds, actor, sendLogPath = null,
     const hq = r.json.lastBots?.result?.quotes ?? null;
     const usd6 = (m) => (m === null || m === undefined || !Number.isFinite(Number(m)) ? 'unknown' : `$${(Number(m) / 1e6).toFixed(6)}`);
     const WHY = {
-      people: 'by the average', index: 'by the PCN index: nobody offers PCN',
+      people: 'by the average', index: 'by the PCN index: nobody offers PCN', kept: 'the last price: all cheap offers are bought up',
       limit_paid: 'at the limit: 10% above what our bots paid on average in 30 days', limit_own_bid: 'at the limit: 5% above our own bid',
     };
     const quotesRow = !hq ? '' : `<tr><td>Prices now</td><td>buys at <b>${esc(usd6(hq.bidMicro))}</b> (${esc(WHY[hq.bidBy] ?? hq.bidBy)}) · sells at <b>${esc(usd6(hq.askMicro))}</b> (${esc(WHY[hq.askBy] ?? hq.askBy)}).
