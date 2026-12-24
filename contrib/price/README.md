@@ -1,9 +1,18 @@
 # price.pc.am — the one number everything agrees on
 
-PCN is not traded on any exchange, so there is no price to *discover* — only a
-price to **post**. This service posts it, and every PCN payment integration
-converts PCN to dollars with the number it publishes. Getting it wrong credits
-real customers the wrong amount of money.
+This service publishes the PCN price, and every PCN payment integration converts
+PCN to dollars with that number. Getting it wrong credits real customers the
+wrong amount of money.
+
+**Since 2026-09-25 the price is the PCN index** (`useIndex` = 1): the
+volume-weighted median of trades between users on exchange.pc.am. The exchange
+calculates it, and this service checks it once more before it passes it on
+(`INDEX_RULES` in `index-relay.mjs`). It moves only when new trades arrive, by
+at most 5% in 24 hours, and it has no floor and no ceiling.
+
+The curve (§2) and the walk towards the ladder (§3) are the older way to make
+the price. They are kept as the way back, `{"useIndex":0}`, and do nothing
+while the index is used. The buyback is closed at present.
 
 It is one file, `server.mjs`, with its whole state in a JSON file next to it.
 
@@ -17,7 +26,7 @@ It is one file, `server.mjs`, with its whole state in a JSON file next to it.
 
 | field | what it is | who uses it |
 |---|---|---|
-| `price` | the **ladder's marginal rung** — what the next PCN costs to buy | the market page, humans |
+| `price` | what market.pc.am asks for the next PCN: the index + 3%, or the **ladder's marginal rung** while `useIndex` is 0 | the market page, humans |
 | `buybackPrice` | the **constant-product curve** — what a sell-back pays | the buyback path only |
 | `serviceRate` | what the payment rails **credit** PCN at | every PCN payment service (webai.pc.am, @MyWebsiteBuilderBot, aicontrol.pc.am and our other rails); published to them as `creditRateUsd` |
 
@@ -30,6 +39,9 @@ on those services, so letting an unbounded price directly set that number would
 multiply a liability nobody paid for. The damping is the seatbelt.
 
 ## 2. Why the AMM is still here
+
+> Only for the way back (`useIndex` = 0) and for a buyback, which is closed at
+> present.
 
 The curve no longer prices a purchase — the ladder does that. It still runs the
 **buyback**, because it has exactly the property a buyback needs:
@@ -57,6 +69,9 @@ product problem, and the answer is real demand from the services.
 > driving `/execute`.
 
 ## 3. How serviceRate walks
+
+> Only while `useIndex` is 0. With the index there is no walk: the rate is the
+> index.
 
 Every 60 seconds the **primary** polls the market's ladder and steps
 `serviceRate` toward the posted price. Three brakes, and all three matter:
