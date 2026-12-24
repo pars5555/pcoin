@@ -286,7 +286,8 @@ import { makeNotifier, readNotifyConfig } from './notify.mjs';
 import { makeMailer } from './mailer.mjs';
 import { makePasswordReset } from './password-reset.mjs';
 import { makeEmailVerify } from './email-verify.mjs';
-import { VALID_EMAIL, sameAccount } from './email-rule.mjs';
+import { VALID_EMAIL, sameAccount, canonicalEmail } from './email-rule.mjs';
+import { makeCanonicalAccount } from './canonical-account.mjs';
 import { makeLoginGuard } from './login-guard.mjs';
 import { clientIp } from './clientip.mjs';
 import { geoFor, geoLine, ensureSchema as ensureGeoSchema } from './geoip.mjs';
@@ -413,14 +414,7 @@ setInterval(() => { D.checkFloat(); D.reconcileSending(); }, 10 * 60 * 1000).unr
  *  total and both pass. A cap that only holds when nobody is in a hurry is not
  *  a cap. */
 async function accountBoughtPcn(email, conn = pool, lock = false) {
-  const [r] = await conn.query(
-    `SELECT COALESCE(SUM(quoted_pcn),0) AS t FROM orders
-      WHERE email = ?
-        AND created_at >= (NOW() - INTERVAL ? DAY)
-        AND status IN ('pending','awaiting_delivery','sending','delivered','needs_review')` +
-    (lock ? ' FOR UPDATE' : ''),
-    [email, S.get('accountCapDays')]);
-  return Number(r[0].t);
+  return CA.accountBoughtPcn(email, S.get('accountCapDays'), conn, lock);
 }
 
 /** The per-order cap, expressed in COINS rather than dollars.
@@ -733,6 +727,8 @@ const EV = makeEmailVerify({
   publicUrl: cfg.publicUrl || 'https://market.pc.am',
   notify: (...a) => notify(...a),
 });
+// ── canonical Gmail deduplication & per-account caps (canonical-account.mjs) ─
+const CA = makeCanonicalAccount({ pool });
 // The sign-in tokens handed to the wrap desk and the exchange carry the
 // "email confirmed" flag in a v2 shape. A SWITCH, flipped only after both of
 // them accept v2: the wrap desk's old parser would read `v2|email|1` as the
@@ -830,10 +826,7 @@ const body = req => new Promise((r, j) => {
  *  `FOR UPDATE` makes it a locking read and takes gap locks over the range, so
  *  the second transaction blocks until the first commits and then sees its row. */
 async function soldTodayUsd(email, conn = pool, lock = false) {
-  const [r] = await conn.query(
-    `SELECT COALESCE(SUM(usd),0) AS t FROM sells
-      WHERE email = ? AND created_at >= UTC_DATE()` + (lock ? ' FOR UPDATE' : ''), [email]);
-  return Number(r[0].t);
+  return CA.soldTodayUsd(email, conn, lock);
 }
 
 // ── NOWPayments ────────────────────────────────────────────────────────────
@@ -1576,7 +1569,7 @@ createServer(async (req, res) => {
       if (f === null) return;
       if (!(await captchaGate(req, res, f))) return;
       const em = String(f.email || '').trim().toLowerCase();
-      if (!VALID_EMAIL.test(em)) return json(res, 400, { error: 'invalid email' });
+      if (!canonicalEmail(em)) return json(res, 400, { error: 'invalid email' });
       if (String(f.password || '').length < 8) return json(res, 400, { error: 'password must be at least 8 characters' });
       const salt = randomBytes(16).toString('hex');
       // New accounts confirm their email before signing in (email-verify.mjs),
@@ -1584,22 +1577,17 @@ createServer(async (req, res) => {
       // account could never be used.
       await EV.ensure();
       const mustVerify = EV.enabled();
-      try {
-        // The PRIMARY KEY decides, not a read-then-write check that two
-        // simultaneous signups could both pass.
-        if (mustVerify) {
-          await q(`INSERT INTO users (email, salt, hash, signup_ip, last_ip, last_login, verify_required)
-                   VALUES (?,?,?,?,?,NOW(),1)`,
-                  [em, salt, hashPw(f.password, salt), clientIp(req), clientIp(req)]);
-        } else {
-          await q(`INSERT INTO users (email, salt, hash, signup_ip, last_ip, last_login)
-                   VALUES (?,?,?,?,?,NOW())`,
-                  [em, salt, hashPw(f.password, salt), clientIp(req), clientIp(req)]);
-        }
-      } catch (e) {
-        if (e.code === 'ER_DUP_ENTRY') return json(res, 409, { error: 'account already exists' });
-        throw e;
-      }
+      // Canonical Gmail uniqueness is decided atomically by UNIQUE(canonical_email_unique)
+      // (canonical-email.sql) plus a pre-check for legacy alias clusters, so dot-trick,
+      // +tag, and googlemail.com variants cannot open duplicate accounts.
+      const reg = await CA.registerUser({
+        email: em,
+        salt,
+        hash: hashPw(f.password, salt),
+        ip: clientIp(req),
+        verifyRequired: mustVerify,
+      });
+      if (reg.status !== 200) return json(res, reg.status, { error: reg.error });
       if (mustVerify) {
         // No session yet: the account opens when the emailed link is clicked.
         // The account exists whatever happens to the mail, so a send that was
@@ -1788,11 +1776,7 @@ createServer(async (req, res) => {
       // order still holds the cheap rungs, the retry is quoted 5.7-8.2% WORSE
       // than the attempt they abandoned. They are bidding against themselves and
       // the page never told them so.
-      const pendingOrders = await q(
-        `SELECT order_id AS orderId, usd, quoted_pcn AS quotedPcn, invoice_url AS invoiceUrl,
-                created_at AS createdAt
-           FROM orders WHERE email = ? AND status = 'pending'
-          ORDER BY created_at DESC`, [email]);
+      const pendingOrders = await CA.pendingOrdersFor(email);
       if (pendingOrders.length >= S.get('maxPendingOrders')) {
         return json(res, 429, {
           error: `you already have ${pendingOrders.length} unpaid order` +
@@ -1818,10 +1802,8 @@ createServer(async (req, res) => {
       // Counts orders CREATED in the window whatever became of them -- expired
       // ones are exactly the churn being bounded, so excluding them would defeat
       // the check.
-      const [{ recent }] = await q(
-        `SELECT COUNT(*) recent FROM orders
-          WHERE email = ? AND created_at > (NOW() - INTERVAL 1 HOUR)`, [email]);
-      if (Number(recent) >= S.get('maxOrdersPerHour')) {
+      const recent = await CA.recentOrdersLastHour(email);
+      if (recent >= S.get('maxOrdersPerHour')) {
         // Deliberately counts cancelled orders too. Cancelling gives the RUNGS
         // back immediately, which is the expensive half; this counter bounds
         // churn against the ladder, and a cancel-and-retry loop is still churn.
@@ -1898,18 +1880,17 @@ createServer(async (req, res) => {
             `that is more PCN than we can deliver right now — ${left.toFixed(2)} PCN is ` +
             `available against undelivered orders. Try a smaller amount.` });
         }
-        await conn.query(
+        await CA.insertOrder(conn, {
           // Who placed this, and from where. The panel had the email but nothing
           // else, so an operator looking at a flagged order could not tell a
           // regular from a stranger, or two orders from one person behind two
           // addresses. clientIp is the same resolver the admin login uses: it
           // trusts CF-Connecting-IP only when the peer really is Cloudflare, so
           // what lands here cannot be set by the buyer.
-          `INSERT INTO orders (order_id, email, usd, address, quoted_pcn, quoted_price, status,
-                               ip, user_agent)
-           VALUES (?,?,?,?,?,?, 'pending', ?, ?)`,
-          [orderId, email, usd, addr, w.pcn.toFixed(8), w.avgPrice.toFixed(10),
-           clientIp(req), String(req.headers['user-agent'] || '').slice(0, 255) || null]);
+          orderId, email, usd, address: addr,
+          quotedPcn: w.pcn.toFixed(8), quotedPrice: w.avgPrice.toFixed(10),
+          ip: clientIp(req), userAgent: String(req.headers['user-agent'] || '').slice(0, 255) || null,
+        });
 
         // Spend the waiver inside the SAME transaction as the order. Outside it,
         // a crash between the two leaves either a waiver spent on no order or an
@@ -2040,8 +2021,7 @@ createServer(async (req, res) => {
             soldTodayUsd: already,
           });
         }
-        await conn.query(`INSERT INTO sells (sell_id, email, pcn, usd) VALUES (?,?,?,?)`,
-                         [id, email, pcn, quote.usd]);
+        await CA.insertSell(conn, { sellId: id, email, pcn, usd: quote.usd });
         await conn.commit();
       } catch (e) { await conn.rollback(); throw e; }
       finally { conn.release(); }
@@ -2152,6 +2132,10 @@ createServer(async (req, res) => {
     if (ready && mailer) console.log(`  email confirmation ON (new accounts confirm before sign-in); sign-in tokens ${SSO_V2 ? 'v2, carry the confirmed flag' : 'LEGACY, no confirmed flag (cfg.ssoV2 off)'}`);
     else console.warn('[market] email confirmation OFF: ' + [ready ? null : 'email-verify.sql not applied',
       mailer ? null : 'no "mail" block in config.json'].filter(Boolean).join(', '));
+  });
+  CA.init().then(st => {
+    if (st.users && st.orders && st.sells) console.log('  canonical email guard ON (users, orders, sells)');
+    else console.warn('[market] canonical email schema incomplete: ' + JSON.stringify(st) + ' — apply canonical-email.sql');
   });
 });
 
