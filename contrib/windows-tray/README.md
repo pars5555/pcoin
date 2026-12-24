@@ -143,6 +143,7 @@ addresswallet=pcoin-hd which wallet that address belongs to
 poolurl=host:port      mine for this pool; blank means solo
 datadir=               optional; blank means bitcoind's default location
 percent=50             0 = not mining
+cores=2                number of cores somebody chose; 0 = automatic, measured at every start (since v1.5.2)
 optimal=4              thread count the calibration measured as fastest (0 = not measured)
 hashrate=2517.6        H/s the calibration measured at that count (blank = never measured)
 seedprompt=declined    set if the user was offered a phrase and said no
@@ -151,9 +152,12 @@ fastmode=1             RandomX fast mode; cleared automatically if the node will
 ```
 
 `install.ps1` rewrites this file wholesale on every upgrade, so it carries every
-key it does not own across by hand. `hashrate` and `soloprompt` are in that list:
-losing the first costs a re-tune, and losing the second re-asks a question whose
-answer the owner already gave. An upgrade stays on the `datadir` named here, and
+key it does not own across by hand. `hashrate`, `soloprompt` and `cores` are in that
+list: losing the first costs a re-tune, losing the second re-asks a question whose
+answer the owner already gave, and losing the third gives a chosen number of cores
+back to the measuring. When `cores` is missing, the app takes a `percent` that is not
+the measured one as chosen by hand (`Cpu.PickedBefore`), so the installer must not
+invent the line. An upgrade stays on the `datadir` named here, and
 in that folder's `pcoin.conf` it only adds settings that are missing.
 
 ## Solo or pool

@@ -160,7 +160,9 @@
 
         <h3>Settings</h3>
         <ul>
-          <li><strong>Cores</strong> — a slider. More is not always faster; see the note below.</li>
+          <li><strong>Cores</strong> — a slider. The app measures at every start which number is fastest
+              and uses it. A number you choose yourself stays, also after a restart (since v1.5.2);
+              <em>Choose automatically</em> goes back. More is not always faster; see the note below.</li>
           <li><strong>Fast mode</strong> — a checkbox. Uses about 2&nbsp;GB more memory and is
               several times faster. Leave it on unless the machine is short of RAM.</li>
           <li><strong>Solo or pool</strong> — solo keeps the whole block reward on the rare
@@ -322,8 +324,8 @@ sudo apt remove pcoin</code></pre>
     <p class="muted">RandomX works out of a large table in memory, and past a point extra threads
     spend more time waiting for memory than hashing. On the Linux machine above, <strong>three</strong>
     cores beat all six by <strong>92%</strong> — half the machine produced nearly twice what the
-    whole machine did. So do not assume: the terminal miner's <code>--cores auto</code> measures
-    every setting and picks the winner, and the desktop and Windows apps let you try by hand.</p>
+    whole machine did. So do not assume: the terminal miner's <code>--cores auto</code> and the
+    Windows app measure it and pick the winner, and the Linux desktop app lets you try by hand.</p>
 
     <h2>Large pages are worth a third again</h2>
     <p class="muted">Fast mode keeps a 2080&nbsp;MiB table in memory, and on ordinary 4&nbsp;KiB

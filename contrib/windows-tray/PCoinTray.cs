@@ -209,6 +209,28 @@ namespace PCoinTray
             return ok ? 0 : 1;
         }
 
+        //! What the node gets when this app starts it: the priority the app came with.
+        internal static ProcessPriorityClass NodePriority = ProcessPriorityClass.Normal;
+
+        //! The Task Scheduler starts programs below the normal priority, and the miner may
+        //! use every core. With the node above it this app got almost no time: on a PC with
+        //! 6 cores its orders left up to 42 seconds late, "Stop mining" as well. The app
+        //! itself needs next to nothing, so it always runs at the normal priority.
+        static void RaisePriority()
+        {
+            try
+            {
+                using (var me = Process.GetCurrentProcess())
+                {
+                    var came = me.PriorityClass;
+                    if (came != ProcessPriorityClass.BelowNormal && came != ProcessPriorityClass.Idle) return;
+                    me.PriorityClass = ProcessPriorityClass.Normal;
+                    NodePriority = came;
+                }
+            }
+            catch { }
+        }
+
         static void Run(string[] args)
         {
             // Refuse to run in session 0.
@@ -310,6 +332,7 @@ namespace PCoinTray
                 }
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
+                RaisePriority();
                 Application.Run(new TrayApp(minimized));
             }
         }
@@ -537,6 +560,23 @@ namespace PCoinTray
             return Math.Max(1, Math.Min(100, p));
         }
 
+        //! How many cores somebody PICKED, read from the settings of a version that did
+        //! not write that down (before v1.5.2). 0 = nobody did.
+        //!
+        //! The measuring at the start always wrote the level and the fastest number
+        //! together. So where the two differ, a person changed the level afterwards.
+        //! Per cent is compared as well: above 100 cores it cannot name every count.
+        //!
+        //! ONE core on a bigger PC does not count: the slider of v1.5.1 stood at 1
+        //! when the app started with mining off, and "Start mining" took that.
+        public static int PickedBefore(int percent, int optimal, int logicalCores)
+        {
+            if (percent <= 0 || optimal <= 0) return 0;
+            int n = ThreadsFor(percent, logicalCores, true);
+            if (n == 1 && logicalCores > 1) return 0;
+            return n == optimal || percent == PercentForThreads(optimal, logicalCores) ? 0 : n;
+        }
+
         //! Pool-vs-solo advice, computed from live chain data -- SUGGESTS only,
         //! never switches. Solo pays the whole 50 PCN block but only when THIS
         //! machine finds one, and the average gap between your own blocks is
@@ -756,14 +796,31 @@ namespace PCoinTray
         string _datadir = "";          // empty = bitcoind's default location
         int _percent = DEFAULT_PERCENT;
         bool _mining;
+        //! The number of cores somebody PICKED, 0 = automatic: measured at every start.
+        //!
+        //! Kept apart from _percent on purpose. That is what the measuring writes and
+        //! it becomes 0 in the file while mining is off, so up to v1.5.1 a choice was
+        //! gone at the next start: set to 2 for a quiet PC, found at 4 the next day.
+        int _chosenCores;
 
         // Auto-calibration. RandomX fast mode does not scale with cores past the
         // point the 2 MiB scratchpads stop fitting in L3, so the best thread count
         // is a property of THIS CPU. The miner measures it instead of trusting the
         // slider. _optimalThreads is the last measured fastest count (0 = unknown);
         // _calibStatus is non-null while a benchmark is running.
-        volatile bool _calibrating;
-        volatile bool _cancelCalibrate;
+        //! The measurement that runs now; null = none. Each run has its own object. A
+        //! choice, "Not mining" and another pool take it away, and the run sees at its
+        //! next step that it is over -- also when a new one has already begun.
+        volatile object _tune;
+        int _tuneThreads;              // the number it tries at this moment
+        bool Tuning { get { return _tune != null; } }
+        //! A measurement sends a new number every few seconds. One that somebody just
+        //! ended must not send its next one after theirs, and must not write its result
+        //! over their choice: one gate for the orders to the node, one for the level.
+        //! The window's thread takes only the second, which is held no longer than it
+        //! takes to write the settings.
+        readonly object _orderGate = new object();
+        readonly object _levelGate = new object();
         volatile bool _tuneOwed;       // the last sweep ended because the pool gave no work
         int _optimalThreads;
         //! What the last auto-tune actually MEASURED this machine at, in H/s
@@ -1447,6 +1504,7 @@ namespace PCoinTray
             try
             {
                 if (!File.Exists(_cfgPath)) return;
+                bool saysWhoChose = false;
                 foreach (var line in File.ReadAllLines(_cfgPath))
                 {
                     int eq = line.IndexOf('=');
@@ -1472,6 +1530,11 @@ namespace PCoinTray
                             _measuredHps = hr;
                     }
                     else if (k == "soloprompt") _soloAsked = v == "asked";
+                    else if (k == "cores")
+                    {
+                        int c;
+                        if (int.TryParse(v, out c) && c >= 0) { _chosenCores = c; saysWhoChose = true; }
+                    }
                     else if (k == "percent")
                     {
                         int p;
@@ -1490,13 +1553,19 @@ namespace PCoinTray
                         }
                     }
                 }
+                if (!saysWhoChose) _chosenCores = Cpu.PickedBefore(_percent, _optimalThreads, _cores);
+                // Also while mining is off (percent=0): "Start mining" then starts with it.
+                if (_chosenCores > 0) _percent = Cpu.PercentForThreads(_chosenCores, _cores);
+                else if (_percent <= 0) _percent = AutomaticPercent();
             }
             catch { /* a broken config must not stop the app starting */ }
         }
 
         void SaveConfig()
         {
-            try
+            // One at a time, each with the values of its own moment: the end of a
+            // measurement must not write an older level over a choice.
+            lock (_levelGate) try
             {
                 // Whole or not at all: this file holds the payout address and
                 // the data folder, and a half-written one starts a second,
@@ -1507,6 +1576,7 @@ namespace PCoinTray
                     "poolurl=" + _poolUrl + "\r\n" +
                     "datadir=" + _datadir + "\r\n" +
                     "percent=" + (_mining ? _percent : 0).ToString(CultureInfo.InvariantCulture) + "\r\n" +
+                    "cores=" + _chosenCores.ToString(CultureInfo.InvariantCulture) + "\r\n" +
                     "optimal=" + _optimalThreads.ToString(CultureInfo.InvariantCulture) + "\r\n" +
                     // Empty rather than 0 when nothing has been measured:
                     // "hashrate=0" is a claim about this machine, and an absent
@@ -1570,11 +1640,11 @@ namespace PCoinTray
                                       ? "Mine with all {0} cores  ({1}%)"
                                       : "Mine with {0} of " + _cores + " cores  ({1}%)",
                                   threads, pct),
-                    null, (s, e) => SetMode(pct));
+                    null, (s, e) => PickCores(pct, true));
                 _miPercent[pct] = item;
                 menu.Items.Add(item);
             }
-            _miOptimal = new ToolStripMenuItem("", null, (s, e) => ResetToOptimal()) { Visible = false };
+            _miOptimal = new ToolStripMenuItem("", null, (s, e) => PickAutomatic(true)) { Visible = false };
             menu.Items.Add(_miOptimal);
 
             menu.Items.Add(new ToolStripSeparator());
@@ -1835,17 +1905,14 @@ namespace PCoinTray
             foreach (var kv in _miPercent) kv.Value.Checked = _mining && kv.Key == _percent;
             if (_miOptimal != null)
             {
-                if (_optimalThreads > 0)
-                {
-                    int cur = ThreadsFor(_percent);
-                    bool atBest = _mining && cur == _optimalThreads;
-                    _miOptimal.Visible = true;
-                    _miOptimal.Enabled = !atBest;
-                    _miOptimal.Text = atBest
-                        ? string.Format(CultureInfo.InvariantCulture, "✓ Fastest here: {0} cores (auto-tuned)", _optimalThreads)
-                        : string.Format(CultureInfo.InvariantCulture, "⚠ Fastest is {0} cores — click to use", _optimalThreads);
-                }
-                else { _miOptimal.Visible = false; }
+                bool atBest = _mining && _chosenCores == 0 && ThreadsFor(_percent) == _optimalThreads;
+                _miOptimal.Visible = _optimalThreads > 0 || _chosenCores > 0;
+                _miOptimal.Enabled = !atBest;
+                _miOptimal.Text = _optimalThreads <= 0
+                    ? "Automatic: measure and use the fastest number"
+                    : string.Format(CultureInfo.InvariantCulture,
+                                    atBest ? "✓ Automatic: {0} cores, the fastest here"
+                                           : "Automatic: use the fastest, {0} cores", _optimalThreads);
             }
         }
 
@@ -2322,6 +2389,9 @@ namespace PCoinTray
                 _startedNode = true;
             }
             catch { _nodeFail = NodeStartFail.SpawnFailed; return; }
+            // As low as before: the miner must not slow down what the PC is used for.
+            try { if (Program.NodePriority != ProcessPriorityClass.Normal) _node.PriorityClass = Program.NodePriority; }
+            catch { }
 
             for (int i = 0; i < 90; i++)
             {
@@ -2403,23 +2473,69 @@ namespace PCoinTray
 
         void SetMode(int percent)
         {
-            _cancelCalibrate = true;   // a deliberate choice wins over an in-flight auto-tune
-            _mining = percent > 0;
-            if (percent > 0) _percent = percent;
+            lock (_levelGate)
+            {
+                _tune = null;              // a deliberate choice wins over an in-flight auto-tune
+                _mining = percent > 0;
+                if (percent > 0) _percent = percent;
+            }
             SaveConfig();
             MarkMode();
-            int threads = ThreadsFor(percent);
+            var t = new Thread(OrderLevel) { IsBackground = true };
+            t.Start();
+        }
+
+        //! Tells the node what is wanted at this moment, not what was wanted when the
+        //! order was given: of two quick choices the last one counts, and in the middle
+        //! of a measurement it is the number in test.
+        void OrderLevel()
+        {
+            lock (_orderGate)
+            {
+                if (!_mining) { Order("stopmining"); return; }
+                if (string.IsNullOrEmpty(_address)) _address = EnsureAddress();
+                StartMining(Tuning && _tuneThreads > 0 ? _tuneThreads : ThreadsFor(_percent));
+            }
+        }
+
+        //! Somebody picked a number of cores, in the window or in the menu. It holds
+        //! until they pick another one or automatic again: over a restart, an update
+        //! and "Stop mining". While mining is off, the window only writes it down.
+        void PickCores(int percent, bool start)
+        {
+            _chosenCores = ThreadsFor(percent);
+            if (start || _mining) { SetMode(percent); return; }
+            _percent = percent;
+            SaveConfig();
+            MarkMode();
+        }
+
+        //! Back to automatic. The number that was measured last is used at once and
+        //! the next start measures again; only a PC that was never measured does it now.
+        void PickAutomatic(bool start)
+        {
+            _chosenCores = 0;
+            _percent = AutomaticPercent();
+            if (!start && !_mining) { SaveConfig(); MarkMode(); return; }
+            if (_optimalThreads > 0) { SetMode(_percent); return; }
+            _mining = true;
+            SaveConfig();
+            MarkMode();
             var t = new Thread(() =>
             {
-                if (threads == 0) { Cli("stopmining"); }
-                else
-                {
-                    if (string.IsNullOrEmpty(_address)) _address = EnsureAddress();
-                    StartMining(threads);
-                }
+                if (string.IsNullOrEmpty(_address)) _address = EnsureAddress();
+                BeginCalibrationOrMine();
             })
             { IsBackground = true };
             t.Start();
+        }
+
+        //! The level while nobody picked one: the fastest that was measured here, and
+        //! before the first measurement a guess for this CPU.
+        int AutomaticPercent()
+        {
+            int n = _optimalThreads > 0 ? _optimalThreads : Cpu.Recommend(_cores, FastModeActive);
+            return n > 0 ? Cpu.PercentForThreads(n, _cores) : DEFAULT_PERCENT;
         }
 
         //! Switch this PC between solo and pool. "" (or null) = solo; anything
@@ -2473,20 +2589,23 @@ namespace PCoinTray
                 return;
             }
             if (url == _poolUrl) return;              // no change
-            _cancelCalibrate = true;                  // a mode change ends any in-flight tune
+            _tune = null;                             // a mode change ends any in-flight tune
             _poolUrl = url;
             SaveConfig();
             if (_mining)
             {
-                int threads = ThreadsFor(_percent);
                 var t = new Thread(() =>
                 {
-                    if (string.IsNullOrEmpty(_address)) _address = EnsureAddress();
-                    Cli("stopmining");                // drop the old session cleanly first
-                    Thread.Sleep(500);
-                    // Restarts solo or pool, per _poolUrl.
-                    if (_tuneOwed && !_calibrating) { _tuneOwed = false; BeginCalibrationOrMine(); }
-                    else StartMining(threads);
+                    lock (_orderGate)
+                    {
+                        if (string.IsNullOrEmpty(_address)) _address = EnsureAddress();
+                        Order("stopmining");          // drop the old session cleanly first
+                        Thread.Sleep(500);
+                        if (!_mining) return;         // stopped in the meantime
+                        // Restarts solo or pool, per _poolUrl.
+                        if (_tuneOwed && !Tuning) { _tuneOwed = false; BeginCalibrationOrMine(); }
+                        else OrderLevel();
+                    }
                 })
                 { IsBackground = true };
                 t.Start();
@@ -2519,7 +2638,7 @@ namespace PCoinTray
                     Program.Note("refusing invalid pool endpoint in StartMining: " + _poolUrl);
                     return;
                 }
-                Cli("startpoolmining \"" + _poolUrl + "\" \"" + _address + "\" " + t);
+                Order("startpoolmining \"" + _poolUrl + "\" \"" + _address + "\" " + t);
                 return;
             }
             // SOLO NEEDS A SYNCED NODE; POOL DOES NOT. A pool miner works on the
@@ -2545,7 +2664,7 @@ namespace PCoinTray
                 return;
             }
             _soloSyncWaitLogged = false;
-            Cli("startmining \"" + _address + "\" " + t);
+            Order("startmining \"" + _address + "\" " + t);
         }
 
         // ---------- auto-calibration ----------
@@ -2556,11 +2675,22 @@ namespace PCoinTray
         // 8 threads measured 2715 H/s and 24 threads 1125 -- so the best count is
         // a cache property this machine has to measure, not a slider default the
         // user will push to maximum. The measured optimum is remembered and shown
-        // in the menu; a manual pick still wins (SetMode cancels this) and the
-        // menu labels the optimum so the user can click back to it.
+        // in the menu, where a click goes back to it.
+        //
+        // ONLY WHILE NOBODY PICKED A NUMBER (_chosenCores). A pick ends a running
+        // measurement (SetMode), and since v1.5.2 no later start measures over it.
 
         void BeginCalibrationOrMine()
         {
+            if (!_mining) return;          // stopped in the meantime
+            if (_chosenCores > 0)
+            {
+                // Not even to find out what would be faster: that runs all cores for
+                // a while, which is what somebody who picked two does not want.
+                _calibDeferred = false;
+                new Thread(OrderLevel) { IsBackground = true }.Start();
+                return;
+            }
             // Measure in fast mode on any multi-core CPU. On a hyperthreaded chip
             // the curve collapses past the L3/scratchpad peak; on a non-HT chip it
             // rises to a plateau. Either way BENCHMARKING beats a fixed default --
@@ -2586,12 +2716,20 @@ namespace PCoinTray
             _calibDeferred = false;
             if (FastModeActive && _cores > 1)
             {
-                var t = new Thread(Calibrate) { IsBackground = true };
-                t.Start();
+                // Here and not in the thread: a choice made before it runs still ends it,
+                // and of two clicks only the first begins one.
+                var me = new object();
+                lock (_levelGate)
+                {
+                    if (!_mining || _chosenCores > 0 || Tuning) return;
+                    _tuneThreads = 0;
+                    _tune = me;
+                }
+                new Thread(() => Calibrate(me)) { IsBackground = true }.Start();
             }
             else
             {
-                StartMining(ThreadsFor(_percent));
+                new Thread(OrderLevel) { IsBackground = true }.Start();
             }
         }
 
@@ -2612,14 +2750,35 @@ namespace PCoinTray
             _calibStatus = s;
         }
 
-        void Calibrate()
+        //! One order of the measurement. False: somebody chose in the meantime, it is over.
+        bool TuneStart(object me, int threads)
+        {
+            lock (_orderGate)
+            {
+                if (_tune != me) return false;
+                _tuneThreads = threads;
+                StartMining(threads);
+                return true;
+            }
+        }
+
+        //! The measurement is done. False: it had been taken away before.
+        bool EndTune(object me)
+        {
+            lock (_levelGate)
+            {
+                if (_tune != me) return false;
+                _tune = null;
+                return true;
+            }
+        }
+
+        void Calibrate(object me)
         {
             try
             {
-                _calibrating = true;
-                _cancelCalibrate = false;
                 if (string.IsNullOrEmpty(_address)) _address = EnsureAddress();
-                if (string.IsNullOrEmpty(_address)) { StartMining(ThreadsFor(_percent)); return; }
+                if (string.IsNullOrEmpty(_address)) return;
 
                 // Candidates: dense around the cache heuristic, with a low anchor
                 // and all-cores to bracket the peak from both sides.
@@ -2638,16 +2797,16 @@ namespace PCoinTray
 
                 // Mine at the heuristic while the 2 GiB fast-mode dataset builds --
                 // measuring during the build would read slow light-mode rates.
-                StartMining(h);
+                if (!TuneStart(me, h)) return;
                 SetCalibStatus("Auto-tuning: preparing...");
                 // Whether the sweep below is measuring the machine we MEANT to
                 // measure. Fast mode was asked for; if the node never got there,
                 // every number the sweep produces describes a different machine.
                 bool sweptInLightMode = false;
-                for (int i = 0; i < 120 && !_cancelCalibrate; i++)
+                for (int i = 0; i < 120 && _tune == me; i++)
                 {
                     var r = Poll(false);
-                    if (StopTuneAtPool(r, i > 20)) return;
+                    if (StopTuneAtPool(me, r, i > 20)) return;
                     if (r.NodeUp && (r.Mode == "fast" || r.Mode == "mixed") && r.DatasetProgress >= 100) break;
                     if (i > 40 && r.NodeUp && r.Mode == "light" && r.DatasetProgress == 0)
                     {
@@ -2656,25 +2815,24 @@ namespace PCoinTray
                     }
                     Thread.Sleep(1500);
                 }
-                if (_cancelCalibrate) return;
+                if (_tune != me) return;
 
                 int bestN = h; double bestH = 0;
                 var log = new List<string>();
                 foreach (int n in candidates)
                 {
-                    if (_cancelCalibrate) return;
-                    StartMining(n);
+                    if (!TuneStart(me, n)) return;
                     SetCalibStatus(string.Format(CultureInfo.InvariantCulture, "Auto-tuning: testing {0} cores...", n));
                     Thread.Sleep(3000);   // let the new workers spin up before sampling
                     var samples = new List<double>();
-                    for (int k = 0; k < 8 && !_cancelCalibrate; k++)
+                    for (int k = 0; k < 8 && _tune == me; k++)
                     {
                         Thread.Sleep(1500);
                         var r = Poll(false);
-                        if (StopTuneAtPool(r, k == 7 && samples.Count == 0)) return;
+                        if (StopTuneAtPool(me, r, k == 7 && samples.Count == 0)) return;
                         if (r.Hashrate > 0) samples.Add(r.Hashrate);
                     }
-                    if (_cancelCalibrate) return;
+                    if (_tune != me) return;
                     double avg = TrimmedMean(samples);
                     log.Add(n + ":" + (int)avg);
                     // Candidates ascend, so a higher thread count must be
@@ -2685,7 +2843,7 @@ namespace PCoinTray
                     // counts.
                     if (avg > bestH * 1.02) { bestH = avg; bestN = n; }
                 }
-                if (_cancelCalibrate) return;
+                if (_tune != me) return;
 
                 Program.Note("auto-tune: " + string.Join(" ", log.ToArray()) + " -> best " + bestN + " (" + (int)bestH + " H/s)");
 
@@ -2737,20 +2895,22 @@ namespace PCoinTray
                         (int)bestH,
                         sweptInLightMode ? " and it ran in light mode" : "",
                         (int)_measuredHps, _optimalThreads));
-                    _mining = true;
-                    StartMining(bestN);
+                    TuneStart(me, bestN);
                     SetCalibStatus(null);
                     return;
                 }
 
-                _optimalThreads = bestN;
-                // Keep the measurement, not only the thread count it picked.
-                // This is the one place this machine's real rate is ever known.
-                if (bestH > 0) _measuredHps = bestH;
-                _percent = Cpu.PercentForThreads(bestN, _cores);
-                _mining = true;
+                lock (_levelGate)
+                {
+                    if (_tune != me) return;
+                    _optimalThreads = bestN;
+                    // Keep the measurement, not only the thread count it picked.
+                    // This is the one place this machine's real rate is ever known.
+                    if (bestH > 0) _measuredHps = bestH;
+                    _percent = Cpu.PercentForThreads(bestN, _cores);
+                }
                 SaveConfig();
-                StartMining(bestN);
+                TuneStart(me, bestN);
                 SetCalibStatus(null);
                 // NO MODAL HERE ANY MORE. Auto-tune used to finish by opening a
                 // dialog asking pool-or-solo. It is gone: solo is the default
@@ -2767,10 +2927,10 @@ namespace PCoinTray
             }
             catch (Exception ex)
             {
-                try { Program.Note("auto-tune failed: " + ex.Message); StartMining(ThreadsFor(_percent)); } catch { }
+                try { Program.Note("auto-tune failed: " + ex.Message); TuneStart(me, ThreadsFor(_percent)); } catch { }
                 SetCalibStatus(null);
             }
-            finally { _calibrating = false; }
+            finally { EndTune(me); }
         }
 
         //! Ends the sweep while the pool gives no work: every sample would be zero,
@@ -2778,12 +2938,12 @@ namespace PCoinTray
         //! pool said no, after a while when it only does not answer.
         //! The level stays as it was. The next pool that is chosen, or the next
         //! start, measures again.
-        bool StopTuneAtPool(Reading r, bool waitedLongEnough)
+        bool StopTuneAtPool(object me, Reading r, bool waitedLongEnough)
         {
-            if (!TuneIsPointless(r, waitedLongEnough) || _cancelCalibrate) return false;
+            if (!TuneIsPointless(r, waitedLongEnough) || !EndTune(me)) return false;
             Program.Note("auto-tune stopped, nothing to measure: " + _poolUrl + " - " + PoolTalk.Reason(r.PoolStatus));
             _tuneOwed = true;
-            StartMining(ThreadsFor(_percent));
+            OrderLevel();
             SetCalibStatus(null);
             return true;
         }
@@ -2792,11 +2952,6 @@ namespace PCoinTray
         {
             return r.NodeUp && r.PoolMining && !PoolTalk.Working(r.PoolStatus)
                    && (PoolTalk.Refused(r.PoolState) || waitedLongEnough);
-        }
-
-        void ResetToOptimal()
-        {
-            if (_optimalThreads > 0) SetMode(Cpu.PercentForThreads(_optimalThreads, _cores));
         }
 
         // The pool-vs-solo MODAL used to live here (MaybeOfferSolo / AskSolo,
@@ -3014,7 +3169,7 @@ namespace PCoinTray
             // Mining rewards go to the backed-up wallet from this moment. That
             // is the whole point of doing this early: the amount that is not
             // protected by the phrase stops growing today.
-            if (_mining) StartMining(ThreadsFor(_percent));
+            if (_mining) new Thread(OrderLevel) { IsBackground = true }.Start();
 
             var msg = new StringBuilder();
             msg.Append("Your PCoin wallet is now backed up by your recovery phrase.\r\n\r\n");
@@ -3805,7 +3960,12 @@ namespace PCoinTray
             _poolState = r.PoolState ?? "";
             _poolStatus = r.PoolStatus ?? "";
             NotePoolRefusal();
-            if (r.Cores > 0) _cores = r.Cores;
+            if (r.Cores > 0 && r.Cores != _cores)
+            {
+                // The level is per cent; a number somebody picked must not change with this.
+                _cores = r.Cores;
+                if (_chosenCores > 0) _percent = Cpu.PercentForThreads(_chosenCores, _cores);
+            }
             // Chain fields are only present on a full poll; on a rate-only tick
             // the previous values stand rather than being zeroed.
             if (r.Full)
@@ -3863,7 +4023,7 @@ namespace PCoinTray
             // stayed off afterwards; this was observed on all three machines
             // after a binary upgrade. The observed value drives the display
             // only; intent changes solely through SetMode().
-            if (_calibrating)
+            if (Tuning)
             {
                 // Calibration owns the miner: it restarts workers between
                 // candidates, and in those brief gaps `mining` reads false. The
@@ -3912,14 +4072,14 @@ namespace PCoinTray
                 // up, or the miner was stopped underneath us. Say so, and get
                 // it going again rather than quietly giving up.
                 _icon.Icon = _iconIdle;
-                _miStatus.Text = _calibrating ? "Auto-tuning..." : "Starting miner...";
-                _icon.Text = _calibrating ? "PCoin Miner - auto-tuning" : "PCoin Miner - starting";
+                _miStatus.Text = Tuning ? "Auto-tuning..." : "Starting miner...";
+                _icon.Text = Tuning ? "PCoin Miner - auto-tuning" : "PCoin Miner - starting";
                 if (_nodeUp && !string.IsNullOrEmpty(_address))
                 {
                     // The deferred tune, once solo is actually possible. Checked
                     // here because Calibrate only ever runs at start, so without
                     // this a machine that booted mid-sync is never tuned.
-                    if (_calibDeferred && !_calibrating && !SoloBlockedBySync())
+                    if (_calibDeferred && !Tuning && !SoloBlockedBySync())
                     {
                         _calibDeferred = false;
                         Program.Note("auto-tune resuming: the chain is current");
@@ -3962,15 +4122,14 @@ namespace PCoinTray
                      * not more than once every START_RETRY_SECONDS. A restart that
                      * needs longer than 15 s to take hold is now allowed to.
                      */
-                    else if (!_calibrating && !_startInFlight
+                    else if (!Tuning && !_startInFlight
                              && (DateTime.UtcNow - _lastStartAttempt).TotalSeconds >= START_RETRY_SECONDS)
                     {
                         _lastStartAttempt = DateTime.UtcNow;
                         _startInFlight = true;
-                        int want = ThreadsFor(_percent);
                         var t = new Thread(() =>
                         {
-                            try { StartMining(want); }
+                            try { lock (_orderGate) { if (_mining && !Tuning) OrderLevel(); } }
                             finally { _startInFlight = false; }
                         })
                         { IsBackground = true };
@@ -4127,10 +4286,7 @@ namespace PCoinTray
                     EnsureNode();
                     EnsureWalletLoaded();
                     ForwardNodeReady();
-                    if (_nodeUp && _mining && !string.IsNullOrEmpty(_address))
-                    {
-                        StartMining(ThreadsFor(_percent));
-                    }
+                    if (_nodeUp && _mining && !string.IsNullOrEmpty(_address)) OrderLevel();
                 }
                 catch { }
                 finally { _reviveBusy = false; }
@@ -4304,6 +4460,8 @@ namespace PCoinTray
                     _window = new MinerWindow(
                         _history,
                         pct => SetMode(pct),
+                        pct => PickCores(pct, false),
+                        () => PickAutomatic(false),
                         () => OnRecoveryPhrase(),
                         () => { try { Process.Start("explorer.exe", _dir); } catch { } },
                         () => OpenForwardSettings(),
@@ -4335,11 +4493,12 @@ namespace PCoinTray
             {
                 var s = new MinerSnapshot
                 {
-                    Tuning = _calibrating ? (_calibStatus ?? "Auto-tuning...") : "",
+                    Tuning = Tuning ? (_calibStatus ?? "Auto-tuning...") : "",
                     NodeUp = nodeUp,
                     Hashing = nodeUp && _hashing,
                     WantMining = _mining,
                     Percent = _percent,
+                    CoresPicked = _chosenCores > 0,
                     Threads = _threads,
                     Cores = _cores,
                     Peers = _peers,
@@ -4593,8 +4752,20 @@ namespace PCoinTray
 
         // ---------- helpers ----------
 
-        //! Run bitcoin-cli and return stdout, or null if the call failed.
-        string Cli(string args)
+        //! An order to the miner. They go out one after the other (_orderGate), so one
+        //! that hangs would hold back "Stop mining" too: it is given up after a while.
+        void Order(string args)
+        {
+            var took = Stopwatch.StartNew();
+            Cli(args, ORDER_LIMIT_MS);
+            if (took.ElapsedMilliseconds > 5000)
+                Program.Note("an order to the node took " + took.ElapsedMilliseconds / 1000 + " s: " + args.Split(' ')[0]);
+        }
+        const int ORDER_LIMIT_MS = 30000;
+
+        //! Run bitcoin-cli and return stdout, or null if the call failed. Some commands
+        //! may take minutes (loading a wallet), so only an order has a limit.
+        string Cli(string args, int limitMs = 0)
         {
             try
             {
@@ -4626,6 +4797,14 @@ namespace PCoinTray
                 };
                 using (var p = Process.Start(psi))
                 {
+                    if (limitMs > 0)
+                    {
+                        p.BeginOutputReadLine();     // read away, nobody needs it
+                        p.BeginErrorReadLine();
+                        if (p.WaitForExit(limitMs)) return p.ExitCode == 0 ? "" : null;
+                        try { p.Kill(); } catch { }
+                        return null;
+                    }
                     string outp = p.StandardOutput.ReadToEnd();
                     p.StandardError.ReadToEnd();
                     if (!p.WaitForExit(20000)) { try { p.Kill(); } catch { } return null; }

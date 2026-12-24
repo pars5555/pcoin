@@ -876,6 +876,11 @@ elseif ($Pool -and -not $poolUrl) {
 }
 $percent = ''
 if ($keep.ContainsKey('percent')) { $percent = $keep['percent'] }
+# The number of cores somebody PICKED in the app; 0 = the app measures at every
+# start. Settings from before v1.5.2 have no such line and must not get one here:
+# the app then works out from `percent` and `optimal` whether it was picked.
+$picked = ''
+if ($keep.ContainsKey('cores') -and $keep['cores'] -match '^\d{1,5}$') { $picked = $keep['cores'] }
 
 # -Threads not passed means 'leave this machine as it is', NOT 'stop mining'.
 #
@@ -914,6 +919,11 @@ if (-not $PSBoundParameters.ContainsKey('Threads')) {
     if ($keptPercent -gt 0 -and $threadsOut -lt 1) { $threadsOut = 1 }
     Write-Output "  keeping existing mining level ($keptPercent% = $threadsOut of $cores threads)"
   }
+} else {
+  # Typed on purpose, and up to v1.5.1 lost at the first start: the app measured
+  # and used its own number. -Threads 0 is automatic.
+  $threadsOut = [Math]::Max(0, [Math]::Min($cores, $Threads))
+  $picked = "$threadsOut"
 }
 
 # -Mine forces mining ON; -NoMine forces it off; otherwise an upgrade leaves the
@@ -928,13 +938,19 @@ if ($NoMine) {
   $percent = 0
   Write-Output '  mining stays OFF (your setting from the tray)'
 } else {
-  if ($threadsOut -le 0) { $threadsOut = [Math]::Max(1, [int]($cores / 2)) }
+  if ($threadsOut -le 0 -and "$picked" -ne '') { $threadsOut = [Math]::Min($cores, [int]$picked) }
+  if ($threadsOut -le 0) {
+    $threadsOut = [Math]::Max(1, [int]($cores / 2))
+    # Nobody chose this number, so the app must not take it for a choice.
+    if ("$picked" -eq '') { $picked = '0' }
+  }
   $percent = [int][Math]::Round($threadsOut * 100.0 / $cores)
   if ($percent -lt 1) { $percent = 50 }
-  Write-Output "  mining ON at $percent% ($threadsOut of $cores threads; auto-calibration re-tunes on start)"
+  if ("$picked" -ne '' -and [int]$picked -gt 0) { Write-Output "  mining ON with $threadsOut of $cores cores, the number that was chosen" }
+  else { Write-Output "  mining ON; the app starts with $threadsOut of $cores cores and measures which number is fastest, unless you chose one in it" }
 }
 
-@("address=$addr",
+$settings = @("address=$addr",
   "addresswallet=$addrWallet",
   "datadir=$DataDir",
   "threads=$threadsOut",
@@ -953,8 +969,9 @@ if ($NoMine) {
   # prevent, and the same shape as the -Threads incident documented above.
   # Caught end-to-end on a real desktop 2026-09-10, not by reading the code.
   "autostart=$autostart",
-  "percent=$percent") |
-    Set-Content -Encoding UTF8 $trayCfg
+  "percent=$percent")
+if ("$picked" -ne '') { $settings += "cores=$picked" }
+$settings | Set-Content -Encoding UTF8 $trayCfg
 if ($threadsOut -gt 0) { Write-Output "  configured to mine with $threadsOut cores" }
 else { Write-Output '  configured; mining is OFF' }
 } catch {

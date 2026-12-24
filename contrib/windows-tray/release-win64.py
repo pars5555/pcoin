@@ -35,7 +35,9 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import urllib.request
+import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
@@ -108,7 +110,6 @@ def verify(version, sha, quiet=False):
         else:
             say("  asset sha256          : matches")
         # And the version INSIDE it -- the thing September got wrong.
-        import zipfile, tempfile
         with tempfile.TemporaryDirectory() as td:
             zp = os.path.join(td, "a.zip")
             open(zp, "wb").write(blob)
@@ -272,8 +273,16 @@ def main():
         existing = subprocess.run(["gh", "release", "view", "v" + v, "--repo", GH_REPO],
                                   capture_output=True, text=True)
         if existing.returncode != 0:
+            # Without a new node it must not take "Latest" from the release that has one:
+            # that is where people who run a node or a pool look.
             run(["gh", "release", "create", "v" + v, "--repo", GH_REPO, "--title",
-                 "v%s - Windows miner" % v, "--notes", notes])
+                 "v%s - Windows miner" % v, "--notes", notes] + (["--latest=false"] if a.node_release else []))
+            # pcoin-monitor compares pc.am with this file of the same release.
+            with tempfile.TemporaryDirectory() as td:
+                sums_path = os.path.join(td, "SHA256SUMS")
+                with io.open(sums_path, "w", encoding="utf-8", newline="\n") as f:
+                    f.write("%s  %s\n" % (sha, ASSET))
+                run(["gh", "release", "upload", "v" + v, sums_path, "--repo", GH_REPO])
         run(["gh", "release", "upload", "v" + v, out, "--repo", GH_REPO, "--clobber"])
         print("uploaded to the v%s release" % v)
 

@@ -242,26 +242,22 @@ try {
         }
     }
 
-    # ---- 6. threads -------------------------------------------------------
+    # ---- 6. cores ---------------------------------------------------------
+    # A number is kept by the app. Enter leaves it to the app: it starts with half
+    # the cores and measures at every start which number is fastest on this PC.
     $cores = [Environment]::ProcessorCount
+    $picked = $Threads
     if ($Threads -le 0) {
-        # Half the cores by default: enough to earn, and it leaves the machine
-        # usable. Someone who wants the whole box can say so.
-        $suggest  = [math]::Max(1, [math]::Floor($cores / 2))
-        $answer   = (Read-Host "  How many CPU threads should mine? $cores available, press Enter for $suggest").Trim()
-        if (-not $answer) {
-            $Threads = $suggest
-        } elseif ($answer -match '^[0-9]{1,5}$' -and [int]$answer -ge 1) {
-            $Threads = [int]$answer
-        } else {
-            $Threads = $suggest
-            Warn "'$answer' is not a thread count. Using $suggest."
-        }
+        $picked = 0
+        $answer = (Read-Host "  How many CPU cores should mine? 1 to $cores, or press Enter and the app finds the fastest number").Trim()
+        if ($answer -match '^[0-9]{1,5}$' -and [int]$answer -ge 1) { $picked = [int]$answer }
+        elseif ($answer) { Warn "'$answer' is not a number of cores. The app finds the fastest number." }
     }
-    if ($Threads -gt $cores) {
-        Warn "$Threads is more than the $cores this PC has. Using $cores."
-        $Threads = $cores
+    if ($picked -gt $cores) {
+        Warn "$picked is more than the $cores this PC has. Using $cores."
+        $picked = $cores
     }
+    $Threads = if ($picked) { $picked } else { [math]::Max(1, [math]::Floor($cores / 2)) }
 
     # ---- 7. save ----------------------------------------------------------
     # The app stores the level as a percentage: the one nearest to the wanted
@@ -270,7 +266,7 @@ try {
     $percent = 1..100 | Where-Object { [math]::Round([double]($cores * $_ / 100), [MidpointRounding]::AwayFromZero) -eq $Threads } |
                Sort-Object { [math]::Abs($_ - $exact) } | Select-Object -First 1
     if (-not $percent) { $percent = [int][math]::Max(1, [math]::Round($exact)) }
-    Set-Settings ([ordered]@{ address = $Address; poolurl = $(if ($solo) { '' } else { $Pool }); percent = $percent }) @('threads')
+    Set-Settings ([ordered]@{ address = $Address; poolurl = $(if ($solo) { '' } else { $Pool }); percent = $percent; cores = $picked }) @('threads')
     Say "Saved for this PC: $(if ($solo) { 'mining alone (solo)' } else { $Pool }), paid to $Address"
 } finally {
     # Whatever happened, and after Ctrl+C too, the app gets this PC back: on the
@@ -332,6 +328,9 @@ elseif ($s.poolstate -eq 'refused' -and -not $solo) {
     if ($why) { Warn "The miner says: $why" }
 }
 Say "Paid to: $Address"
-Say 'This goes on after a restart. The app measures at each start how many threads are fastest here and'
-Say 'then uses that many. To change that, or to stop: the PCoin icon near the clock.'
+if ($picked) { Say "This goes on after a restart, with $picked of $cores cores. To change that, or to stop: the PCoin icon near the clock." }
+else {
+    Say 'This goes on after a restart. The app measures at each start how many cores are fastest here and'
+    Say 'then uses that many. To choose a number yourself, or to stop: the PCoin icon near the clock.'
+}
 Write-Host ''

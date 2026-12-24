@@ -2573,7 +2573,10 @@ namespace PCoinTray
 
             // ---- and the window says the same ---------------------------
             const string GREEN = "#FF34D399", RED = "#FFF87171", AMBER = "#FFFBBF24";
-            var w = new MinerWindow(new RateHistory(), x => { }, () => { }, () => { }, () => { }, () => { }, x => { }, x => { });
+            var said = new List<string>();
+            Func<MinerWindow> open = () => new MinerWindow(new RateHistory(), p => said.Add("level " + p), p => said.Add("picked " + p), () => said.Add("automatic"),
+                                                           () => { }, () => { }, () => { }, () => { }, x => { }, x => { });
+            var w = open();
             ok &= Check(log, "window: refused", "Not mining: the pool refuses this PC | " + RED + " | \u25cf pool.example.com:3333  \u00b7  pool refused this address: closed to new miners | 8 cores available",
                         Shown(w, refused));
             ok &= Check(log, "window: no answer", "Not mining: waiting for the pool | " + AMBER + " | \u25cf pool.example.com:3333  \u00b7  cannot connect to pool.example.com:3333 | 8 cores available",
@@ -2581,6 +2584,50 @@ namespace PCoinTray
             ok &= Check(log, "window: work and shares", "Mining | " + GREEN + " | \u25cf pool.example.com:3333  \u00b7  7 shares accepted \u00b7 1 rejected | 4 of 8 cores  \u00b7  50% effort",
                         Shown(w, works));
             ok &= Check(log, "window: solo", "Mining | " + GREEN + " |  | 4 of 8 cores  \u00b7  50% effort", Shown(w, alone));
+
+            // ---- who decides how many cores mine ------------------------
+            // Up to v1.5.1 every start measured and wrote over what somebody had chosen.
+            ok &= Check(log, "old settings: the number that was measured is not a choice", "0", Cpu.PickedBefore(33, 8, 24).ToString());
+            ok &= Check(log, "old settings: another number is one", "2", Cpu.PickedBefore(8, 8, 24).ToString());
+            ok &= Check(log, "old settings: mining off, or never measured", "0 0", Cpu.PickedBefore(0, 8, 24) + " " + Cpu.PickedBefore(50, 0, 24));
+            ok &= Check(log, "old settings: one core was the slider's fault, not a choice", "0 0", Cpu.PickedBefore(4, 8, 24) + " " + Cpu.PickedBefore(17, 4, 6));
+            int wrong = 0;
+            for (int cores = 1; cores <= 192; cores++)
+                for (int n = 1; n <= cores; n++)
+                {
+                    // install.ps1 writes the level too, and rounds a half to the even number.
+                    if (Cpu.PickedBefore(Cpu.PercentForThreads(n, cores), n, cores) != 0) wrong++;
+                    if (cores <= 100 && Cpu.PickedBefore((int)Math.Round(n * 100.0 / cores), n, cores) != 0) wrong++;
+                    if (cores <= 100 && n > 1 && Cpu.PickedBefore(Cpu.PercentForThreads(n - 1, cores), n, cores) != (n == 2 ? 0 : n - 1)) wrong++;
+                }
+            ok &= Check(log, "old settings: every number on every PC up to 192 cores", "0", wrong.ToString());
+
+            var now = new MinerSnapshot { NodeUp = true, WantMining = true, Percent = 33, Cores = 24, FastMode = true };
+            ok &= Check(log, "window: automatic says that it measures", "True Collapsed", CoresShown(w, now, "measures at every start"));
+            now.FastMode = false;
+            ok &= Check(log, "window: without fast mode nothing is measured", "False Collapsed", CoresShown(w, now, "measures"));
+            now.CoresPicked = true; now.Percent = 8;
+            ok &= Check(log, "window: a choice, and the way back", "True Visible", CoresShown(w, now, "You chose this number"));
+            said.Clear();
+            Slide(w, 5);
+            now.WantMining = false; w.Apply(now); Slide(w, 3);
+            now.Percent = 13; w.Apply(now); Slide(w, 2); now.Percent = 8; w.Apply(now); Slide(w, 2);
+            ok &= Check(log, "window: the slider is a choice, also while mining is off, and only when it moved", "picked 21, picked 13, picked 8", string.Join(", ", said.ToArray()));
+            said.Clear();
+            Click(w, "_coresAuto"); now.CoresPicked = false; now.Percent = 33; w.Apply(now); Click(w, "_toggle");
+            ok &= Check(log, "window: automatic again moves the slider there, and Start uses it", "automatic, level 33", string.Join(", ", said.ToArray()));
+            w.Close();
+            said.Clear(); w = open();
+            w.Apply(new MinerSnapshot { NodeUp = true, Percent = 8, Cores = 24, FastMode = true }); Click(w, "_toggle");
+            ok &= Check(log, "window: opened while mining is off, Start takes the level that is set", "level 8", string.Join(", ", said.ToArray()));
+            // Picked in the tray menu while the window was closed, and mining switched off there.
+            said.Clear();
+            w.Apply(new MinerSnapshot { NodeUp = true, WantMining = true, Percent = 33, Cores = 24, FastMode = true });
+            w.Apply(new MinerSnapshot { NodeUp = true, Percent = 8, Cores = 24, FastMode = true, CoresPicked = true }); Click(w, "_toggle");
+            ok &= Check(log, "window: Start takes what the menu picked, not where the slider stood", "level 8", string.Join(", ", said.ToArray()));
+            said.Clear();
+            Slide(w, 5); Slide(w, 2);
+            ok &= Check(log, "window: the slider moved away and back at once", "picked 21, picked 8", string.Join(", ", said.ToArray()));
             w.Close();
 
             return ok;
@@ -2605,6 +2652,29 @@ namespace PCoinTray
                 parts.Add(pip != null ? pip.Fill.ToString() : line.Visibility == System.Windows.Visibility.Visible ? line.Text : "");
             }
             return string.Join(" | ", parts.ToArray());
+        }
+
+        static object Part(MinerWindow w, string name)
+        {
+            return typeof(MinerWindow).GetField(name, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).GetValue(w);
+        }
+
+        static string CoresShown(MinerWindow w, MinerSnapshot s, string words)
+        {
+            w.Apply(s);
+            return ((System.Windows.Controls.TextBlock)Part(w, "_coresNote")).Text.Contains(words) + " " + ((System.Windows.UIElement)Part(w, "_coresAuto")).Visibility;
+        }
+
+        //! The slider is moved to a number of cores and let go.
+        static void Slide(MinerWindow w, int cores)
+        {
+            ((System.Windows.Controls.Slider)Part(w, "_slider")).Value = cores;
+            typeof(MinerWindow).GetMethod("CommitSlider", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).Invoke(w, null);
+        }
+
+        static void Click(MinerWindow w, string button)
+        {
+            ((System.Windows.Controls.Button)Part(w, button)).RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
         }
 
         //! A reading as the node gives it, with 4 threads.

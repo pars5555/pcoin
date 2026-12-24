@@ -124,6 +124,7 @@ namespace PCoinTray
         public bool Hashing;            // what the node reports right now
         public bool WantMining;         // the user's saved intent
         public int Percent;
+        public bool CoresPicked;        // somebody chose that level; false = measured at every start
         public int Threads;
         public int Cores;
         public int Peers = -1;          // -1 = not known
@@ -197,6 +198,7 @@ namespace PCoinTray
         {
             "pcoin.chatlab.rocks:3333",
             "pcn.rabidmining.com:6333",
+            "pcn.koboldpool.com:4060",
         };
 
         //! The node clears its status only when the pool has given it work.
@@ -298,6 +300,8 @@ namespace PCoinTray
         bool _fastEcho;
         readonly Action<bool> _setFastMode;
         readonly TextBlock _sliderLabel = new TextBlock();
+        readonly TextBlock _coresNote = new TextBlock();  // who decides: the user or the measuring
+        readonly Button _coresAuto = new Button();        // back to the measuring
         readonly Button _toggle = new Button();
 
         // ---- mining mode (solo vs pool) ----
@@ -335,6 +339,8 @@ namespace PCoinTray
         readonly Button _fwdCopyTxid = new Button();
 
         readonly Action<int> _setPercent;   // 0 = stop
+        readonly Action<int> _pickCores;    // a number somebody chose, as a percentage
+        readonly Action _pickAutomatic;
         readonly Action<string> _setPool;   // "" = solo, else pool host:port
         readonly Action _openPhrase;
         readonly Action _openFolder;
@@ -348,10 +354,10 @@ namespace PCoinTray
         // While STOPPED the rail is a pick-your-cores control the Start button
         // reads, so once it has been primed we must not shove it back to a
         // default -- that is what reset a user's pick to 12 (the 50% default).
-        bool _sliderPrimed;
         MinerSnapshot _last = new MinerSnapshot();
 
-        public MinerWindow(RateHistory history, Action<int> setPercent, Action openPhrase, Action openFolder,
+        public MinerWindow(RateHistory history, Action<int> setPercent, Action<int> pickCores, Action pickAutomatic,
+                           Action openPhrase, Action openFolder,
                            Action openForward, Action ackProbe,
                            Action<bool> setFastMode, Action<string> setPool,
                            Action doUpdate = null)
@@ -360,6 +366,8 @@ namespace PCoinTray
             _setFastMode = setFastMode;
             _history = history;
             _setPercent = setPercent;
+            _pickCores = pickCores;
+            _pickAutomatic = pickAutomatic;
             _setPool = setPool;
             _openPhrase = openPhrase;
             _openFolder = openFolder;
@@ -776,6 +784,26 @@ namespace PCoinTray
             _slider.LostMouseCapture += (s, e) => CommitSlider();
             _slider.KeyUp += (s, e) => CommitSlider();
             stack.Children.Add(_slider);
+
+            // Who decided on the number above. Without this line the app looked as
+            // if it changed a setting by itself: it measured at every start and used
+            // what it found, whatever somebody had chosen the day before.
+            _coresNote.FontSize = 11;
+            _coresNote.Foreground = Muted;
+            _coresNote.TextWrapping = TextWrapping.Wrap;
+            _coresNote.Margin = new Thickness(0, 6, 0, 0);
+            stack.Children.Add(_coresNote);
+
+            _coresAuto.Content = "Choose automatically";
+            _coresAuto.Padding = new Thickness(4, 4, 4, 4);
+            _coresAuto.FontSize = 11;
+            _coresAuto.HorizontalAlignment = HorizontalAlignment.Left;
+            _coresAuto.Margin = new Thickness(0, 6, 0, 0);
+            _coresAuto.Cursor = Cursors.Hand;
+            _coresAuto.Visibility = Visibility.Collapsed;
+            _coresAuto.Click += (s, e) => _pickAutomatic();
+            StyleButton(_coresAuto, false);
+            stack.Children.Add(_coresAuto);
 
             _toggle.Margin = new Thickness(0, 10, 0, 0);
             // This is the primary action of the whole window, so it should read
@@ -1366,11 +1394,10 @@ namespace PCoinTray
                 _sliderEcho = false;
             }
 
-            // Mirror the live thread count WHILE MINING. While stopped, only
-            // prime the rail once and then leave it where the user put it -- the
-            // Start button reads _slider.Value, so re-pushing a default here is
-            // exactly what discarded a pick made before mining.
-            if (_pendingPercent < 0 && (s.WantMining || !_sliderPrimed))
+            // The rail shows the level the app has, also while mining is off: the
+            // Start button reads _slider.Value, and the level may have been picked in
+            // the tray menu. What is picked here is saved at once (CommitSlider).
+            if (_pendingPercent < 0)
             {
                 int shown = Cpu.ThreadsFor(s.Percent, coreMax, s.FastMode);
                 if (shown < 1)
@@ -1384,8 +1411,10 @@ namespace PCoinTray
                 _slider.Value = Math.Max(1, Math.Min(coreMax, shown));
                 _sliderEcho = false;
                 UpdateSliderLabel(Cpu.PercentForThreads(shown, coreMax), false);
-                _sliderPrimed = true;
             }
+
+            _coresNote.Text = CoresNote(s);
+            _coresAuto.Visibility = s.CoresPicked ? Visibility.Visible : Visibility.Collapsed;
 
             _toggle.Content = s.WantMining ? "Stop mining" : "Start mining";
             StyleButton(_toggle, !s.WantMining);
@@ -1634,9 +1663,22 @@ namespace PCoinTray
             int p = _pendingPercent;
             _pendingPercent = -1;
             UpdateSliderLabel(p, false);
-            // Moving the slider sets the effort. It does not start mining that
-            // was switched off -- that is what the button is for.
-            if (_last.WantMining && p != _last.Percent) _setPercent(p);
+            // Moving the slider chooses the number of cores, also while mining is
+            // off, and the app keeps it. It does not start mining that was switched
+            // off -- that is what the button is for.
+            if (p == _last.Percent) return;
+            _last.Percent = p;   // so that moving it back within the same second counts too
+            _pickCores(p);
+        }
+
+        //! Measuring needs fast mode, so without it nothing is promised about that.
+        internal static string CoresNote(MinerSnapshot s)
+        {
+            if (s.CoresPicked) return "You chose this number. The app keeps it, also after a restart.";
+            if (s.FastMode && s.Cores > 1)
+                return "Chosen automatically: the app measures at every start which number is fastest on this PC. "
+                     + "Move the slider to choose yourself.";
+            return "Move the slider to choose how many. The app keeps your number, also after a restart.";
         }
 
         // ---------- small helpers ----------
