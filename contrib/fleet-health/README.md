@@ -35,11 +35,12 @@ second node, and neither fights the tray or the supervisor that own the miner.
 **`miner-watchdog.sh`** (Linux, the `systemctl --user` layout)
 1. `pcoind` not active and its journal says the peers.dat is corrupt -> quarantine
    it and restart the unit (instead of the 52,727-restart loop).
-2. node synced but **0 `pcminer` threads** while `pcoin-miner.service` is active
+2. node up but **0 `pcminer` threads** while `pcoin-miner.service` is active
    -> restart the supervisor, because the supervisor is the ON switch
-   (`bitcoin-cli stopmining` alone is undone within 30 s). Never touches a node
-   still in initial block download, and restarts the supervisor at most every
-   30 minutes.
+   (`bitcoin-cli stopmining` alone is undone within 30 s), at most every 30
+   minutes. A solo miner whose node still syncs, or does not answer, is left
+   alone; a pool miner needs no synced node.
+   `test_miner_watchdog.sh` tests it with a fake node (Linux only).
 
 ## Install
 
