@@ -76,6 +76,15 @@ enum class SweepKind { SWEEP, PROBE }
 /** One transaction output, identified. */
 data class Outpoint(val txid: String, val vout: Int)
 
+/** Spendable UTXO candidate for an interactive user send (`listunspent`). */
+data class SpendableCoin(
+    val txid: String,
+    val vout: Int,
+    val amountSat: Long,
+    val confirmations: Long,
+    val isPqV2: Boolean = false,
+)
+
 /**
  * A candidate input, exactly as `listunspent` plus `gettransaction.generated`
  * describe it.
@@ -549,6 +558,61 @@ object ForwardPolicy {
             sum += u.amountSat
             if (sum >= PROBE_SAT + maxFeeSat(picked.size)) return picked
             if (picked.size >= MAX_INPUTS_PER_SWEEP) break
+        }
+        return emptyList()
+    }
+
+    /**
+     * Picks the fewest largest spendable UTXOs that cover [amountSat] plus a
+     * conservative fee margin at [rateSatVb].
+     *
+     * Bitcoin Core's default coin selection runs with a 10 sat/vB long-term
+     * fee rate, so at Normal (1 sat/vB) or Fast (5 sat/vB) on a wallet full of
+     * small pool payouts it deliberately sweeps hundreds of tiny UTXOs (350-1400
+     * inputs), spiking phone CPU for 10-30 s and paying 100x+ larger fees.
+     * Greedy largest-first minimizes input count while leaving Core's exact
+     * fee computation and change creation in charge.
+     *
+     * Returns an empty list when candidates cannot clearly cover the amount +
+     * margin, so the caller falls back to Core's automatic coin selection (which
+     * handles exact-balance / change-dropped-to-fee edge cases and produces
+     * Core's standard refusal errors).
+     */
+    fun selectUserSendInputs(
+        candidates: List<SpendableCoin>,
+        amountSat: Long,
+        rateSatVb: Double = FEE_RATE_SAT_VB,
+        destIsPqV2: Boolean = false,
+    ): List<Outpoint> {
+        if (candidates.isEmpty() || amountSat <= 0L || rateSatVb <= 0.0) return emptyList()
+
+        val ordered = candidates
+            .asSequence()
+            .filter { it.txid.isNotBlank() && it.vout >= 0 && it.amountSat > 0L }
+            .sortedWith(
+                compareByDescending<SpendableCoin> { it.amountSat }
+                    .thenByDescending { it.confirmations >= 1L }
+                    .thenBy { it.txid }
+                    .thenBy { it.vout }
+            )
+            .toList()
+        if (ordered.isEmpty()) return emptyList()
+
+        val baseVb = 12.0 + (if (destIsPqV2) 44.0 else 34.0) + 44.0
+        var vbytes = baseVb
+        var sum = 0L
+        val picked = ArrayList<Outpoint>()
+        for (c in ordered) {
+            val inputVb = if (c.isPqV2) 2150.0 else 72.0
+            val marginalFee = ceil(inputVb * rateSatVb).toLong()
+            if (c.amountSat <= marginalFee) continue
+            picked.add(Outpoint(c.txid, c.vout))
+            sum += c.amountSat
+            vbytes += inputVb
+            val feeMargin = ceil(vbytes * rateSatVb * 1.25).toLong() + 1_000L
+            if (sum >= amountSat + feeMargin) {
+                return picked
+            }
         }
         return emptyList()
     }

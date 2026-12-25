@@ -363,4 +363,93 @@ class UserSendTest {
         assertTrue(ForwardPolicy.maxFeeSatFor(20, 1) > ForwardPolicy.maxFeeSatFor(1, 2))
         assertEquals(ForwardPolicy.maxFeeSatFor(1, 2), ForwardPolicy.maxFeeSatFor(1, 2))
     }
+
+    // ---------------------------------------- largest-first user send selection
+
+    private fun coin(
+        tag: String,
+        amountSat: Long,
+        confs: Long = 10L,
+        vout: Int = 0,
+        isPqV2: Boolean = false,
+    ) = SpendableCoin(
+        txid = tag.padStart(64, '0'),
+        vout = vout,
+        amountSat = amountSat,
+        confirmations = confs,
+        isPqV2 = isPqV2,
+    )
+
+    @Test
+    fun `largest-first picks one big UTXO instead of hundreds of small pool payouts`() {
+        val smallPayouts = (1..500).map { coin("a$it", 280_000_000L) } // 2.8 PCN each
+        val bigChange = coin("big", 8_665_100_000_000L)                // 86,651 PCN
+        val picked = ForwardPolicy.selectUserSendInputs(
+            candidates = smallPayouts + bigChange,
+            amountSat = 100_000_000_000L, // 1,000 PCN
+            rateSatVb = ForwardPolicy.FeeTier.NORMAL.rateSatVb,
+        )
+        assertEquals(listOf(Outpoint(bigChange.txid, 0)), picked)
+    }
+
+    @Test
+    fun `largest-first respects higher fee tiers when an extra input is needed`() {
+        // 100.00002000 PCN covers 100 PCN at Normal (1 sat/vB) and Fast (5 sat/vB),
+        // but NOT Very fast (20 sat/vB, where conservative fee margin > 2000 sat).
+        val tight = coin("tight", 10_000_002_000L)
+        val helper = coin("helper", 500_000_000L)
+
+        val normal = ForwardPolicy.selectUserSendInputs(
+            listOf(tight, helper),
+            amountSat = 10_000_000_000L,
+            rateSatVb = ForwardPolicy.FeeTier.NORMAL.rateSatVb,
+        )
+        assertEquals(listOf(Outpoint(tight.txid, 0)), normal)
+
+        val veryFast = ForwardPolicy.selectUserSendInputs(
+            listOf(tight, helper),
+            amountSat = 10_000_000_000L,
+            rateSatVb = ForwardPolicy.FeeTier.VERY_FAST.rateSatVb,
+        )
+        assertEquals(listOf(Outpoint(tight.txid, 0), Outpoint(helper.txid, 0)), veryFast)
+    }
+
+    @Test
+    fun `largest-first prefers confirmed UTXO on equal amount tie`() {
+        val unconf = coin("1", 50_000_000_000L, confs = 0L)
+        val conf = coin("2", 50_000_000_000L, confs = 3L)
+        val picked = ForwardPolicy.selectUserSendInputs(
+            listOf(unconf, conf),
+            amountSat = 10_000_000_000L,
+            rateSatVb = ForwardPolicy.FeeTier.NORMAL.rateSatVb,
+        )
+        assertEquals(listOf(Outpoint(conf.txid, 0)), picked)
+    }
+
+    @Test
+    fun `largest-first skips uneconomic dust and falls back to Core when tight`() {
+        val dust = coin("dust", 50L) // below 72 sat/vB * 1 sat/vB
+        val tiny = coin("tiny", 10_000_000_100L)
+        // Too tight for the conservative margin -> returns empty so Core handles exact/no-change.
+        val picked = ForwardPolicy.selectUserSendInputs(
+            listOf(dust, tiny),
+            amountSat = 10_000_000_000L,
+            rateSatVb = ForwardPolicy.FeeTier.NORMAL.rateSatVb,
+        )
+        assertTrue(picked.isEmpty())
+    }
+
+    @Test
+    fun `largest-first accounts for post-quantum witness weight`() {
+        // A PQ input is ~2150 vB, so at 20 sat/vB it needs > 43,000 sat fee.
+        val pqTight = coin("pq1", 10_000_020_000L, isPqV2 = true)
+        val classic = coin("cl1", 500_000_000L, isPqV2 = false)
+        val picked = ForwardPolicy.selectUserSendInputs(
+            listOf(pqTight, classic),
+            amountSat = 10_000_000_000L,
+            rateSatVb = ForwardPolicy.FeeTier.VERY_FAST.rateSatVb,
+            destIsPqV2 = true,
+        )
+        assertEquals(listOf(Outpoint(pqTight.txid, 0), Outpoint(classic.txid, 0)), picked)
+    }
 }

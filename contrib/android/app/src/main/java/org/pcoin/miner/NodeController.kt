@@ -729,12 +729,13 @@ class NodeController(context: Context) {
         )
 
         val chain = r["getblockchaininfo"] as? JSONObject
+        val bestBlockHash = chain?.optString("bestblockhash").orEmpty()
 
         val seedWallet = prefs.seedWalletName
-        val seedBalance = seedWallet?.takeIf { it in loadedWallets }?.let { balances(it) }
+        val seedBalance = seedWallet?.takeIf { it in loadedWallets }?.let { balances(it, bestBlockHash) }
         val legacyBalance = Prefs.LEGACY_WALLET
             .takeIf { it != seedWallet && it in loadedWallets }
-            ?.let { balances(it) }
+            ?.let { balances(it, bestBlockHash) }
 
         return Stats(
             height = chain?.optLong("blocks", -1L) ?: -1L,
@@ -751,7 +752,10 @@ class NodeController(context: Context) {
         )
     }
 
-    private fun balances(wallet: String): Balances? = try {
+    private data class ImmatureCacheKey(val wallet: String, val bestBlockHash: String, val immatureBits: Long)
+    private val immatureCache = HashMap<String, Pair<ImmatureCacheKey, Long>>()
+
+    private fun balances(wallet: String, bestBlockHash: String): Balances? = try {
         val mine = (rpc.call("getbalances", wallet = wallet, readTimeoutMs = STATS_TIMEOUT_MS)
             as? JSONObject)?.optJSONObject("mine")
         if (mine == null) null else {
@@ -767,15 +771,39 @@ class NodeController(context: Context) {
                 pending = pending,
                 inFlight = flight?.first ?: -1.0,
                 inFlightCount = flight?.second ?: 0,
-                // Only asked when there is actually something maturing, so the
-                // normal case costs no extra round trip.
-                bestImmatureConfirmations = if (immature > 0.0) bestImmature(wallet) else -1L,
+                // Only asked when there is actually something maturing, and
+                // cached per (tip block hash, immature amount) so wallets with
+                // continuous pool payouts do not run listtransactions(200)
+                // every 3 seconds when no new block has arrived.
+                bestImmatureConfirmations = if (immature > 0.0) {
+                    bestImmatureCached(wallet, bestBlockHash, immature)
+                } else {
+                    synchronized(immatureCache) { immatureCache.remove(wallet) }
+                    -1L
+                },
             )
         }
     } catch (e: IOException) {
         // Unknown, not zero. Showing 0.00 for a wallet whose balance simply
         // could not be read would look exactly like the money being gone.
         null
+    }
+
+    private fun bestImmatureCached(wallet: String, bestBlockHash: String, immature: Double): Long {
+        if (bestBlockHash.isNotBlank()) {
+            val key = ImmatureCacheKey(wallet, bestBlockHash, immature.toRawBits())
+            synchronized(immatureCache) {
+                immatureCache[wallet]?.let { (cachedKey, cachedVal) ->
+                    if (cachedKey == key) return cachedVal
+                }
+            }
+            val fresh = bestImmature(wallet)
+            if (fresh >= 0L) {
+                synchronized(immatureCache) { immatureCache[wallet] = key to fresh }
+            }
+            return fresh
+        }
+        return bestImmature(wallet)
     }
 
     /**
@@ -891,7 +919,10 @@ class NodeController(context: Context) {
      * record it as a completed flush.
      */
     fun flushChainstate(): Boolean = try {
-        rpc.call("gettxoutsetinfo", readTimeoutMs = FLUSH_RPC_TIMEOUT_MS)
+        // hash_type="none" still runs ForceFlushStateToDisk() before scanning
+        // (src/rpc/blockchain.cpp:1005) while skipping SHA-256 hashing of every
+        // UTXO in the chainstate.
+        rpc.call("gettxoutsetinfo", JSONArray().put("none"), readTimeoutMs = FLUSH_RPC_TIMEOUT_MS)
         true
     } catch (e: IOException) {
         Log.w(TAG, "chainstate flush failed: ${e.message}")

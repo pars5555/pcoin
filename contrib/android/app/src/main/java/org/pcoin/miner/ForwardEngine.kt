@@ -1410,22 +1410,27 @@ class ForwardEngine(context: Context, private val node: NodeController) {
 
         // Input value comes from the node's own view of the outpoints being
         // spent, not from anything we asked for -- the fee is a difference and
-        // both sides of it must be observed.
+        // both sides of it must be observed. Batched in chunks of BATCH_SIZE so
+        // a multi-input send (e.g. MAX over hundreds of pool payouts) does not
+        // open one loopback HTTP connection per input.
         var inValue = 0L
-        for (o in annotated.inputs) {
-            val prev = rpc.call(
-                "gettxout", JSONArray().put(o.txid).put(o.vout).put(true),
+        annotated.inputs.chunked(BATCH_SIZE).forEach { chunk ->
+            val results = rpc.batchCalls(
+                chunk.map { RpcClient.Req("gettxout", JSONArray().put(it.txid).put(it.vout).put(true)) },
                 readTimeoutMs = RPC_TIMEOUT_MS,
-            ) as? JSONObject
-            if (prev == null) {
-                // Already spent or unknown: cannot compute a fee we can defend.
+            )
+            if (results.size != chunk.size) {
                 throw SendRefused("Could not read one of the coins being spent. Nothing was sent.")
             }
-            val value = if (prev.has("value")) prev.optDouble("value", -1.0) else -1.0
-            if (value.isNaN() || value < 0.0) {
-                throw SendRefused("Could not read the value of a coin being spent. Nothing was sent.")
+            for (raw in results) {
+                val prev = raw as? JSONObject
+                    ?: throw SendRefused("Could not read one of the coins being spent. Nothing was sent.")
+                val value = if (prev.has("value")) prev.optDouble("value", -1.0) else -1.0
+                if (value.isNaN() || value < 0.0) {
+                    throw SendRefused("Could not read the value of a coin being spent. Nothing was sent.")
+                }
+                inValue += toSat(value)
             }
-            inValue += toSat(value)
         }
 
         val why = ForwardPolicy.verifyUserSend(
@@ -1752,16 +1757,59 @@ class ForwardEngine(context: Context, private val node: NodeController) {
         val unresolvedReason: String?,
     )
 
-    /** Exact amount, node-selected inputs, change back to us. */
+    /**
+     * Exact amount, largest-first inputs when available (to avoid Core sweeping
+     * hundreds of small pool-payout UTXOs at 1 sat/vB and spiking phone CPU),
+     * with transparent fallback to Core's automatic coin selection on any edge
+     * case (exact-balance sends, ancestor limits, or refusal error wording).
+     */
     private fun callExactSend(
         destination: String,
         amountSat: Long,
         wallet: String,
         tier: ForwardPolicy.FeeTier,
     ): Built {
+        val chosen = try {
+            val coins = spendableCoinsForSend(wallet)
+            ForwardPolicy.selectUserSendInputs(
+                candidates = coins,
+                amountSat = amountSat,
+                rateSatVb = tier.rateSatVb,
+                destIsPqV2 = Bech32.isPqV2Address(destination),
+            )
+        } catch (e: IOException) {
+            emptyList()
+        }
+
+        if (chosen.isNotEmpty()) {
+            try {
+                val explicit = callSendRpc(destination, amountSat, wallet, tier, chosen)
+                if (explicit.complete && explicit.hex.isNotBlank()) return explicit
+            } catch (e: RpcClient.RpcError) {
+                // Fall back to Core's own selector for edge cases (e.g. a coin
+                // spent mid-flight, ancestor chain limit, or larger script size).
+                Log.d(TAG, "explicit largest-first send fell back to Core selector: ${Redact.text(e.message)}")
+            }
+        }
+        return callSendRpc(destination, amountSat, wallet, tier, explicitInputs = null)
+    }
+
+    private fun callSendRpc(
+        destination: String,
+        amountSat: Long,
+        wallet: String,
+        tier: ForwardPolicy.FeeTier,
+        explicitInputs: List<Outpoint>?,
+    ): Built {
         val options = JSONObject()
             .put("add_to_wallet", false)
             .put("fee_rate", tier.rateSatVb)
+        if (!explicitInputs.isNullOrEmpty()) {
+            val arr = JSONArray()
+            explicitInputs.forEach { arr.put(JSONObject().put("txid", it.txid).put("vout", it.vout)) }
+            options.put("inputs", arr)
+            options.put("add_inputs", false)
+        }
         // The amount goes over as an exact fixed-point STRING. AmountFromValue
         // runs ParseFixedPoint over the raw text, and a double can serialise as
         // 1.0E-8, which the node rejects.
@@ -1774,6 +1822,38 @@ class ForwardEngine(context: Context, private val node: NodeController) {
         val r = rpc.call("send", params, wallet = wallet, readTimeoutMs = BUILD_TIMEOUT_MS)
             as? JSONObject ?: return Built(false, "", "")
         return Built(r.optBoolean("complete", false), r.optString("txid"), r.optString("hex"))
+    }
+
+    private fun spendableCoinsForSend(wallet: String): List<SpendableCoin> {
+        // minconf=0, maxconf=9999999, addresses=[], include_unsafe=false:
+        // includes confirmed coins and our own trusted 0-conf change while
+        // excluding immature coinbases, locked coins, and untrusted inputs.
+        val list = rpc.call(
+            "listunspent",
+            JSONArray().put(0).put(9_999_999).put(JSONArray()).put(false),
+            wallet = wallet,
+            readTimeoutMs = LIST_TIMEOUT_MS,
+        ) as? JSONArray ?: return emptyList()
+
+        val out = ArrayList<SpendableCoin>(list.length())
+        for (i in 0 until list.length()) {
+            val o = list.optJSONObject(i) ?: continue
+            if (!o.optBoolean("spendable", false) || !o.optBoolean("safe", false)) continue
+            val txid = o.optString("txid")
+            val vout = o.optInt("vout", -1)
+            val sat = toSat(o.optDouble("amount", 0.0))
+            if (txid.isBlank() || vout < 0 || sat <= 0L) continue
+            out.add(
+                SpendableCoin(
+                    txid = txid,
+                    vout = vout,
+                    amountSat = sat,
+                    confirmations = o.optLong("confirmations", 0L),
+                    isPqV2 = Bech32.isPqV2Address(o.optString("address")),
+                )
+            )
+        }
+        return out
     }
 
     /**

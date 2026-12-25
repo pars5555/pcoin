@@ -223,65 +223,91 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="14dp"
+                android:baselineAligned="false"
                 android:orientation="horizontal">
 
                 <Button
                     android:id="@+id/send_button"
                     android:layout_width="0dp"
-                    android:layout_height="wrap_content"
+                    android:layout_height="match_parent"
                     android:layout_weight="1"
                     android:background="@drawable/btn_primary"
+                    android:gravity="center"
+                    android:maxLines="1"
                     android:minHeight="52dp"
                     android:text="@string/wallet_send"
                     android:textAllCaps="false"
                     android:textColor="@color/on_brand"
                     android:textSize="16sp"
-                    android:textStyle="bold" />
+                    android:textStyle="bold"
+                    app:autoSizeMaxTextSize="16sp"
+                    app:autoSizeMinTextSize="12sp"
+                    app:autoSizeStepGranularity="1sp"
+                    app:autoSizeTextType="uniform" />
 
                 <Button
                     android:id="@+id/refresh_button"
                     android:layout_width="0dp"
-                    android:layout_height="wrap_content"
+                    android:layout_height="match_parent"
                     android:layout_marginStart="10dp"
                     android:layout_weight="1"
                     android:background="@drawable/btn_ghost"
+                    android:gravity="center"
+                    android:maxLines="1"
                     android:minHeight="52dp"
                     android:text="@string/wallet_refresh"
                     android:textAllCaps="false"
                     android:textColor="@color/brand"
-                    android:textSize="15sp" />
+                    android:textSize="15sp"
+                    app:autoSizeMaxTextSize="15sp"
+                    app:autoSizeMinTextSize="11sp"
+                    app:autoSizeStepGranularity="1sp"
+                    app:autoSizeTextType="uniform" />
             </LinearLayout>
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
+                android:baselineAligned="false"
                 android:orientation="horizontal">
 
                 <Button
                     android:id="@+id/history_button"
                     android:layout_width="0dp"
-                    android:layout_height="wrap_content"
+                    android:layout_height="match_parent"
                     android:layout_weight="1"
                     android:background="@drawable/btn_ghost"
+                    android:gravity="center"
+                    android:maxLines="1"
                     android:minHeight="52dp"
                     android:text="@string/wallet_history"
                     android:textAllCaps="false"
                     android:textColor="@color/brand"
-                    android:textSize="15sp" />
+                    android:textSize="15sp"
+                    app:autoSizeMaxTextSize="15sp"
+                    app:autoSizeMinTextSize="11sp"
+                    app:autoSizeStepGranularity="1sp"
+                    app:autoSizeTextType="uniform" />
 
                 <Button
                     android:id="@+id/addresses_button"
                     android:layout_width="0dp"
-                    android:layout_height="wrap_content"
+                    android:layout_height="match_parent"
                     android:layout_marginStart="10dp"
                     android:layout_weight="1"
                     android:background="@drawable/btn_ghost"
+                    android:gravity="center"
+                    android:maxLines="1"
                     android:minHeight="52dp"
                     android:text="@string/wallet_addresses"
                     android:textAllCaps="false"
                     android:textColor="@color/brand"
-                    android:textSize="15sp" />
+                    android:textSize="15sp"
+                    app:autoSizeMaxTextSize="15sp"
+                    app:autoSizeMinTextSize="11sp"
+                    app:autoSizeStepGranularity="1sp"
+                    app:autoSizeTextType="uniform" />
             </LinearLayout>
         </LinearLayout>
 
@@ -317,33 +343,54 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
+                android:baselineAligned="false"
                 android:orientation="horizontal"
                 android:visibility="gone">
 
                 <Button
                     android:id="@+id/receive_mode_pq"
                     android:layout_width="0dp"
-                    android:layout_height="wrap_content"
+                    android:layout_height="match_parent"
                     android:layout_weight="1"
                     android:background="@drawable/btn_primary"
+                    android:gravity="center"
+                    android:maxLines="1"
                     android:minHeight="44dp"
+                    android:paddingStart="8dp"
+                    android:paddingTop="8dp"
+                    android:paddingEnd="8dp"
+                    android:paddingBottom="8dp"
                     android:text="@string/wallet_receive_pq"
                     android:textAllCaps="false"
                     android:textColor="@color/on_brand"
-                    android:textSize="13sp" />
+                    android:textSize="13sp"
+                    app:autoSizeMaxTextSize="13sp"
+                    app:autoSizeMinTextSize="10sp"
+                    app:autoSizeStepGranularity="1sp"
+                    app:autoSizeTextType="uniform" />
 
                 <Button
                     android:id="@+id/receive_mode_classic"
                     android:layout_width="0dp"
-                    android:layout_height="wrap_content"
+                    android:layout_height="match_parent"
                     android:layout_marginStart="8dp"
                     android:layout_weight="1"
                     android:background="@drawable/btn_ghost"
+                    android:gravity="center"
+                    android:maxLines="1"
                     android:minHeight="44dp"
+                    android:paddingStart="8dp"
+                    android:paddingTop="8dp"
+                    android:paddingEnd="8dp"
+                    android:paddingBottom="8dp"
                     android:text="@string/wallet_receive_classic"
                     android:textAllCaps="false"
                     android:textColor="@color/brand"
-                    android:textSize="13sp" />
+                    android:textSize="13sp"
+                    app:autoSizeMaxTextSize="13sp"
+                    app:autoSizeMinTextSize="10sp"
+                    app:autoSizeStepGranularity="1sp"
+                    app:autoSizeTextType="uniform" />
             </LinearLayout>
 
             <!--
@@ -376,32 +423,45 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
+                android:baselineAligned="false"
                 android:orientation="horizontal">
 
                 <Button
                     android:id="@+id/copy_button"
                     android:layout_width="0dp"
-                    android:layout_height="wrap_content"
+                    android:layout_height="match_parent"
                     android:layout_weight="1"
                     android:background="@drawable/btn_ghost"
+                    android:gravity="center"
+                    android:maxLines="1"
                     android:minHeight="48dp"
                     android:text="@string/wallet_copy"
                     android:textAllCaps="false"
                     android:textColor="@color/brand"
-                    android:textSize="15sp" />
+                    android:textSize="15sp"
+                    app:autoSizeMaxTextSize="15sp"
+                    app:autoSizeMinTextSize="11sp"
+                    app:autoSizeStepGranularity="1sp"
+                    app:autoSizeTextType="uniform" />
 
                 <Button
                     android:id="@+id/share_button"
                     android:layout_width="0dp"
-                    android:layout_height="wrap_content"
+                    android:layout_height="match_parent"
                     android:layout_marginStart="10dp"
                     android:layout_weight="1"
                     android:background="@drawable/btn_ghost"
+                    android:gravity="center"
+                    android:maxLines="1"
                     android:minHeight="48dp"
                     android:text="@string/wallet_share"
                     android:textAllCaps="false"
                     android:textColor="@color/brand"
-                    android:textSize="15sp" />
+                    android:textSize="15sp"
+                    app:autoSizeMaxTextSize="15sp"
+                    app:autoSizeMinTextSize="11sp"
+                    app:autoSizeStepGranularity="1sp"
+                    app:autoSizeTextType="uniform" />
             </LinearLayout>
         </LinearLayout>
 

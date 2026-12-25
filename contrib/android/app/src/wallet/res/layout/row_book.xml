@@ -46,6 +46,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="10dp"
+        android:baselineAligned="false"
         android:gravity="center_vertical"
         android:orientation="horizontal">
 
@@ -67,7 +68,7 @@
             android:id="@+id/row_book_send"
             android:layout_width="44dp"
             android:layout_height="44dp"
-            android:layout_marginStart="10dp"
+            android:layout_marginStart="8dp"
             android:background="@drawable/btn_ghost"
             android:contentDescription="@string/book_send"
             android:padding="11dp"
@@ -77,27 +78,47 @@
         <Button
             android:id="@+id/row_book_rename"
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="10dp"
+            android:layout_height="match_parent"
+            android:layout_marginStart="8dp"
             android:layout_weight="1"
             android:background="@drawable/btn_ghost"
-            android:minHeight="48dp"
+            android:gravity="center"
+            android:maxLines="1"
+            android:minHeight="44dp"
+            android:paddingStart="8dp"
+            android:paddingTop="8dp"
+            android:paddingEnd="8dp"
+            android:paddingBottom="8dp"
             android:text="@string/book_rename"
             android:textAllCaps="false"
             android:textColor="@color/brand"
-            android:textSize="15sp" />
+            android:textSize="14sp"
+            app:autoSizeMaxTextSize="14sp"
+            app:autoSizeMinTextSize="11sp"
+            app:autoSizeStepGranularity="1sp"
+            app:autoSizeTextType="uniform" />
 
         <Button
             android:id="@+id/row_book_remove"
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="10dp"
+            android:layout_height="match_parent"
+            android:layout_marginStart="8dp"
             android:layout_weight="1"
             android:background="@drawable/btn_ghost"
-            android:minHeight="48dp"
+            android:gravity="center"
+            android:maxLines="1"
+            android:minHeight="44dp"
+            android:paddingStart="8dp"
+            android:paddingTop="8dp"
+            android:paddingEnd="8dp"
+            android:paddingBottom="8dp"
             android:text="@string/book_remove"
             android:textAllCaps="false"
             android:textColor="@color/ink_muted"
-            android:textSize="15sp" />
+            android:textSize="14sp"
+            app:autoSizeMaxTextSize="14sp"
+            app:autoSizeMinTextSize="11sp"
+            app:autoSizeStepGranularity="1sp"
+            app:autoSizeTextType="uniform" />
     </LinearLayout>
 </LinearLayout>

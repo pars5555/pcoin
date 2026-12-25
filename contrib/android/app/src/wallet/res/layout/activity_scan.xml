@@ -33,15 +33,18 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
+        android:baselineAligned="false"
         android:orientation="horizontal"
         android:padding="20dp">
 
         <Button
             android:id="@+id/scan_cancel"
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
+            android:layout_height="match_parent"
             android:layout_weight="1"
             android:background="@drawable/btn_ghost"
+            android:gravity="center"
+            android:maxLines="1"
             android:minHeight="52dp"
             android:text="@string/scan_cancel"
             android:textAllCaps="false"
@@ -52,10 +55,12 @@
         <Button
             android:id="@+id/scan_torch"
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
+            android:layout_height="match_parent"
             android:layout_marginStart="10dp"
             android:layout_weight="1"
             android:background="@drawable/btn_ghost"
+            android:gravity="center"
+            android:maxLines="1"
             android:minHeight="52dp"
             android:text="@string/scan_torch_on"
             android:textAllCaps="false"

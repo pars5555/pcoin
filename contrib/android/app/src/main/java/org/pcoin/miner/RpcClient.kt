@@ -49,18 +49,50 @@ class RpcClient(private val dataDir: File, val port: Int = DEFAULT_RPC_PORT) {
     /** The node answered and returned a JSON-RPC error object. */
     class RpcError(val code: Int, message: String) : IOException(message)
 
+    private val cookieLock = Any()
+    private var cachedCookieMtime = -1L
+    private var cachedCookieLen = -1L
+    private var cachedCookieAuth: String? = null
+
+    private fun clearCookieCache() {
+        synchronized(cookieLock) {
+            cachedCookieMtime = -1L
+            cachedCookieLen = -1L
+            cachedCookieAuth = null
+        }
+    }
+
     private fun cookieAuth(): String {
         val f = File(dataDir, COOKIE_FILE)
+        if (!f.isFile) {
+            clearCookieCache()
+            throw NotReady("RPC cookie not written yet")
+        }
+        val mtime = f.lastModified()
+        val len = f.length()
+        synchronized(cookieLock) {
+            val cached = cachedCookieAuth
+            if (cached != null && mtime == cachedCookieMtime && len == cachedCookieLen && len > 0L) {
+                return cached
+            }
+        }
         val text = try {
-            if (!f.isFile) throw NotReady("RPC cookie not written yet")
             f.readText().trim()
-        } catch (e: NotReady) {
-            throw e
         } catch (e: IOException) {
+            clearCookieCache()
             throw NotReady("RPC cookie unreadable: ${e.message}")
         }
-        if (text.isEmpty()) throw NotReady("RPC cookie is empty")
-        return "Basic " + Base64.encodeToString(text.toByteArray(StandardCharsets.UTF_8), Base64.NO_WRAP)
+        if (text.isEmpty()) {
+            clearCookieCache()
+            throw NotReady("RPC cookie is empty")
+        }
+        val encoded = "Basic " + Base64.encodeToString(text.toByteArray(StandardCharsets.UTF_8), Base64.NO_WRAP)
+        synchronized(cookieLock) {
+            cachedCookieMtime = mtime
+            cachedCookieLen = len
+            cachedCookieAuth = encoded
+        }
+        return encoded
     }
 
     /** True if anything at all is accepting TCP connections on the RPC port. */
@@ -309,11 +341,13 @@ class RpcClient(private val dataDir: File, val port: Int = DEFAULT_RPC_PORT) {
             val text = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() } ?: ""
 
             when {
-                code == 401 || code == 403 ->
+                code == 401 || code == 403 -> {
+                    clearCookieCache()
                     throw AuthFailed(
                         "RPC on port $port rejected our cookie (HTTP $code). " +
                             "Another PCoin node is probably already using this port."
                     )
+                }
                 // Warmup: auth already passed, so this is our node, just not ready.
                 code == 503 -> throw NotReady(warmupMessage(text), warmup = true)
                 text.isBlank() -> throw NotReady("RPC HTTP $code with empty body")

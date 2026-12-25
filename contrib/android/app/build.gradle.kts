@@ -113,8 +113,11 @@ android {
             // switches mining on, and forwarding takes the largest payouts first.
             // 0.5.2 (vc 14): Kobold Pool added to pool picker; miner native binaries moved
             // to src/miner/jniLibs so the Google Play wallet flavour ships a miner-free node.
-            versionCode = 14
-            versionName = "0.5.2"
+            // 0.5.3 (vc 15): shared node/wallet performance fixes -- largest-first user send
+            // selection, batched gettxout verification, cached RPC cookie & immature scan,
+            // and hash-free chainstate flushes.
+            versionCode = 15
+            versionName = "0.5.3"
 
             buildConfigField("boolean", "MINING", "true")
             // The miner keeps 9443. This half of the change is a provable no-op
@@ -146,8 +149,8 @@ android {
             // as a downgrade. The three phones report 0.2.0; nothing in that era
             // went past versionCode 2, so 10 clears it with room and stays well
             // clear of the miner flavour's own numbering.
-            versionCode = 21
-            versionName = "0.5.2-legacy"
+            versionCode = 22
+            versionName = "0.5.3-legacy"
 
             buildConfigField("boolean", "MINING", "true")
             buildConfigField("int", "RPC_PORT", "9443")
@@ -311,8 +314,13 @@ android {
             // 0.3.3 (vc 28): bundled node built with -DENABLE_CPUMINER=OFF (no cpuminer.cpp,
             // no poolclient.cpp, no Stratum/miner RPCs) in src/wallet/jniLibs to eliminate
             // coin-miner antivirus RiskTool false positives on Google Play wallet builds.
-            versionCode = 28
-            versionName = "0.3.3"
+            // 0.3.4 (vc 29): fast low-CPU sending on high-UTXO wallets (largest-first input
+            // selection with Core fallback, batched gettxout verification, cached RPC cookie
+            // and per-block maturing-coinbase cache, hash-free gettxoutsetinfo("none") flush)
+            // plus responsive single-line button alignment across all screens (fixes narrow-screen
+            // wrapping and clipping on Normal/Fast/Very fast fee buttons).
+            versionCode = 29
+            versionName = "0.3.4"
 
             buildConfigField("boolean", "MINING", "false")
             // The ONLY genuine collision between the two apps. bitcoind is

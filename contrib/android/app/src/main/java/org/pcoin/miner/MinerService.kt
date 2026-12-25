@@ -146,6 +146,10 @@ class MinerService : Service() {
     @Volatile
     private var flushedSinceSync = false
 
+    /** Tip height at the last successful chainstate flush, so idle blocks do not re-scan the UTXO set. */
+    @Volatile
+    private var lastFlushedHeight = -1L
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -308,7 +312,11 @@ class MinerService : Service() {
         val snap = MinerState.snapshot
         // Never during IBD: the cache is churning, the flush would be repeated
         // work, and there is nothing durable to protect yet.
-        if (snap.initialBlockDownload) return
+        if (snap.initialBlockDownload || snap.height <= 0L) return
+        // Never grab cs_main for a UTXO flush while a user send or sweep is running.
+        if (forward.isEvaluating()) return
+        // Nothing new to flush if no block has arrived since the last flush.
+        if (flushedSinceSync && snap.height == lastFlushedHeight) return
 
         val now = System.currentTimeMillis()
         val due = !flushedSinceSync || now - lastFlushMs >= FLUSH_INTERVAL_MS
@@ -317,6 +325,7 @@ class MinerService : Service() {
         if (node.flushChainstate()) {
             lastFlushMs = now
             flushedSinceSync = true
+            lastFlushedHeight = snap.height
         }
     }
 
@@ -343,6 +352,8 @@ class MinerService : Service() {
                     if (node.flushChainstate()) {
                         lastFlushMs = System.currentTimeMillis()
                         flushedSinceSync = true
+                        val h = MinerState.snapshot.height
+                        if (h > 0L) lastFlushedHeight = h
                         Log.i(TAG, "task removed; chainstate flushed")
                     }
                 } catch (t: Throwable) {

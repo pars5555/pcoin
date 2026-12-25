@@ -1,5 +1,18 @@
 # PCoin Wallet — release notes
 
+## 0.3.4 (versionCode 29) — submitted 2026-12-25
+
+Play copy (en-US):
+
+```
+- Much faster, lower-CPU sending on wallets with many mining payouts (selects the largest spendable coins first and batches input checks).
+- Reduces background CPU spikes while payouts mature or chain state saves.
+- Fixes button alignment and wrapping on narrow screens, including Normal / Fast / Very fast fee buttons.
+- Your recovery phrase, balance, and address book are untouched.
+```
+
+Verified live on a restored 10,757-transaction / 252k-PCN wallet on Android 16 (`SM-F731U` Galaxy Z Flip 5): `500 PCN` send dropped from `351` inputs / `6.74 s` / `97%` CPU / `0.00023855 PCN` fee down to `1` input / `141 vB` / `0.42 s` CPU / `0.00000141 PCN` fee (`1.00 sat/vB`), verified exact `1.00` / `5.00` / `20.00 sat/vB` across Normal/Fast/Very fast, verified idle CPU `0.0%–3.5%`, and visually verified single-line aligned button rows across Home, Send, Settings, Activity, and Address Book. Passed full Gradle unit tests (`testWalletDebugUnitTest` + `testMinerDebugUnitTest`), `lintWalletRelease`, 16 KB ELF alignment (`0x4000`), miner-free binary check (`0` miner strings), and release signing cert (`2dc08424...`). Signed AAB `PCoinWallet-release-0.3.4-vc29.aab` (`SHA-256: dcd6f6e8a90d90a1bf92988a7fbeea439da83f03a27ec6e36db729aa77716079`), Google Play production edit `15546944788883624964`, sent through the Publishing API.
+
 ## 0.3.3 (versionCode 28) — submitted 2026-12-25
 
 Play copy (en-US):

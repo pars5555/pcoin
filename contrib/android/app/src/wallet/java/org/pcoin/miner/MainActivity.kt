@@ -512,7 +512,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun markReceiveModeButton(button: Button, selected: Boolean) {
         button.isEnabled = !selected
+        val pl = button.paddingLeft
+        val pt = button.paddingTop
+        val pr = button.paddingRight
+        val pb = button.paddingBottom
         button.setBackgroundResource(if (selected) R.drawable.btn_primary else R.drawable.btn_ghost)
+        button.setPadding(pl, pt, pr, pb)
         button.setTextColor(getColor(if (selected) R.color.on_brand else R.color.brand))
     }
 

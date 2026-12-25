@@ -558,6 +558,10 @@ class SendActivity : AppCompatActivity() {
             val selected = tier == feeTier
             button.isEnabled = !selected
             button.alpha = 1f
+            val pl = button.paddingLeft
+            val pt = button.paddingTop
+            val pr = button.paddingRight
+            val pb = button.paddingBottom
             if (selected) {
                 button.setBackgroundResource(R.drawable.btn_primary)
                 button.setTextColor(getColor(R.color.on_brand))
@@ -565,6 +569,7 @@ class SendActivity : AppCompatActivity() {
                 button.setBackgroundResource(R.drawable.btn_ghost)
                 button.setTextColor(getColor(R.color.brand))
             }
+            button.setPadding(pl, pt, pr, pb)
         }
     }
 

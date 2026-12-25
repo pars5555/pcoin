@@ -290,7 +290,12 @@ class HistoryActivity : AppCompatActivity() {
             // Filled, not just a different alpha. An alpha-only selected state
             // shipped once on the send screen and the owner could not see
             // which tier was chosen; the same mistake is available here.
+            val pl = b.paddingLeft
+            val pt = b.paddingTop
+            val pr = b.paddingRight
+            val pb = b.paddingBottom
             b.setBackgroundResource(if (on) R.drawable.btn_primary else R.drawable.btn_ghost)
+            b.setPadding(pl, pt, pr, pb)
             b.setTextColor(resources.getColor(if (on) R.color.on_brand else R.color.brand, theme))
         }
     }

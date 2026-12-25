@@ -112,7 +112,12 @@ class SettingsActivity : AppCompatActivity() {
             val on = tier == cur
             // Filled, not a difference in alpha. An alpha-only selected state
             // shipped once on the send screen and was invisible on a real phone.
+            val pl = button.paddingLeft
+            val pt = button.paddingTop
+            val pr = button.paddingRight
+            val pb = button.paddingBottom
             button.setBackgroundResource(if (on) R.drawable.btn_primary else R.drawable.btn_ghost)
+            button.setPadding(pl, pt, pr, pb)
             button.setTextColor(
                 resources.getColor(if (on) R.color.on_brand else R.color.brand, theme),
             )
