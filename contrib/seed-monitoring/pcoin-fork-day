@@ -43,6 +43,21 @@ RULE, ACTIVATION = "pqv2", 24000
 DEEP = 6                # reorganisations of one or two blocks are ordinary here
 NEAR = 1000             # blocks before it, about a week
 SCAN = 144              # blocks looked through in one run at most
+CLOCK_SKEW_MAX = 300    # seconds vs peers (flags well before the 15-minute post-fork split zone)
+
+
+def ntp_synced():
+    """Whether the host's system clock is NTP-synchronized (None if timedatectl is unavailable)."""
+    try:
+        r = subprocess.run(["timedatectl", "show", "-p", "NTPSynchronized", "--value"],
+                           capture_output=True, text=True, timeout=10)
+        if r.returncode == 0:
+            v = r.stdout.strip().lower()
+            if v in ("yes", "no"):
+                return v == "yes"
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
 
 
 class NoAnswer(Exception):
@@ -129,6 +144,24 @@ def examine(state):
             "It is at block %d and says that the rule of block %s is not active.\nCustomers affected: possibly -- payments seen by"
             " this node may not be real.\nWhat to do: pay nothing out that only this node confirms, and install the current"
             " PCoin release on this server." % (tip, block))
+
+    offset = None
+    try:
+        offset = int(node("getnetworkinfo").get("timeoffset", 0))
+    except (NoAnswer, AttributeError, TypeError, ValueError):
+        offset = None
+    ntp = ntp_synced()
+    if (offset is not None and abs(offset) >= CLOCK_SKEW_MAX) or ntp is False:
+        reasons = []
+        if offset is not None and abs(offset) >= CLOCK_SKEW_MAX:
+            reasons.append("peer time offset %+ds (limit +/-%ds)" % (offset, CLOCK_SKEW_MAX))
+        if ntp is False:
+            reasons.append("NTP is not synchronized")
+        trouble["clock"] = (
+            "🔴 This node's clock is out of sync",
+            "The system clock looks wrong (%s). After block %s a clock off by more than 15 minutes can put a node on its own chain.\n"
+            "Customers affected: possibly -- blocks or deposits may not match the network.\n"
+            "What to do: check `timedatectl` and `systemd-timesyncd` on this server." % ("; ".join(reasons), block))
 
     if chain.get("initialblockdownload"):
         print("still downloading the chain (block %d); the other checks wait" % tip)
@@ -226,8 +259,11 @@ def main():
         # everyone who had another block has ours.
         if not {*open_[key].get("who", [])} & {*EXPLORER_NAMES} <= found["same"]:
             continue
-        name = {"rule": "This node knows the upgrade now", "inactive": "This node applies the upgrade now"}.get(
-            key, "Our servers are on one chain again")
+        name = {
+            "rule": "This node knows the upgrade now",
+            "inactive": "This node applies the upgrade now",
+            "clock": "This node's clock is back in sync",
+        }.get(key, "Our servers are on one chain again")
         if open_[key]["told"] and not tell("🟢 " + name, "Customers affected: no.\nWhat to do: nothing.",
                                            "upgrade over %s %d" % (key, open_[key]["since"])):
             late = True

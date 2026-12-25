@@ -31,11 +31,7 @@ export const EXPECTED = [
   ['116.203.221.42',  'two payment rails, bootstrap-watch, vault audit'],
   // Added 2026-12-23: a payment rail moved here on 2026-09-26 and this list did not.
   ['89.58.3.44',      'a payment rail and its deposit watcher'],
-  // Added 2026-09-13. BOTH of these ran live PCN payment rails while being
-  // absent from this list, which meant they did not render as NOT REPORTING --
-  // they did not render at all, and the page looked complete without them.
-  // That is the precise failure this list exists to prevent, and it had it.
-  ['202.61.252.202', 'nothing of ours any more: a retired payment rail was here'],
+  // Added 2026-09-13 (202.61.252.202 was retired and cleaned off on 2026-12-25).
   ['167.233.206.186', 'a private payment rail and a node'],
 ];
 

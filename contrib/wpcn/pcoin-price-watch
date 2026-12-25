@@ -65,6 +65,9 @@ BANDS = [0.035, 0.030, 0.025, 0.020, 0.0175, 0.015]
 OUTSIDE_BANDS = [3500, 5000, 6500, 8000, 9709]
 
 ASK_MOVE_PCT = 1.0        # report an ask move of at least this much
+INDEX_URL = os.environ.get("PRICE_INDEX_URL", "https://price.pc.am/price")
+INDEX_MOVE_PCT = 25.0     # alert on >25% move of the PCN index in 7 days (either direction)
+INDEX_WINDOW_S = 7 * 86400
 KEEPER_USDT_LOW = 25.0    # near empty. Was 100; owner, 2026-09-29: "doesnt matter keeper
                           # his below 100" -- the hourly report shows the float anyway
 KEEPER_BNB_LOW = 0.005    # gas; without it the keeper cannot act at all
@@ -121,6 +124,37 @@ def get_json(url, timeout=20):
         return json.load(r)
 
 
+def check_index_move(history, now, price, window_s=INDEX_WINDOW_S, threshold_pct=INDEX_MOVE_PCT):
+    """Track PCN index samples over the last 7 days and detect >=25% moves in either direction.
+
+    Returns (pct, ref_price, updated_history). pct/ref_price are None when within limits.
+    """
+    cutoff = now - window_s
+    kept = []
+    for item in (history or []):
+        try:
+            ts, val = float(item[0]), float(item[1])
+            if ts >= cutoff and val > 0:
+                kept.append([int(ts), val])
+        except (TypeError, ValueError, IndexError):
+            continue
+    kept.sort(key=lambda x: x[0])
+
+    pct = ref = None
+    if price is not None and price > 0:
+        if kept:
+            min_p = min(v for _, v in kept)
+            max_p = max(v for _, v in kept)
+            up = (price - min_p) / min_p * 100.0
+            down = (price - max_p) / max_p * 100.0
+            cand_pct, cand_ref = (up, min_p) if abs(up) >= abs(down) else (down, max_p)
+            if abs(cand_pct) >= threshold_pct:
+                pct, ref = cand_pct, cand_ref
+        if not kept or kept[-1][1] != price or (now - kept[-1][0]) >= 3600:
+            kept.append([int(now), price])
+    return pct, ref, kept
+
+
 def main():
     try:
         st = json.load(open(STATE))
@@ -134,6 +168,7 @@ def main():
     st.setdefault("pool_band", None)
     st.setdefault("outside_band", None)
     st.setdefault("ask", None)
+    st.setdefault("index_history", [])
     st.setdefault("nagged", {})
 
     lines, unknown = [], []
@@ -182,12 +217,23 @@ def main():
                        "supply and the keeper float are all unknown this tick, not "
                        "unchanged." % (type(e).__name__, str(e)[:120]))
 
-    # ---- 2. the ask ---------------------------------------------------------
+    # ---- 2. the ask & PCN index --------------------------------------------
     ask = None
     try:
         ask = float(get_json("https://market.pc.am/api/ladder/state")["marginalPrice"])
     except Exception as e:
         unknown.append("market.pc.am is UNREADABLE (%s) -- the ask is unknown."
+                       % str(e)[:100])
+
+    index_price = None
+    try:
+        idx = get_json(INDEX_URL)
+        val = float(idx["creditRateUsd"])
+        if val <= 0:
+            raise ValueError("non-positive creditRateUsd")
+        index_price = val
+    except Exception as e:
+        unknown.append("price.pc.am is UNREADABLE (%s) -- the 7-day index-move check is unknown."
                        % str(e)[:100])
 
     # ---- 3. did the ask-follow timer run? ----------------------------------
@@ -242,6 +288,12 @@ def main():
             st["nagged"][key] = time.time()
             lines.append(text)
 
+    idx_pct, idx_ref, idx_hist = check_index_move(st["index_history"], time.time(), index_price)
+    if idx_pct is not None:
+        nag("index_move", "PCN index moved %+.1f%% within 7 days: $%.6f → $%.6f "
+            "(alarm threshold +/-%.0f%%)." % (idx_pct, idx_ref, index_price, INDEX_MOVE_PCT),
+            hours=6)
+
     if keeper_usdt is not None and keeper_usdt < KEEPER_USDT_LOW:
         nag("usdt", "keeper USDT $%.2f, below $%.0f — that float is what holds "
                     "$0.015 IN THE POOL." % (keeper_usdt, KEEPER_USDT_LOW))
@@ -258,8 +310,8 @@ def main():
     def fmt(v, f, d="?"):
         return f % v if v is not None else d
 
-    ctx = ("pool %s | ask %s | outside %s wPCN | keeper %s USDT"
-           % (fmt(pool_price, "$%.6f"), fmt(ask, "$%.6f"),
+    ctx = ("pool %s | index %s | ask %s | outside %s wPCN | keeper %s USDT"
+           % (fmt(pool_price, "$%.6f"), fmt(index_price, "$%.6f"), fmt(ask, "$%.6f"),
               fmt(outside, "%.0f"), fmt(keeper_usdt, "$%.2f")))
 
     if lines or FORCE:
@@ -297,6 +349,8 @@ def main():
         st["outside_band"] = ob
     if ask is not None:
         st["ask"] = ask
+    if index_price is not None:
+        st["index_history"] = idx_hist
     if not DRY:
         try:
             os.makedirs(os.path.dirname(STATE), exist_ok=True)

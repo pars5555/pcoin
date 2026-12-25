@@ -25,6 +25,7 @@ class World:
 
     def __init__(self):
         self.tip, self.rule, self.ibd, self.down = 22208, {"type": "buried", "active": False, "height": 24000}, False, False
+        self.timeoffset, self.ntp = 0, True
         self.peers = ["/PCoin:29.4.0/"] * 3 + ["/Satoshi:29.4.0/"]
         self.paid, self.fork, self.gone, self.stale = {}, {}, set(), set()
         self.sent, self.refuse = [], False
@@ -48,6 +49,8 @@ class World:
             return {"time": 1797000000 + int(args[1][1:], 16) * 600}
         if call == "getpeerinfo":
             return [{"subver": s} for s in self.peers]
+        if call == "getnetworkinfo":
+            return {"timeoffset": self.timeoffset}
         if call == "getblock":
             h = int(args[1][1:], 16)
             outs = [{"value": 50.0, "scriptPubKey": {"hex": "0014" + "11" * 20}}]
@@ -97,6 +100,7 @@ def fresh():
     global w
     w = World()
     m.node, m.tell = w.node, w.tell
+    m.ntp_synced = lambda: w.ntp
     if os.path.exists(STATE):
         os.remove(STATE)
     return w
@@ -249,6 +253,25 @@ with open(STATE, "w") as fh:
     json.dump({"activation": 2800, "told": {"near": 1}, "open": {"rule": {"since": 1, "told": True}}}, fh)
 go()
 check([k for _, _, k in w.news()] == ["upgrade near"], "what was said about an earlier upgrade does not count for this one")
+
+print("clock skew")
+fresh()
+w.timeoffset = 360
+rc, out = go()
+sent = w.news()
+check(rc == 0 and len(sent) == 1 and "clock is out of sync" in sent[0][0] and "+360s" in sent[0][1], "peer time offset >= 300s alerts")
+w.timeoffset = 0
+rc, out = go()
+sent = w.news()
+check(rc == 0 and len(sent) == 1 and "🟢 This node's clock is back in sync" == sent[0][0], "offset back to 0 clears")
+w.ntp = False
+rc, out = go()
+sent = w.news()
+check(rc == 0 and len(sent) == 1 and "NTP is not synchronized" in sent[0][1], "NTP unsynced alerts")
+w.ntp = True
+rc, out = go()
+sent = w.news()
+check(rc == 0 and len(sent) == 1 and "🟢 This node's clock is back in sync" == sent[0][0], "NTP back in sync clears")
 
 print("the real calls")
 fake = os.path.join(TMP, "node.py")
