@@ -319,8 +319,12 @@ android {
             // and per-block maturing-coinbase cache, hash-free gettxoutsetinfo("none") flush)
             // plus responsive single-line button alignment across all screens (fixes narrow-screen
             // wrapping and clipping on Normal/Fast/Very fast fee buttons).
-            versionCode = 29
-            versionName = "0.3.4"
+            // 0.3.5 (vc 30): Google Play In-App Updates (IMMEDIATE mode) + central oonak.ai
+            // force-update gate (throttled 10m, <=4s timeout, fail-open offline except cached
+            // min_version_code anti-bypass, HTTP 426 handling, non-dismissible Update Required
+            // blocker with read-only recovery-phrase access). Wallet flavour only.
+            versionCode = 30
+            versionName = "0.3.5"
 
             buildConfigField("boolean", "MINING", "false")
             // The ONLY genuine collision between the two apps. bitcoind is
@@ -469,6 +473,9 @@ dependencies {
     "walletImplementation"("androidx.camera:camera-camera2:1.4.2")
     "walletImplementation"("androidx.camera:camera-lifecycle:1.4.2")
     "walletImplementation"("androidx.camera:camera-view:1.4.2")
+    // Google Play In-App Updates (IMMEDIATE mode) -- wallet flavour only;
+    // the sideloaded miner APK does not distribute via Google Play.
+    "walletImplementation"("com.google.android.play:app-update-ktx:2.1.0")
 
     testImplementation("junit:junit:4.13.2")
 }

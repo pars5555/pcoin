@@ -59,6 +59,11 @@ class SignRequestActivity : AppCompatActivity() {
         renderRequest(intent)
     }
 
+    override fun onResume() {
+        super.onResume()
+        AppUpdateGate.onActivityResumed(this)
+    }
+
     private fun renderRequest(incoming: Intent?) {
         val amountView: TextView = findViewById(R.id.sr_amount)
         val addressView: TextView = findViewById(R.id.sr_address)

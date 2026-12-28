@@ -360,6 +360,7 @@ class SendActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        AppUpdateGate.onActivityResumed(this)
         MinerService.prepare(this)
         refreshGateState()
         renderGateNotice()

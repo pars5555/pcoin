@@ -38,6 +38,12 @@
             android:label="@string/set_title" />
 
         <activity
+            android:name=".UpdateRequiredActivity"
+            android:exported="false"
+            android:label="@string/update_required_title"
+            android:launchMode="singleTop" />
+
+        <activity
             android:name=".SendActivity"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
             android:exported="false"

@@ -1,5 +1,17 @@
 # PCoin Wallet — release notes
 
+## 0.3.5 (versionCode 30) — submitted 2026-12-28
+
+Play copy (en-US):
+
+```
+- Adds Google Play In-App Updates support so critical wallet and consensus updates install smoothly.
+- Adds automatic update-availability checks with offline fail-open behavior.
+- Your recovery phrase, balance, and address book are untouched.
+```
+
+Adds wallet-only Google Play In-App Updates (`com.google.android.play:app-update-ktx:2.1.0`, `IMMEDIATE` mode + `DEVELOPER_TRIGGERED_UPDATE_IN_PROGRESS` resumption) backed by the central `https://oonak.ai/api/app-version` gate (throttled ~10m when unblocked, `<= 4s` timeout, fail-open offline except locally persisted `min_version_code` anti-bypass, `X-App-*` headers + HTTP 426 handling, and a non-dismissible full-screen `UpdateRequiredActivity` with `market://` -> `store_url` fallback and a Keystore-gated read-only recovery-phrase safety link). Verified live on Android 16 (`SM-F731U` Galaxy Z Flip 5): normal launch stays on `MainActivity` (unblocked), live `&preview_force=1` opens `UpdateRequiredActivity`, pressing Back cannot dismiss it, zero crashes/exceptions in logcat, and visual UI verified on-device. Passed full Gradle unit tests (`testWalletDebugUnitTest`: `288/288`, including `8/8` in `AppUpdatePolicyTest`; `testMinerDebugUnitTest` untouched/up-to-date), `lintWalletRelease`, 16 KB ELF alignment (`0x4000` on all `arm64-v8a` & `x86_64` `.so` libs), miner-free binary check (`0` miner strings), and release signing cert (`2dc08424...`). Signed AAB `PCoinWallet-release-0.3.5-vc30.aab` (`SHA-256: ade2582196e7adc9fb983b4379a72f83f92387c6cac043cba93cf5aef5d8f8f1`), Google Play production edit `11829654386103548164`, committed via the Publishing API.
+
 ## 0.3.4 (versionCode 29) — submitted 2026-12-25
 
 Play copy (en-US):

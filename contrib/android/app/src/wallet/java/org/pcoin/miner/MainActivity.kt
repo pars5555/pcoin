@@ -139,6 +139,16 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
 
+        // If a previously received force-update floor blocks this build, present
+        // the blocker immediately (even offline / before setup).
+        if (AppUpdateGate.isCachedBlocked(this)) {
+            AppUpdateGate.showBlocker(this)
+            if (prefs.payoutAddress == null) {
+                finish()
+                return
+            }
+        }
+
         // A wallet with no wallet is a setup problem, not a home screen.
         if (prefs.payoutAddress == null) {
             startActivity(SetupActivity.intent(this))
@@ -226,6 +236,12 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        val debugPreviewForce = BuildConfig.DEBUG &&
+            intent?.getBooleanExtra(AppUpdateGate.EXTRA_DEBUG_PREVIEW_FORCE, false) == true
+        if (debugPreviewForce) {
+            intent?.removeExtra(AppUpdateGate.EXTRA_DEBUG_PREVIEW_FORCE)
+        }
+        AppUpdateGate.onActivityResumed(this, debugPreviewForce = debugPreviewForce)
         // Cheap and idempotent -- the service no-ops if its control thread is
         // already running. Covers the case where Android killed the service
         // while the screen was in the background.
