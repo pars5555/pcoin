@@ -32,7 +32,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="@string/book_address_label"
-            android:textColor="@color/ink_muted"
+            android:textColor="?attr/walletInkMuted"
             android:textSize="13sp" />
 
         <EditText
@@ -45,8 +45,8 @@
             android:importantForAutofill="no"
             android:inputType="textNoSuggestions"
             android:minHeight="48dp"
-            android:textColor="@color/ink"
-            android:textColorHint="@color/ink_muted"
+            android:textColor="?attr/walletInk"
+            android:textColorHint="?attr/walletInkMuted"
             android:textSize="13sp" />
     </LinearLayout>
 
@@ -57,7 +57,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:fontFamily="monospace"
-        android:textColor="@color/ink_muted"
+        android:textColor="?attr/walletInkMuted"
         android:textIsSelectable="true"
         android:textSize="12sp"
         android:visibility="gone" />
@@ -67,7 +67,7 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="14dp"
         android:text="@string/book_name_label"
-        android:textColor="@color/ink_muted"
+        android:textColor="?attr/walletInkMuted"
         android:textSize="13sp" />
 
     <EditText
@@ -79,8 +79,8 @@
         android:importantForAutofill="no"
         android:inputType="textCapWords"
         android:minHeight="48dp"
-        android:textColor="@color/ink"
-        android:textColorHint="@color/ink_muted"
+        android:textColor="?attr/walletInk"
+        android:textColorHint="?attr/walletInkMuted"
         android:textSize="16sp" />
 
     <TextView

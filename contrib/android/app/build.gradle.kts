@@ -323,8 +323,11 @@ android {
             // force-update gate (throttled 10m, <=4s timeout, fail-open offline except cached
             // min_version_code anti-bypass, HTTP 426 handling, non-dismissible Update Required
             // blocker with read-only recovery-phrase access). Wallet flavour only.
-            versionCode = 30
-            versionName = "0.3.5"
+            // 0.3.6 (vc 31): Opt-in Material You Dynamic Color on Android 12+ (default OFF,
+            // Settings -> Appearance beside System/Light/Dark, instant recreate(), semantic
+            // status/incoming/warning/error colors preserved, 60-locale parity). Wallet flavour only.
+            versionCode = 31
+            versionName = "0.3.6"
 
             buildConfigField("boolean", "MINING", "false")
             // The ONLY genuine collision between the two apps. bitcoind is
@@ -437,11 +440,20 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+
+    lint {
+        // Wallet ships 60-locale native translations for Appearance / Dynamic
+        // Color / release highlights while core wallet copy stays English-led.
+        disable += "MissingTranslation"
+    }
 }
 
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
+    // Material Components (DynamicColors API for opt-in Android 12+ Material You)
+    // -- wallet flavour only; the sideloaded miner APK stays lean and untouched.
+    "walletImplementation"("com.google.android.material:material:1.12.0")
 
     // The BIP39/BIP32/secp256k1 stack under org.pcoin.miner.wallet has no
     // Android imports precisely so it can be run on a plain JVM against the

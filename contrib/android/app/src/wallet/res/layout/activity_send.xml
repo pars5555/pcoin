@@ -13,7 +13,7 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/canvas"
+    android:background="?attr/walletCanvas"
     android:fillViewport="true">
 
     <LinearLayout
@@ -26,7 +26,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="@string/send_title"
-            android:textColor="@color/ink"
+            android:textColor="?attr/walletInk"
             android:textSize="26sp"
             android:textStyle="bold" />
 
@@ -35,7 +35,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
-            android:textColor="@color/ink_muted"
+            android:textColor="?attr/walletInkMuted"
             android:textSize="15sp" />
 
         <!-- Shown only when this phone cannot put a device unlock in front of
@@ -49,7 +49,7 @@
             android:layout_marginTop="10dp"
             android:background="@drawable/strip_wait"
             android:padding="12dp"
-            android:textColor="@color/ink"
+            android:textColor="?attr/walletInk"
             android:textSize="13sp"
             android:visibility="gone" />
 
@@ -68,7 +68,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="@string/send_to_label"
-                android:textColor="@color/ink_muted"
+                android:textColor="?attr/walletInkMuted"
                 android:textSize="14sp" />
 
             <!-- Address and scanner on one row. The icon button is square and
@@ -94,8 +94,8 @@
                     android:inputType="textNoSuggestions"
                     android:minHeight="52dp"
                     android:padding="14dp"
-                    android:textColor="@color/ink"
-                    android:textColorHint="@color/ink_muted"
+                    android:textColor="?attr/walletInk"
+                    android:textColorHint="?attr/walletInkMuted"
                     android:textSize="14sp" />
 
                 <ImageButton
@@ -108,7 +108,7 @@
                     android:padding="13dp"
                     android:scaleType="fitCenter"
                     android:src="@drawable/ic_qr"
-                    app:tint="@color/brand" />
+                    app:tint="?attr/walletBrand" />
             </LinearLayout>
 
             <!-- Says whether this address has a name in the address book.
@@ -137,7 +137,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="14dp"
                     android:text="@string/send_book_label"
-                    android:textColor="@color/ink_muted"
+                    android:textColor="?attr/walletInkMuted"
                     android:textSize="14sp" />
 
                 <!--
@@ -172,7 +172,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="16dp"
                 android:text="@string/send_amount_label"
-                android:textColor="@color/ink_muted"
+                android:textColor="?attr/walletInkMuted"
                 android:textSize="14sp" />
 
             <LinearLayout
@@ -193,8 +193,8 @@
                     android:inputType="numberDecimal"
                     android:minHeight="52dp"
                     android:padding="14dp"
-                    android:textColor="@color/ink"
-                    android:textColorHint="@color/ink_muted"
+                    android:textColor="?attr/walletInk"
+                    android:textColorHint="?attr/walletInkMuted"
                     android:textSize="18sp"
                     android:importantForAutofill="no" />
 
@@ -207,7 +207,7 @@
                     android:minHeight="52dp"
                     android:text="@string/send_max"
                     android:textAllCaps="false"
-                    android:textColor="@color/brand"
+                    android:textColor="?attr/walletBrand"
                     android:textSize="15sp" />
             </LinearLayout>
 
@@ -216,7 +216,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="16dp"
                 android:text="@string/send_fee_label"
-                android:textColor="@color/ink_muted"
+                android:textColor="?attr/walletInkMuted"
                 android:textSize="14sp" />
 
             <LinearLayout
@@ -241,7 +241,7 @@
                     android:paddingBottom="10dp"
                     android:text="@string/send_fee_normal"
                     android:textAllCaps="false"
-                    android:textColor="@color/brand"
+                    android:textColor="?attr/walletBrand"
                     android:textSize="14sp"
                     app:autoSizeMaxTextSize="14sp"
                     app:autoSizeMinTextSize="11sp"
@@ -264,7 +264,7 @@
                     android:paddingBottom="10dp"
                     android:text="@string/send_fee_fast"
                     android:textAllCaps="false"
-                    android:textColor="@color/brand"
+                    android:textColor="?attr/walletBrand"
                     android:textSize="14sp"
                     app:autoSizeMaxTextSize="14sp"
                     app:autoSizeMinTextSize="11sp"
@@ -287,7 +287,7 @@
                     android:paddingBottom="10dp"
                     android:text="@string/send_fee_very_fast"
                     android:textAllCaps="false"
-                    android:textColor="@color/brand"
+                    android:textColor="?attr/walletBrand"
                     android:textSize="14sp"
                     app:autoSizeMaxTextSize="14sp"
                     app:autoSizeMinTextSize="11sp"
@@ -300,7 +300,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
                 android:text="@string/send_fee_hint"
-                android:textColor="@color/ink_muted"
+                android:textColor="?attr/walletInkMuted"
                 android:textSize="12sp" />
 
             <TextView
@@ -321,7 +321,7 @@
                 android:minHeight="52dp"
                 android:text="@string/send_review"
                 android:textAllCaps="false"
-                android:textColor="@color/on_brand"
+                android:textColor="?attr/walletOnBrand"
                 android:textSize="16sp"
                 android:textStyle="bold" />
         </LinearLayout>
@@ -342,7 +342,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="@string/send_check_title"
-                android:textColor="@color/ink"
+                android:textColor="?attr/walletInk"
                 android:textSize="17sp"
                 android:textStyle="bold" />
 
@@ -351,7 +351,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
                 android:text="@string/send_check_hint"
-                android:textColor="@color/ink_muted"
+                android:textColor="?attr/walletInkMuted"
                 android:textSize="13sp" />
 
             <!-- The book's name for the destination the NODE built, not for
@@ -362,7 +362,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="14dp"
-                android:textColor="@color/brand"
+                android:textColor="?attr/walletBrand"
                 android:textSize="15sp"
                 android:textStyle="bold"
                 android:visibility="gone" />
@@ -375,7 +375,7 @@
                 android:background="@drawable/bg_inset"
                 android:fontFamily="monospace"
                 android:padding="14dp"
-                android:textColor="@color/ink"
+                android:textColor="?attr/walletInk"
                 android:textSize="13sp" />
 
             <TextView
@@ -383,7 +383,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="14dp"
-                android:textColor="@color/ink"
+                android:textColor="?attr/walletInk"
                 android:textSize="15sp" />
 
             <TextView
@@ -391,21 +391,21 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
-                android:textColor="@color/ink_muted"
+                android:textColor="?attr/walletInkMuted"
                 android:textSize="15sp" />
 
             <View
                 android:layout_width="match_parent"
                 android:layout_height="1dp"
                 android:layout_marginTop="12dp"
-                android:background="@color/hairline" />
+                android:background="?attr/walletHairline" />
 
             <TextView
                 android:id="@+id/review_total"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
-                android:textColor="@color/ink"
+                android:textColor="?attr/walletInk"
                 android:textSize="16sp"
                 android:textStyle="bold" />
 
@@ -427,7 +427,7 @@
                 android:minHeight="52dp"
                 android:text="@string/send_confirm"
                 android:textAllCaps="false"
-                android:textColor="@color/on_brand"
+                android:textColor="?attr/walletOnBrand"
                 android:textSize="16sp"
                 android:textStyle="bold" />
 
@@ -440,7 +440,7 @@
                 android:minHeight="48dp"
                 android:text="@string/send_back"
                 android:textAllCaps="false"
-                android:textColor="@color/brand"
+                android:textColor="?attr/walletBrand"
                 android:textSize="15sp" />
         </LinearLayout>
 
@@ -460,7 +460,7 @@
                 android:id="@+id/result_title"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:textColor="@color/ink"
+                android:textColor="?attr/walletInk"
                 android:textSize="17sp"
                 android:textStyle="bold" />
 
@@ -469,7 +469,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
-                android:textColor="@color/ink_muted"
+                android:textColor="?attr/walletInkMuted"
                 android:textSize="14sp" />
 
             <!--
@@ -488,7 +488,7 @@
                 android:background="@drawable/bg_inset"
                 android:fontFamily="monospace"
                 android:padding="14dp"
-                android:textColor="@color/ink"
+                android:textColor="?attr/walletInk"
                 android:textIsSelectable="true"
                 android:textSize="13sp"
                 android:visibility="gone" />
@@ -499,7 +499,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
-                android:textColor="@color/brand"
+                android:textColor="?attr/walletBrand"
                 android:textSize="15sp"
                 android:textStyle="bold"
                 android:visibility="gone" />
@@ -512,7 +512,7 @@
                 android:background="@drawable/bg_inset"
                 android:fontFamily="monospace"
                 android:padding="14dp"
-                android:textColor="@color/ink"
+                android:textColor="?attr/walletInk"
                 android:textIsSelectable="true"
                 android:textSize="12sp"
                 android:visibility="gone" />
@@ -539,7 +539,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="@string/send_save_title"
-                    android:textColor="@color/ink"
+                    android:textColor="?attr/walletInk"
                     android:textSize="15sp"
                     android:textStyle="bold" />
 
@@ -548,7 +548,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
                     android:text="@string/send_save_body"
-                    android:textColor="@color/ink_muted"
+                    android:textColor="?attr/walletInkMuted"
                     android:textSize="13sp" />
 
                 <EditText
@@ -560,8 +560,8 @@
                     android:importantForAutofill="no"
                     android:inputType="textCapWords"
                     android:minHeight="48dp"
-                    android:textColor="@color/ink"
-                    android:textColorHint="@color/ink_muted"
+                    android:textColor="?attr/walletInk"
+                    android:textColorHint="?attr/walletInkMuted"
                     android:textSize="16sp" />
 
                 <TextView
@@ -582,7 +582,7 @@
                     android:minHeight="48dp"
                     android:text="@string/book_save"
                     android:textAllCaps="false"
-                    android:textColor="@color/brand"
+                    android:textColor="?attr/walletBrand"
                     android:textSize="15sp" />
             </LinearLayout>
 
@@ -595,7 +595,7 @@
                 android:minHeight="52dp"
                 android:text="@string/send_done"
                 android:textAllCaps="false"
-                android:textColor="@color/on_brand"
+                android:textColor="?attr/walletOnBrand"
                 android:textSize="16sp"
                 android:textStyle="bold" />
         </LinearLayout>

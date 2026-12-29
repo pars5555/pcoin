@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">Darstellung</string>
+    <string name="set_theme_system">System</string>
+    <string name="set_theme_light">Hell</string>
+    <string name="set_theme_dark">Dunkel</string>
+    <string name="set_dynamic_color_title">Dynamische Farben</string>
+    <string name="set_dynamic_color_subtitle">An Hintergrundfarben anpassen (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">Optionale Material You Dynamische Farben ab Android 12 (Einstellungen → Darstellung)</string>
+</resources>

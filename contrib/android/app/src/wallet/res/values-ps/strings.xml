@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">بڼه</string>
+    <string name="set_theme_system">سیسټم</string>
+    <string name="set_theme_light">روښانه</string>
+    <string name="set_theme_dark">تیاره</string>
+    <string name="set_dynamic_color_title">متحرک رنګ</string>
+    <string name="set_dynamic_color_subtitle">د خپل والپیپر رنګونو سره سمون ورکړئ (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">په Android 12+ کې اختیاري Material You متحرک رنګ (تنظیمات ← بڼه)</string>
+</resources>

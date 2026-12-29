@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">መልክ</string>
+    <string name="set_theme_system">ስርዓት</string>
+    <string name="set_theme_light">ብሩህ</string>
+    <string name="set_theme_dark">ጨለማ</string>
+    <string name="set_dynamic_color_title">ተለዋዋጭ ቀለም</string>
+    <string name="set_dynamic_color_subtitle">ከግድግዳ ወረቀትዎ ቀለሞች ጋር አዛምድ (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">በAndroid 12+ ላይ አማራጭ Material You ተለዋዋጭ ቀለም (ቅንብሮች → መልክ)</string>
+</resources>

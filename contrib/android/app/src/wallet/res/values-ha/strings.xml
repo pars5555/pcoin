@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">Kama</string>
+    <string name="set_theme_system">Tsari</string>
+    <string name="set_theme_light">Haske</string>
+    <string name="set_theme_dark">Duhu</string>
+    <string name="set_dynamic_color_title">Launi mai canzawa</string>
+    <string name="set_dynamic_color_subtitle">Daidaita da launukan bangon wayarka (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">Zaɓin Material You Dynamic Color akan Android 12+ (Saituna → Kama)</string>
+</resources>

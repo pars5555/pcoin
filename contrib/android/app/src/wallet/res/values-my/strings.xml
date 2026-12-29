@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">အသွင်အပြင်</string>
+    <string name="set_theme_system">စနစ်</string>
+    <string name="set_theme_light">အလင်း</string>
+    <string name="set_theme_dark">အမှောင်</string>
+    <string name="set_dynamic_color_title">ပြောင်းလဲနိုင်သောအရောင်</string>
+    <string name="set_dynamic_color_subtitle">သင့်နောက်ခံပုံအရောင်များနှင့် ကိုက်ညီစေပါ (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">Android 12+ တွင် ရွေးချယ်နိုင်သော Material You Dynamic Color (ဆက်တင်များ → အသွင်အပြင်)</string>
+</resources>

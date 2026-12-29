@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">外観</string>
+    <string name="set_theme_system">システム</string>
+    <string name="set_theme_light">ライト</string>
+    <string name="set_theme_dark">ダーク</string>
+    <string name="set_dynamic_color_title">ダイナミックカラー</string>
+    <string name="set_dynamic_color_subtitle">壁紙の色に合わせる（Android 12+）</string>
+    <string name="whats_new_0_3_6_dynamic_color">Android 12以降で任意のMaterial Youダイナミックカラーに対応（設定 → 外観）</string>
+</resources>

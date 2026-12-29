@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">화면 스타일</string>
+    <string name="set_theme_system">시스템</string>
+    <string name="set_theme_light">라이트</string>
+    <string name="set_theme_dark">다크</string>
+    <string name="set_dynamic_color_title">동적 색상</string>
+    <string name="set_dynamic_color_subtitle">배경화면 색상과 맞추기 (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">Android 12+에서 선택형 Material You 동적 색상 지원 (설정 → 화면 스타일)</string>
+</resources>

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">المظهر</string>
+    <string name="set_theme_system">النظام</string>
+    <string name="set_theme_light">فاتح</string>
+    <string name="set_theme_dark">داكن</string>
+    <string name="set_dynamic_color_title">الألوان الديناميكية</string>
+    <string name="set_dynamic_color_subtitle">مطابقة ألوان خلفية الشاشة (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">دعم اختياري لألوان Material You الديناميكية على Android 12+ (الإعدادات ← المظهر)</string>
+</resources>

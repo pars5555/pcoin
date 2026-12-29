@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">ظاهر</string>
+    <string name="set_theme_system">سیستم</string>
+    <string name="set_theme_light">روشن</string>
+    <string name="set_theme_dark">تیره</string>
+    <string name="set_dynamic_color_title">رنگ پویا</string>
+    <string name="set_dynamic_color_subtitle">هماهنگی با رنگ‌های تصویر زمینه شما (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">رنگ پویا و اختیاری Material You در Android 12+ (تنظیمات ← ظاهر)</string>
+</resources>

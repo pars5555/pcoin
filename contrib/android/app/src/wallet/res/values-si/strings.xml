@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">පෙනුම</string>
+    <string name="set_theme_system">පද්ධතිය</string>
+    <string name="set_theme_light">ආලෝක</string>
+    <string name="set_theme_dark">අඳුරු</string>
+    <string name="set_dynamic_color_title">ගතික වර්ණ</string>
+    <string name="set_dynamic_color_subtitle">ඔබේ බිතුපත් වර්ණ සමඟ ගලපන්න (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">Android 12+ හි විකල්ප Material You ගතික වර්ණ (සැකසීම් → පෙනුම)</string>
+</resources>

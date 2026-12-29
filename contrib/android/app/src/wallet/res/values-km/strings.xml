@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">រូបរាង</string>
+    <string name="set_theme_system">ប្រព័ន្ធ</string>
+    <string name="set_theme_light">ភ្លឺ</string>
+    <string name="set_theme_dark">ងងឹត</string>
+    <string name="set_dynamic_color_title">ពណ៌ថាមវន្ត</string>
+    <string name="set_dynamic_color_subtitle">ផ្គូផ្គងពណ៌ផ្ទាំងរូបភាពរបស់អ្នក (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">ជម្រើសពណ៌ថាមវន្ត Material You លើ Android 12+ (ការកំណត់ → រូបរាង)</string>
+</resources>

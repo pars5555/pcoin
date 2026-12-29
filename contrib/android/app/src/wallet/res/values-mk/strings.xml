@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">Изглед</string>
+    <string name="set_theme_system">Систем</string>
+    <string name="set_theme_light">Светла</string>
+    <string name="set_theme_dark">Темна</string>
+    <string name="set_dynamic_color_title">Динамични бои</string>
+    <string name="set_dynamic_color_subtitle">Усогласи со боите на позадината (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">Опционални Material You динамични бои на Android 12+ (Поставки → Изглед)</string>
+</resources>

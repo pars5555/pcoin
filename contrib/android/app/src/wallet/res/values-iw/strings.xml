@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">מראה</string>
+    <string name="set_theme_system">מערכת</string>
+    <string name="set_theme_light">בהיר</string>
+    <string name="set_theme_dark">כהה</string>
+    <string name="set_dynamic_color_title">צבע דינמי</string>
+    <string name="set_dynamic_color_subtitle">התאמה לצבעי הטפט שלך (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">צבע דינמי אופציונלי של Material You ב-Android 12+ (הגדרות ← מראה)</string>
+</resources>

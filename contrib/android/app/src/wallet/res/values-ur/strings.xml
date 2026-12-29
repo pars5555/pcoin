@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">ظاہری شکل</string>
+    <string name="set_theme_system">سسٹم</string>
+    <string name="set_theme_light">روشن</string>
+    <string name="set_theme_dark">تاریک</string>
+    <string name="set_dynamic_color_title">متحرک رنگ</string>
+    <string name="set_dynamic_color_subtitle">اپنے وال پیپر کے رنگوں سے ہم آہنگ کریں (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">Android 12+ پر اختیاری Material You متحرک رنگ (ترتیبات ← ظاہری شکل)</string>
+</resources>

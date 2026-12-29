@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">Оформление</string>
+    <string name="set_theme_system">Система</string>
+    <string name="set_theme_light">Светлая</string>
+    <string name="set_theme_dark">Тёмная</string>
+    <string name="set_dynamic_color_title">Динамические цвета</string>
+    <string name="set_dynamic_color_subtitle">Подстраивать под цвета обоев (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">Опциональные динамические цвета Material You на Android 12+ (Настройки → Оформление)</string>
+</resources>

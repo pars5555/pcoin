@@ -21,7 +21,7 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
 
-    <application>
+    <application android:name=".WalletApplication">
         <!-- Send is reached from the home screen only, never from outside the
              app: no intent-filter, not exported. A payment screen that any other
              app can launch with extras is a phishing surface. -->

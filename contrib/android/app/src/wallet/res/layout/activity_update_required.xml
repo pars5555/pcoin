@@ -2,7 +2,7 @@
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/canvas"
+    android:background="?attr/walletCanvas"
     android:fillViewport="true">
 
     <LinearLayout
@@ -24,7 +24,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:text="@string/update_required_title"
-                android:textColor="@color/ink"
+                android:textColor="?attr/walletInk"
                 android:textSize="24sp"
                 android:textStyle="bold" />
 
@@ -33,7 +33,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
-                android:textColor="@color/ink_muted"
+                android:textColor="?attr/walletInkMuted"
                 android:textSize="13sp" />
 
             <TextView
@@ -43,7 +43,7 @@
                 android:layout_marginTop="16dp"
                 android:lineSpacingMultiplier="1.2"
                 android:text="@string/update_required_body"
-                android:textColor="@color/ink"
+                android:textColor="?attr/walletInk"
                 android:textSize="16sp" />
 
             <TextView
@@ -53,7 +53,7 @@
                 android:layout_marginTop="14dp"
                 android:background="@drawable/strip_wait"
                 android:padding="12dp"
-                android:textColor="@color/ink"
+                android:textColor="?attr/walletInk"
                 android:textSize="14sp"
                 android:visibility="gone" />
 
@@ -66,7 +66,7 @@
                 android:minHeight="48dp"
                 android:text="@string/update_required_action"
                 android:textAllCaps="false"
-                android:textColor="@color/on_brand"
+                android:textColor="?attr/walletOnBrand"
                 android:textSize="16sp"
                 android:textStyle="bold" />
 
@@ -79,7 +79,7 @@
                 android:minHeight="48dp"
                 android:text="@string/update_required_backup"
                 android:textAllCaps="false"
-                android:textColor="@color/brand"
+                android:textColor="?attr/walletBrand"
                 android:textSize="15sp"
                 android:visibility="gone" />
         </LinearLayout>

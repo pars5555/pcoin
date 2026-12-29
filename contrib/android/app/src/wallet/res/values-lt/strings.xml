@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">Išvaizda</string>
+    <string name="set_theme_system">Sistema</string>
+    <string name="set_theme_light">Šviesi</string>
+    <string name="set_theme_dark">Tamsi</string>
+    <string name="set_dynamic_color_title">Dinaminės spalvos</string>
+    <string name="set_dynamic_color_subtitle">Derinti prie ekrano fono spalvų (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">Pasirenkamos „Material You“ dinaminės spalvos „Android 12+“ įrenginiuose (Nustatymai → Išvaizda)</string>
+</resources>

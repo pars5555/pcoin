@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">Vzhľad</string>
+    <string name="set_theme_system">Systém</string>
+    <string name="set_theme_light">Svetlý</string>
+    <string name="set_theme_dark">Tmavý</string>
+    <string name="set_dynamic_color_title">Dynamické farby</string>
+    <string name="set_dynamic_color_subtitle">Prispôsobiť farbám tapety (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">Voliteľné dynamické farby Material You v systéme Android 12+ (Nastavenia → Vzhľad)</string>
+</resources>

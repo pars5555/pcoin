@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">Hitsura</string>
+    <string name="set_theme_system">Sistema</string>
+    <string name="set_theme_light">Maliwanag</string>
+    <string name="set_theme_dark">Madilim</string>
+    <string name="set_dynamic_color_title">Dynamic Color</string>
+    <string name="set_dynamic_color_subtitle">Itugma sa mga kulay ng iyong wallpaper (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">Opsyonal na Material You Dynamic Color sa Android 12+ (Mga Setting → Hitsura)</string>
+</resources>

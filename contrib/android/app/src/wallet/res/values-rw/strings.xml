@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">Imigaragarire</string>
+    <string name="set_theme_system">Sisitemu</string>
+    <string name="set_theme_light">Urumuri</string>
+    <string name="set_theme_dark">Umwijima</string>
+    <string name="set_dynamic_color_title">Amabara ahinduka</string>
+    <string name="set_dynamic_color_subtitle">Guhuza n\'amabara y\'ifoto y\'inyuma (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">Amabara ya Material You ku bushake kuri Android 12+ (Igenamiterere → Imigaragarire)</string>
+</resources>

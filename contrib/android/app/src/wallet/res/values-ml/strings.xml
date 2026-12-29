@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">രൂപം</string>
+    <string name="set_theme_system">സിസ്റ്റം</string>
+    <string name="set_theme_light">ലൈറ്റ്</string>
+    <string name="set_theme_dark">ഡാർക്ക്</string>
+    <string name="set_dynamic_color_title">ഡൈനാമിക് കളർ</string>
+    <string name="set_dynamic_color_subtitle">നിങ്ങളുടെ വാൾപേപ്പർ നിറങ്ങളുമായി പൊരുത്തപ്പെടുത്തുക (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">Android 12+-ൽ ഓപ്ഷണൽ Material You ഡൈനാമിക് കളർ (ക്രമീകരണങ്ങൾ → രൂപം)</string>
+</resources>

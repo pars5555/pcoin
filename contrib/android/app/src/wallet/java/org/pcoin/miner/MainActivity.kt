@@ -534,7 +534,12 @@ class MainActivity : AppCompatActivity() {
         val pb = button.paddingBottom
         button.setBackgroundResource(if (selected) R.drawable.btn_primary else R.drawable.btn_ghost)
         button.setPadding(pl, pt, pr, pb)
-        button.setTextColor(getColor(if (selected) R.color.on_brand else R.color.brand))
+        button.setTextColor(
+            resolveThemeColor(
+                if (selected) R.attr.walletOnBrand else R.attr.walletBrand,
+                if (selected) R.color.on_brand else R.color.brand,
+            ),
+        )
     }
 
     // --------------------------------------------------- post-quantum (pc1z)

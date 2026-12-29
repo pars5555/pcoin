@@ -296,7 +296,12 @@ class HistoryActivity : AppCompatActivity() {
             val pb = b.paddingBottom
             b.setBackgroundResource(if (on) R.drawable.btn_primary else R.drawable.btn_ghost)
             b.setPadding(pl, pt, pr, pb)
-            b.setTextColor(resources.getColor(if (on) R.color.on_brand else R.color.brand, theme))
+            b.setTextColor(
+                resolveThemeColor(
+                    if (on) R.attr.walletOnBrand else R.attr.walletBrand,
+                    if (on) R.color.on_brand else R.color.brand,
+                ),
+            )
         }
     }
 
@@ -378,10 +383,13 @@ class HistoryActivity : AppCompatActivity() {
             amount.text = sign + Fmt.coinsSat(e.amountSat)
             amount.setTextColor(
                 when (e.kind) {
-                    ForwardEngine.HistoryEntry.Kind.SENT -> getColorCompat(R.color.ink)
-                    ForwardEngine.HistoryEntry.Kind.CONFLICTED -> getColorCompat(R.color.ink_muted)
-                    ForwardEngine.HistoryEntry.Kind.MATURING -> getColorCompat(R.color.ink_muted)
-                    else -> getColorCompat(R.color.brand)
+                    ForwardEngine.HistoryEntry.Kind.SENT ->
+                        resolveThemeColor(R.attr.walletInk, R.color.ink)
+                    ForwardEngine.HistoryEntry.Kind.CONFLICTED ->
+                        resolveThemeColor(R.attr.walletInkMuted, R.color.ink_muted)
+                    ForwardEngine.HistoryEntry.Kind.MATURING ->
+                        resolveThemeColor(R.attr.walletInkMuted, R.color.ink_muted)
+                    else -> getColorCompat(R.color.good)
                 }
             )
 

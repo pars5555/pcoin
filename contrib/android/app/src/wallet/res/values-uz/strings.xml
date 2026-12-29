@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">Ko\'rinish</string>
+    <string name="set_theme_system">Tizim</string>
+    <string name="set_theme_light">Yorug\'</string>
+    <string name="set_theme_dark">Tungi</string>
+    <string name="set_dynamic_color_title">Dinamik rang</string>
+    <string name="set_dynamic_color_subtitle">Fon rasmi ranglariga moslashtirish (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">Android 12+ uchun ixtiyoriy Material You dinamik rangi (Sozlamalar → Ko\'rinish)</string>
+</resources>

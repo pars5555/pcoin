@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">Utseende</string>
+    <string name="set_theme_system">System</string>
+    <string name="set_theme_light">Ljust</string>
+    <string name="set_theme_dark">Mörkt</string>
+    <string name="set_dynamic_color_title">Dynamiska färger</string>
+    <string name="set_dynamic_color_subtitle">Matcha färgerna i din bakgrundsbild (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">Valfria Material You dynamiska färger på Android 12+ (Inställningar → Utseende)</string>
+</resources>

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">Ulkoasu</string>
+    <string name="set_theme_system">Järjestelmä</string>
+    <string name="set_theme_light">Vaalea</string>
+    <string name="set_theme_dark">Tumma</string>
+    <string name="set_dynamic_color_title">Dynaamiset värit</string>
+    <string name="set_dynamic_color_subtitle">Mukauta taustakuvasi väreihin (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">Valinnaiset Material You -dynaamiset värit Android 12+ -laitteissa (Asetukset → Ulkoasu)</string>
+</resources>

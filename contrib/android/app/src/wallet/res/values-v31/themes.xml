@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Material You Dynamic Color overlay for Android 12+ (API 31+), Light mode.
+  Applied strictly when the user enables Dynamic Color in Settings -> Appearance.
+  Semantic incoming/warning/error colors (@color/good, @color/wait, @color/alert)
+  are never overridden here.
+-->
+<resources>
+    <style name="ThemeOverlay.PCoinWallet.DynamicColor" parent="ThemeOverlay.Material3.DynamicColors.DayNight">
+        <item name="walletCanvas">@android:color/system_neutral1_10</item>
+        <item name="walletSurface">@android:color/system_neutral1_0</item>
+        <item name="walletHairline">@android:color/system_neutral2_200</item>
+        <item name="walletInk">@android:color/system_neutral1_900</item>
+        <item name="walletInkMuted">@android:color/system_neutral2_600</item>
+        <item name="walletBrand">@android:color/system_accent1_600</item>
+        <item name="walletOnBrand">@android:color/system_neutral1_0</item>
+        <item name="walletTintNeutral">@android:color/system_neutral2_100</item>
+
+        <item name="android:windowBackground">?attr/walletCanvas</item>
+        <item name="android:colorBackground">?attr/walletCanvas</item>
+        <item name="android:textColorPrimary">?attr/walletInk</item>
+        <item name="android:textColorSecondary">?attr/walletInkMuted</item>
+        <item name="colorAccent">?attr/walletBrand</item>
+        <item name="colorControlActivated">?attr/walletBrand</item>
+    </style>
+</resources>

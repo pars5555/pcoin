@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">Videz</string>
+    <string name="set_theme_system">Sistem</string>
+    <string name="set_theme_light">Svetla</string>
+    <string name="set_theme_dark">Temna</string>
+    <string name="set_dynamic_color_title">Dinamične barve</string>
+    <string name="set_dynamic_color_subtitle">Prilagodi barvam ozadja (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">Izbirne dinamične barve Material You v sistemu Android 12+ (Nastavitve → Videz)</string>
+</resources>

@@ -19,7 +19,7 @@
         android:id="@+id/warn_title"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:textColor="@color/ink"
+        android:textColor="?attr/walletInk"
         android:textSize="15sp"
         android:textStyle="bold" />
 
@@ -28,7 +28,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="4dp"
-        android:textColor="@color/ink_muted"
+        android:textColor="?attr/walletInkMuted"
         android:textSize="13sp" />
 
     <Button
@@ -39,6 +39,6 @@
         android:background="@drawable/btn_ghost"
         android:minHeight="48dp"
         android:textAllCaps="false"
-        android:textColor="@color/brand"
+        android:textColor="?attr/walletBrand"
         android:textSize="15sp" />
 </LinearLayout>

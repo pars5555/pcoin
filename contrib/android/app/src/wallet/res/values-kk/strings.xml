@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">Сыртқы түрі</string>
+    <string name="set_theme_system">Жүйе</string>
+    <string name="set_theme_light">Ашық</string>
+    <string name="set_theme_dark">Күңгірт</string>
+    <string name="set_dynamic_color_title">Динамикалық түстер</string>
+    <string name="set_dynamic_color_subtitle">Тұсқағаз түстеріне сәйкестендіру (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">Android 12+ жүйесінде қосымша Material You динамикалық түстері (Баптаулар → Сыртқы түрі)</string>
+</resources>

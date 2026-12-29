@@ -18,7 +18,7 @@
         android:id="@+id/party_name"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:textColor="@color/ink"
+        android:textColor="?attr/walletInk"
         android:textSize="14sp"
         android:textStyle="bold"
         android:visibility="gone" />
@@ -35,7 +35,7 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:fontFamily="monospace"
-            android:textColor="@color/ink_muted"
+            android:textColor="?attr/walletInkMuted"
             android:textIsSelectable="true"
             android:textSize="11sp" />
 
@@ -47,7 +47,7 @@
             android:contentDescription="@string/history_copy_address"
             android:padding="10dp"
             android:src="@drawable/ic_copy"
-            app:tint="@color/brand" />
+            app:tint="?attr/walletBrand" />
     </LinearLayout>
 
     <Button
@@ -58,6 +58,6 @@
         android:background="@drawable/btn_ghost"
         android:minHeight="44dp"
         android:textAllCaps="false"
-        android:textColor="@color/brand"
+        android:textColor="?attr/walletBrand"
         android:textSize="14sp" />
 </LinearLayout>

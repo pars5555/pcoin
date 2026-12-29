@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">દેખાવ</string>
+    <string name="set_theme_system">સિસ્ટમ</string>
+    <string name="set_theme_light">આછો</string>
+    <string name="set_theme_dark">ઘેરો</string>
+    <string name="set_dynamic_color_title">ડાયનેમિક કલર</string>
+    <string name="set_dynamic_color_subtitle">તમારા વૉલપેપરના રંગો સાથે મેળવો (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">Android 12+ પર વૈકલ્પિક Material You ડાયનેમિક કલર (સેટિંગ્સ → દેખાવ)</string>
+</resources>

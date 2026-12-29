@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">Εμφάνιση</string>
+    <string name="set_theme_system">Σύστημα</string>
+    <string name="set_theme_light">Φωτεινό</string>
+    <string name="set_theme_dark">Σκούρο</string>
+    <string name="set_dynamic_color_title">Δυναμικά χρώματα</string>
+    <string name="set_dynamic_color_subtitle">Προσαρμογή στα χρώματα της ταπετσαρίας σας (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">Προαιρετικά δυναμικά χρώματα Material You σε Android 12+ (Ρυθμίσεις → Εμφάνιση)</string>
+</resources>

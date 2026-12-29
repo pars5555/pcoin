@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">รูปลักษณ์</string>
+    <string name="set_theme_system">ระบบ</string>
+    <string name="set_theme_light">สว่าง</string>
+    <string name="set_theme_dark">มืด</string>
+    <string name="set_dynamic_color_title">สีแบบไดนามิก</string>
+    <string name="set_dynamic_color_subtitle">ปรับให้เข้ากับสีวอลเปเปอร์ของคุณ (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">สีแบบไดนามิก Material You แบบเลือกเปิดได้บน Android 12+ (การตั้งค่า → รูปลักษณ์)</string>
+</resources>

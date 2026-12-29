@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Wallet palette attributes. Default to the WCAG-checked brand colors in
+         values/themes.xml and overridden on Android 12+ when the user opts into
+         Material You Dynamic Color in Settings -> Appearance. Semantic status
+         colors (@color/good, @color/wait, @color/alert, @color/tint_wait,
+         @color/tint_alert) are intentionally NOT dynamic. -->
+    <attr name="walletCanvas" format="color" />
+    <attr name="walletSurface" format="color" />
+    <attr name="walletHairline" format="color" />
+    <attr name="walletInk" format="color" />
+    <attr name="walletInkMuted" format="color" />
+    <attr name="walletBrand" format="color" />
+    <attr name="walletOnBrand" format="color" />
+    <attr name="walletTintNeutral" format="color" />
+</resources>

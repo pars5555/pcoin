@@ -1,5 +1,17 @@
 # PCoin Wallet — release notes
 
+## 0.3.6 (versionCode 31) — submitted 2026-12-29
+
+Play copy (en-US; 26-language release notes submitted):
+
+```
+- Optional Material You Dynamic Color on Android 12+ (Settings → Appearance, off by default).
+- New Appearance theme selector (System, Light, Dark) with preserved status and balance colors.
+- Your recovery phrase, balance, and address book are untouched.
+```
+
+Adds opt-in Material You Dynamic Color (`com.google.android.material:material:1.12.0`, `walletImplementation` only) and a Settings → Appearance section (`System` / `Light` / `Dark` + `"Dynamic Color"` switch, default `OFF`, subtitle *"Match your wallpaper colors (Android 12+)"*, visible only on Android 12+ / API 31+, persisted under `dynamic_color_enabled`, applied via `DynamicColors.applyToActivityIfAvailable` / `DynamicColors.wrapContextIfAvailable` with `ThemeOverlay.PCoinWallet.DynamicColor` and clean `recreate()`, strictly preserving semantic incoming-green, warning-amber, and error-red colors, plus native 60-locale parity across all `values-*` folders including RTL `ar, fa, iw, ps, ur`). Passed full Gradle unit tests (`testWalletDebugUnitTest`: `293/293`, including `5/5` in `WalletAppearanceTest`; `testMinerDebugUnitTest` untouched/up-to-date), `lintVitalWalletRelease` & `lintWalletRelease`, 16 KB ELF alignment (`0x4000` on all 64-bit `.so` libs), miner-free binary check (`0` miner strings), release signing cert (`2dc08424...`), and live Android 17 (`SM-F731U` Galaxy Z Flip 5) `install -r` launch with zero logcat errors. Signed AAB `PCoinWallet-release-0.3.6-vc31.aab` (`SHA-256: 28c1290c5cd45f136b3a23922b7aa7848668f2c2c797b7e5170a3ae7399695d9`), Google Play production edit `12938850973894602169` (26-language release notes), validated and committed via the Publishing API.
+
 ## 0.3.5 (versionCode 30) — submitted 2026-12-28
 
 Play copy (en-US):

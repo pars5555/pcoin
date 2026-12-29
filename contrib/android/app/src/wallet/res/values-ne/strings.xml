@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">स्वरूप</string>
+    <string name="set_theme_system">प्रणाली</string>
+    <string name="set_theme_light">उज्यालो</string>
+    <string name="set_theme_dark">अँध्यारो</string>
+    <string name="set_dynamic_color_title">डायनामिक रङ</string>
+    <string name="set_dynamic_color_subtitle">तपाईंको वालपेपरको रङसँग मिलाउनुहोस् (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">Android 12+ मा वैकल्पिक Material You डायनामिक रङ (सेटिङ → स्वरूप)</string>
+</resources>

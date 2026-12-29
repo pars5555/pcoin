@@ -27,7 +27,7 @@
         android:id="@+id/row_book_name"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:textColor="@color/ink"
+        android:textColor="?attr/walletInk"
         android:textSize="16sp"
         android:textStyle="bold" />
 
@@ -39,7 +39,7 @@
         android:ellipsize="middle"
         android:fontFamily="monospace"
         android:singleLine="true"
-        android:textColor="@color/ink_muted"
+        android:textColor="?attr/walletInkMuted"
         android:textSize="11sp" />
 
     <LinearLayout
@@ -62,7 +62,7 @@
             android:contentDescription="@string/book_copy"
             android:padding="11dp"
             android:src="@drawable/ic_copy"
-            app:tint="@color/brand" />
+            app:tint="?attr/walletBrand" />
 
         <ImageButton
             android:id="@+id/row_book_send"
@@ -73,7 +73,7 @@
             android:contentDescription="@string/book_send"
             android:padding="11dp"
             android:src="@drawable/ic_send"
-            app:tint="@color/brand" />
+            app:tint="?attr/walletBrand" />
 
         <Button
             android:id="@+id/row_book_rename"
@@ -91,7 +91,7 @@
             android:paddingBottom="8dp"
             android:text="@string/book_rename"
             android:textAllCaps="false"
-            android:textColor="@color/brand"
+            android:textColor="?attr/walletBrand"
             android:textSize="14sp"
             app:autoSizeMaxTextSize="14sp"
             app:autoSizeMinTextSize="11sp"
@@ -114,7 +114,7 @@
             android:paddingBottom="8dp"
             android:text="@string/book_remove"
             android:textAllCaps="false"
-            android:textColor="@color/ink_muted"
+            android:textColor="?attr/walletInkMuted"
             android:textSize="14sp"
             app:autoSizeMaxTextSize="14sp"
             app:autoSizeMinTextSize="11sp"

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">外观</string>
+    <string name="set_theme_system">跟随系统</string>
+    <string name="set_theme_light">浅色</string>
+    <string name="set_theme_dark">深色</string>
+    <string name="set_dynamic_color_title">动态配色</string>
+    <string name="set_dynamic_color_subtitle">匹配您的壁纸颜色（Android 12+）</string>
+    <string name="whats_new_0_3_6_dynamic_color">在 Android 12+ 上新增可选的 Material You 动态配色（设置 → 外观）</string>
+</resources>

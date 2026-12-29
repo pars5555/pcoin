@@ -14,7 +14,7 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/canvas"
+    android:background="?attr/walletCanvas"
     android:fillViewport="true">
 
     <LinearLayout
@@ -27,7 +27,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="@string/book_title"
-            android:textColor="@color/ink"
+            android:textColor="?attr/walletInk"
             android:textSize="26sp"
             android:textStyle="bold" />
 
@@ -36,7 +36,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             android:text="@string/book_intro"
-            android:textColor="@color/ink_muted"
+            android:textColor="?attr/walletInkMuted"
             android:textSize="13sp" />
 
         <!-- ========================== saved ========================== -->
@@ -53,7 +53,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="@string/book_saved_title"
-                android:textColor="@color/ink"
+                android:textColor="?attr/walletInk"
                 android:textSize="17sp"
                 android:textStyle="bold" />
 
@@ -62,7 +62,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:textColor="@color/ink_muted"
+                android:textColor="?attr/walletInkMuted"
                 android:textSize="13sp" />
 
             <LinearLayout
@@ -80,7 +80,7 @@
                 android:minHeight="48dp"
                 android:text="@string/book_add"
                 android:textAllCaps="false"
-                android:textColor="@color/brand"
+                android:textColor="?attr/walletBrand"
                 android:textSize="15sp" />
 
             <LinearLayout
@@ -101,7 +101,7 @@
                     android:minHeight="48dp"
                     android:text="@string/book_export"
                     android:textAllCaps="false"
-                    android:textColor="@color/brand"
+                    android:textColor="?attr/walletBrand"
                     android:textSize="15sp"
                     app:autoSizeMaxTextSize="15sp"
                     app:autoSizeMinTextSize="11sp"
@@ -120,7 +120,7 @@
                     android:minHeight="48dp"
                     android:text="@string/book_import"
                     android:textAllCaps="false"
-                    android:textColor="@color/brand"
+                    android:textColor="?attr/walletBrand"
                     android:textSize="15sp"
                     app:autoSizeMaxTextSize="15sp"
                     app:autoSizeMinTextSize="11sp"
@@ -133,7 +133,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
                 android:text="@string/book_export_hint"
-                android:textColor="@color/ink_muted"
+                android:textColor="?attr/walletInkMuted"
                 android:textSize="12sp" />
         </LinearLayout>
 
@@ -151,7 +151,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="@string/book_recent_title"
-                android:textColor="@color/ink"
+                android:textColor="?attr/walletInk"
                 android:textSize="17sp"
                 android:textStyle="bold" />
 
@@ -160,7 +160,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
                 android:text="@string/book_recent_hint"
-                android:textColor="@color/ink_muted"
+                android:textColor="?attr/walletInkMuted"
                 android:textSize="13sp" />
 
             <!-- Carries "loading", "nothing to name" and "could not read your
@@ -171,7 +171,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
-                android:textColor="@color/ink_muted"
+                android:textColor="?attr/walletInkMuted"
                 android:textSize="13sp" />
 
             <LinearLayout

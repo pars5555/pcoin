@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">Външен вид</string>
+    <string name="set_theme_system">Системна</string>
+    <string name="set_theme_light">Светла</string>
+    <string name="set_theme_dark">Тъмна</string>
+    <string name="set_dynamic_color_title">Динамични цветове</string>
+    <string name="set_dynamic_color_subtitle">Съчетаване с цветовете на тапета (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">Незадължителни динамични цветове Material You за Android 12+ (Настройки → Външен вид)</string>
+</resources>

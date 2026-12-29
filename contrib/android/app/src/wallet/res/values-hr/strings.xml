@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">Izgled</string>
+    <string name="set_theme_system">Sustav</string>
+    <string name="set_theme_light">Svijetlo</string>
+    <string name="set_theme_dark">Tamno</string>
+    <string name="set_dynamic_color_title">Dinamične boje</string>
+    <string name="set_dynamic_color_subtitle">Prilagodi bojama pozadine (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">Izborne Material You dinamične boje na sustavu Android 12+ (Postavke → Izgled)</string>
+</resources>

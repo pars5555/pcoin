@@ -20,7 +20,7 @@
         android:id="@+id/pick_name"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:textColor="@color/ink"
+        android:textColor="?attr/walletInk"
         android:textSize="15sp"
         android:textStyle="bold" />
 
@@ -32,6 +32,6 @@
         android:ellipsize="middle"
         android:fontFamily="monospace"
         android:singleLine="true"
-        android:textColor="@color/ink_muted"
+        android:textColor="?attr/walletInkMuted"
         android:textSize="11sp" />
 </LinearLayout>

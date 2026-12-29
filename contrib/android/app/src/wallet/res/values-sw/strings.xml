@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">Mwonekano</string>
+    <string name="set_theme_system">Mfumo</string>
+    <string name="set_theme_light">Mwanga</string>
+    <string name="set_theme_dark">Giza</string>
+    <string name="set_dynamic_color_title">Rangi za Kubadilika</string>
+    <string name="set_dynamic_color_subtitle">Linganisha na rangi za mandhari yako (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">Rangi za hiari za Material You kwenye Android 12+ (Mipangilio → Mwonekano)</string>
+</resources>

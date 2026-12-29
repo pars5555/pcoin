@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">Vzhled</string>
+    <string name="set_theme_system">Systém</string>
+    <string name="set_theme_light">Světlý</string>
+    <string name="set_theme_dark">Tmavý</string>
+    <string name="set_dynamic_color_title">Dynamické barvy</string>
+    <string name="set_dynamic_color_subtitle">Přizpůsobit barvám tapety (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">Volitelné dynamické barvy Material You v systému Android 12+ (Nastavení → Vzhled)</string>
+</resources>

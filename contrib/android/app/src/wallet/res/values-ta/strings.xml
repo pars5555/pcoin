@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">தோற்றம்</string>
+    <string name="set_theme_system">அமைப்பு</string>
+    <string name="set_theme_light">வெளிச்சம்</string>
+    <string name="set_theme_dark">இருள்</string>
+    <string name="set_dynamic_color_title">டைனமிக் நிறம்</string>
+    <string name="set_dynamic_color_subtitle">உங்கள் வால்பேப்பர் நிறங்களுடன் பொருத்துக (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">Android 12+-இல் விருப்ப Material You டைனமிக் நிறம் (அமைப்புகள் → தோற்றம்)</string>
+</resources>

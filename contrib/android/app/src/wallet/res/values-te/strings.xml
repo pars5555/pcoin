@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">రూపం</string>
+    <string name="set_theme_system">సిస్టమ్</string>
+    <string name="set_theme_light">లైట్</string>
+    <string name="set_theme_dark">డార్క్</string>
+    <string name="set_dynamic_color_title">డైనమిక్ రంగు</string>
+    <string name="set_dynamic_color_subtitle">మీ వాల్‌పేపర్ రంగులతో సరిపోల్చండి (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">Android 12+ లో ఐచ్ఛిక Material You డైనమిక్ రంగు (సెట్టింగ్‌లు → రూపం)</string>
+</resources>

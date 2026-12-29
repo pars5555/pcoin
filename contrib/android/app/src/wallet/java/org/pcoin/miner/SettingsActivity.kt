@@ -7,6 +7,7 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.widget.SwitchCompat
 
 /**
  * Settings: what is wrong, then what is adjustable.
@@ -31,6 +32,11 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var feeNormal: Button
     private lateinit var feeFast: Button
     private lateinit var feeVeryFast: Button
+    private lateinit var themeSystem: Button
+    private lateinit var themeLight: Button
+    private lateinit var themeDark: Button
+    private lateinit var dynamicColorRow: View
+    private lateinit var dynamicColorSwitch: SwitchCompat
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -43,11 +49,22 @@ class SettingsActivity : AppCompatActivity() {
         feeNormal = findViewById(R.id.set_fee_normal)
         feeFast = findViewById(R.id.set_fee_fast)
         feeVeryFast = findViewById(R.id.set_fee_very_fast)
+        themeSystem = findViewById(R.id.set_theme_system)
+        themeLight = findViewById(R.id.set_theme_light)
+        themeDark = findViewById(R.id.set_theme_dark)
+        dynamicColorRow = findViewById(R.id.set_dynamic_color_row)
+        dynamicColorSwitch = findViewById(R.id.set_dynamic_color_switch)
 
         feeNormal.setOnClickListener { setTier(ForwardPolicy.FeeTier.NORMAL) }
         feeFast.setOnClickListener { setTier(ForwardPolicy.FeeTier.FAST) }
         feeVeryFast.setOnClickListener { setTier(ForwardPolicy.FeeTier.VERY_FAST) }
         markTierButtons()
+
+        themeSystem.setOnClickListener { setThemeMode(WalletAppearancePolicy.ThemeMode.SYSTEM) }
+        themeLight.setOnClickListener { setThemeMode(WalletAppearancePolicy.ThemeMode.LIGHT) }
+        themeDark.setOnClickListener { setThemeMode(WalletAppearancePolicy.ThemeMode.DARK) }
+        markThemeButtons()
+        bindDynamicColorToggle()
 
         findViewById<TextView>(R.id.set_version).text =
             getString(R.string.set_version, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)
@@ -103,13 +120,55 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun markTierButtons() {
         val cur = currentTier()
-        val pairs = listOf(
-            ForwardPolicy.FeeTier.NORMAL to feeNormal,
-            ForwardPolicy.FeeTier.FAST to feeFast,
-            ForwardPolicy.FeeTier.VERY_FAST to feeVeryFast,
+        styleChoiceButtons(
+            listOf(
+                (ForwardPolicy.FeeTier.NORMAL == cur) to feeNormal,
+                (ForwardPolicy.FeeTier.FAST == cur) to feeFast,
+                (ForwardPolicy.FeeTier.VERY_FAST == cur) to feeVeryFast,
+            ),
         )
-        for ((tier, button) in pairs) {
-            val on = tier == cur
+    }
+
+    // ---------------------------------------------------------- appearance
+
+    private fun setThemeMode(mode: WalletAppearancePolicy.ThemeMode) {
+        WalletAppearance.setThemeMode(this, mode)
+        markThemeButtons()
+    }
+
+    private fun markThemeButtons() {
+        val cur = WalletAppearance.getThemeMode(this)
+        styleChoiceButtons(
+            listOf(
+                (WalletAppearancePolicy.ThemeMode.SYSTEM == cur) to themeSystem,
+                (WalletAppearancePolicy.ThemeMode.LIGHT == cur) to themeLight,
+                (WalletAppearancePolicy.ThemeMode.DARK == cur) to themeDark,
+            ),
+        )
+    }
+
+    private fun bindDynamicColorToggle() {
+        if (!WalletAppearance.isDynamicColorSupported()) {
+            dynamicColorRow.visibility = View.GONE
+            return
+        }
+        dynamicColorRow.visibility = View.VISIBLE
+        dynamicColorSwitch.setOnCheckedChangeListener(null)
+        dynamicColorSwitch.isChecked = WalletAppearance.isDynamicColorEnabled(this)
+        dynamicColorRow.setOnClickListener {
+            dynamicColorSwitch.toggle()
+        }
+        dynamicColorSwitch.setOnCheckedChangeListener { _, isChecked ->
+            if (WalletAppearance.isDynamicColorEnabled(this) == isChecked) return@setOnCheckedChangeListener
+            WalletAppearance.setDynamicColorEnabled(this, isChecked)
+            recreate()
+        }
+    }
+
+    private fun styleChoiceButtons(pairs: List<Pair<Boolean, Button>>) {
+        val onBrandColor = resolveThemeColor(R.attr.walletOnBrand, R.color.on_brand)
+        val brandColor = resolveThemeColor(R.attr.walletBrand, R.color.brand)
+        for ((on, button) in pairs) {
             // Filled, not a difference in alpha. An alpha-only selected state
             // shipped once on the send screen and was invisible on a real phone.
             val pl = button.paddingLeft
@@ -118,9 +177,7 @@ class SettingsActivity : AppCompatActivity() {
             val pb = button.paddingBottom
             button.setBackgroundResource(if (on) R.drawable.btn_primary else R.drawable.btn_ghost)
             button.setPadding(pl, pt, pr, pb)
-            button.setTextColor(
-                resources.getColor(if (on) R.color.on_brand else R.color.brand, theme),
-            )
+            button.setTextColor(if (on) onBrandColor else brandColor)
         }
     }
 

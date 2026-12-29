@@ -18,7 +18,7 @@
         android:ellipsize="middle"
         android:fontFamily="monospace"
         android:singleLine="true"
-        android:textColor="@color/ink"
+        android:textColor="?attr/walletInk"
         android:textSize="12sp" />
 
     <Button
@@ -30,6 +30,6 @@
         android:minHeight="44dp"
         android:text="@string/book_name_this"
         android:textAllCaps="false"
-        android:textColor="@color/brand"
+        android:textColor="?attr/walletBrand"
         android:textSize="14sp" />
 </LinearLayout>

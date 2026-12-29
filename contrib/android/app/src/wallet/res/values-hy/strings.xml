@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">Արտաքին տեսք</string>
+    <string name="set_theme_system">Համակարգ</string>
+    <string name="set_theme_light">Լուսավոր</string>
+    <string name="set_theme_dark">Մուգ</string>
+    <string name="set_dynamic_color_title">Դինամիկ գույներ</string>
+    <string name="set_dynamic_color_subtitle">Համապատասխանեցնել պաստառի գույներին (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">Կամընտրական Material You դինամիկ գույներ Android 12+-ում (Կարգավորումներ → Արտաքին տեսք)</string>
+</resources>

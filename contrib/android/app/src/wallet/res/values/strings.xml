@@ -443,4 +443,13 @@
     <string name="update_required_action">Update on Google Play</string>
     <string name="update_required_cancelled">This update is required before continuing. Tap Update on Google Play to install the latest version.</string>
     <string name="update_required_backup">View recovery phrase</string>
+
+    <!-- Appearance & Material You Dynamic Color (Android 12+, opt-in, default OFF). -->
+    <string name="set_appearance_header">Appearance</string>
+    <string name="set_theme_system">System</string>
+    <string name="set_theme_light">Light</string>
+    <string name="set_theme_dark">Dark</string>
+    <string name="set_dynamic_color_title">Dynamic Color</string>
+    <string name="set_dynamic_color_subtitle">Match your wallpaper colors (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">Optional Material You Dynamic Color on Android 12+ (Settings &#8594; Appearance)</string>
 </resources>

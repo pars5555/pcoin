@@ -411,12 +411,12 @@ class SendActivity : AppCompatActivity() {
         when {
             name != null -> {
                 addressLabel.text = getString(R.string.send_known_address, name)
-                addressLabel.setTextColor(getColorCompat(R.color.brand))
+                addressLabel.setTextColor(resolveThemeColor(R.attr.walletBrand, R.color.brand))
                 addressLabel.visibility = View.VISIBLE
             }
             typed.length >= AddressBook.LOOKS_LIKE_ADDRESS -> {
                 addressLabel.setText(R.string.send_unknown_address)
-                addressLabel.setTextColor(getColorCompat(R.color.ink_muted))
+                addressLabel.setTextColor(resolveThemeColor(R.attr.walletInkMuted, R.color.ink_muted))
                 addressLabel.visibility = View.VISIBLE
             }
             else -> addressLabel.visibility = View.GONE
@@ -565,10 +565,10 @@ class SendActivity : AppCompatActivity() {
             val pb = button.paddingBottom
             if (selected) {
                 button.setBackgroundResource(R.drawable.btn_primary)
-                button.setTextColor(getColor(R.color.on_brand))
+                button.setTextColor(resolveThemeColor(R.attr.walletOnBrand, R.color.on_brand))
             } else {
                 button.setBackgroundResource(R.drawable.btn_ghost)
-                button.setTextColor(getColor(R.color.brand))
+                button.setTextColor(resolveThemeColor(R.attr.walletBrand, R.color.brand))
             }
             button.setPadding(pl, pt, pr, pb)
         }

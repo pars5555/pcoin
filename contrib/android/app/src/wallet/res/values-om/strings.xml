@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">Bifa</string>
+    <string name="set_theme_system">Sirna</string>
+    <string name="set_theme_light">Ifaa</string>
+    <string name="set_theme_dark">Dukkanaa</string>
+    <string name="set_dynamic_color_title">Halluu jijjiiramaa</string>
+    <string name="set_dynamic_color_subtitle">Halluu suuraa duubaa keetiin wal simsiisi (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">Filannoo Material You Dynamic Color Android 12+ irratti (Qindaa\'ina → Bifa)</string>
+</resources>

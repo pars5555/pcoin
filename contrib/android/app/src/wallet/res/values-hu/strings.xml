@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">Megjelenés</string>
+    <string name="set_theme_system">Rendszer</string>
+    <string name="set_theme_light">Világos</string>
+    <string name="set_theme_dark">Sötét</string>
+    <string name="set_dynamic_color_title">Dinamikus színek</string>
+    <string name="set_dynamic_color_subtitle">Igazodás a háttérkép színeihez (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">Opcionális Material You dinamikus színek Android 12+ rendszeren (Beállítások → Megjelenés)</string>
+</resources>

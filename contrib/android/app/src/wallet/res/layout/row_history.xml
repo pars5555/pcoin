@@ -26,7 +26,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:textColor="@color/ink"
+            android:textColor="?attr/walletInk"
             android:textSize="16sp"
             android:textStyle="bold" />
 
@@ -35,7 +35,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginStart="10dp"
-            android:textColor="@color/ink"
+            android:textColor="?attr/walletInk"
             android:textSize="16sp"
             android:textStyle="bold" />
     </LinearLayout>
@@ -45,7 +45,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="4dp"
-        android:textColor="@color/ink_muted"
+        android:textColor="?attr/walletInkMuted"
         android:textSize="13sp" />
 
     <TextView
@@ -54,7 +54,7 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="6dp"
         android:fontFamily="monospace"
-        android:textColor="@color/ink_muted"
+        android:textColor="?attr/walletInkMuted"
         android:textSize="11sp" />
 
     <!--
@@ -77,14 +77,14 @@
         <View
             android:layout_width="match_parent"
             android:layout_height="1dp"
-            android:background="@color/hairline" />
+            android:background="?attr/walletHairline" />
 
         <TextView
             android:id="@+id/row_more_status"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
-            android:textColor="@color/ink_muted"
+            android:textColor="?attr/walletInkMuted"
             android:textSize="13sp" />
 
         <TextView
@@ -92,7 +92,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:textColor="@color/ink_muted"
+            android:textColor="?attr/walletInkMuted"
             android:textSize="13sp"
             android:visibility="gone" />
 
@@ -117,7 +117,7 @@
                 android:layout_weight="1"
                 android:fontFamily="monospace"
                 android:padding="10dp"
-                android:textColor="@color/ink_muted"
+                android:textColor="?attr/walletInkMuted"
                 android:textIsSelectable="true"
                 android:textSize="11sp" />
 
@@ -130,7 +130,7 @@
                 android:contentDescription="@string/history_copy_txid"
                 android:padding="10dp"
                 android:src="@drawable/ic_copy"
-                app:tint="@color/brand" />
+                app:tint="?attr/walletBrand" />
         </LinearLayout>
 
         <!-- Counterparty addresses, each with its own pay button, added in code

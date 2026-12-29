@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">Намуди зоҳирӣ</string>
+    <string name="set_theme_system">Система</string>
+    <string name="set_theme_light">Равшан</string>
+    <string name="set_theme_dark">Торик</string>
+    <string name="set_dynamic_color_title">Рангҳои динамикӣ</string>
+    <string name="set_dynamic_color_subtitle">Мувофиқат бо рангҳои деворнақш (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">Рангҳои динамикии ихтиёрии Material You дар Android 12+ (Танзимот → Намуди зоҳирӣ)</string>
+</resources>

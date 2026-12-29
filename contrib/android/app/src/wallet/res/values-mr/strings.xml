@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">दिसणे</string>
+    <string name="set_theme_system">सिस्टम</string>
+    <string name="set_theme_light">लाइट</string>
+    <string name="set_theme_dark">डार्क</string>
+    <string name="set_dynamic_color_title">डायनॅमिक रंग</string>
+    <string name="set_dynamic_color_subtitle">तुमच्या वॉलपेपरच्या रंगांशी जुळवा (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">Android 12+ वर पर्यायी Material You डायनॅमिक रंग (सेटिंग्ज → दिसणे)</string>
+</resources>

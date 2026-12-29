@@ -13,7 +13,7 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/canvas"
+    android:background="?attr/walletCanvas"
     android:orientation="vertical">
 
     <LinearLayout
@@ -29,7 +29,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="@string/history_title"
-            android:textColor="@color/ink"
+            android:textColor="?attr/walletInk"
             android:textSize="26sp"
             android:textStyle="bold" />
 
@@ -40,7 +40,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
             android:minHeight="20dp"
-            android:textColor="@color/ink_muted"
+            android:textColor="?attr/walletInkMuted"
             android:textSize="13sp" />
     </LinearLayout>
 
@@ -69,8 +69,8 @@
             android:inputType="text"
             android:minHeight="48dp"
             android:padding="12dp"
-            android:textColor="@color/ink"
-            android:textColorHint="@color/ink_muted"
+            android:textColor="?attr/walletInk"
+            android:textColorHint="?attr/walletInkMuted"
             android:textSize="14sp" />
 
         <LinearLayout
@@ -95,7 +95,7 @@
                 android:paddingBottom="8dp"
                 android:text="@string/history_filter_all"
                 android:textAllCaps="false"
-                android:textColor="@color/brand"
+                android:textColor="?attr/walletBrand"
                 android:textSize="14sp"
                 app:autoSizeMaxTextSize="14sp"
                 app:autoSizeMinTextSize="11sp"
@@ -118,7 +118,7 @@
                 android:paddingBottom="8dp"
                 android:text="@string/history_filter_sent"
                 android:textAllCaps="false"
-                android:textColor="@color/brand"
+                android:textColor="?attr/walletBrand"
                 android:textSize="14sp"
                 app:autoSizeMaxTextSize="14sp"
                 app:autoSizeMinTextSize="11sp"
@@ -141,7 +141,7 @@
                 android:paddingBottom="8dp"
                 android:text="@string/history_filter_received"
                 android:textAllCaps="false"
-                android:textColor="@color/brand"
+                android:textColor="?attr/walletBrand"
                 android:textSize="14sp"
                 app:autoSizeMaxTextSize="14sp"
                 app:autoSizeMinTextSize="11sp"
@@ -185,7 +185,7 @@
             android:minHeight="52dp"
             android:text="@string/history_refresh"
             android:textAllCaps="false"
-            android:textColor="@color/brand"
+            android:textColor="?attr/walletBrand"
             android:textSize="15sp" />
     </LinearLayout>
 </LinearLayout>

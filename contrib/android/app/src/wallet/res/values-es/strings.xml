@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="set_appearance_header">Apariencia</string>
+    <string name="set_theme_system">Sistema</string>
+    <string name="set_theme_light">Claro</string>
+    <string name="set_theme_dark">Oscuro</string>
+    <string name="set_dynamic_color_title">Color dinámico</string>
+    <string name="set_dynamic_color_subtitle">Combina con los colores de tu fondo de pantalla (Android 12+)</string>
+    <string name="whats_new_0_3_6_dynamic_color">Color dinámico de Material You opcional en Android 12+ (Ajustes → Apariencia)</string>
+</resources>

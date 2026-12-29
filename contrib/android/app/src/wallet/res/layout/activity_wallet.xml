@@ -18,7 +18,7 @@
     android:id="@+id/wallet_scroll"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/canvas"
+    android:background="?attr/walletCanvas"
     android:fillViewport="true">
 
     <LinearLayout
@@ -38,7 +38,7 @@
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:text="@string/wallet_title"
-                android:textColor="@color/ink"
+                android:textColor="?attr/walletInk"
                 android:textSize="26sp"
                 android:textStyle="bold" />
 
@@ -58,7 +58,7 @@
                     android:contentDescription="@string/set_title"
                     android:padding="12dp"
                     android:src="@drawable/ic_gear"
-                    app:tint="@color/ink_muted" />
+                    app:tint="?attr/walletInkMuted" />
 
                 <View
                     android:id="@+id/settings_badge"
@@ -96,7 +96,7 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:textColor="@color/ink"
+                android:textColor="?attr/walletInk"
                 android:textSize="14sp"
                 android:textStyle="bold" />
 
@@ -109,7 +109,7 @@
                 android:minHeight="48dp"
                 android:text="@string/warn_banner_action"
                 android:textAllCaps="false"
-                android:textColor="@color/on_brand"
+                android:textColor="?attr/walletOnBrand"
                 android:textSize="15sp" />
         </LinearLayout>
 
@@ -135,7 +135,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginStart="10dp"
                 android:layout_weight="1"
-                android:textColor="@color/ink_muted"
+                android:textColor="?attr/walletInkMuted"
                 android:textSize="15sp" />
 
             <!--
@@ -153,7 +153,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="10dp"
-                android:textColor="@color/ink_muted"
+                android:textColor="?attr/walletInkMuted"
                 android:textSize="13sp" />
         </LinearLayout>
 
@@ -171,7 +171,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="@string/wallet_available"
-                android:textColor="@color/ink_muted"
+                android:textColor="?attr/walletInkMuted"
                 android:textSize="15sp" />
 
             <!--
@@ -192,7 +192,7 @@
                 android:autoSizeStepGranularity="1sp"
                 android:autoSizeTextType="uniform"
                 android:maxLines="1"
-                android:textColor="@color/ink"
+                android:textColor="?attr/walletInk"
                 android:textSize="38sp"
                 android:textStyle="bold" />
 
@@ -205,7 +205,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
-                android:textColor="@color/ink_muted"
+                android:textColor="?attr/walletInkMuted"
                 android:textSize="13sp"
                 android:visibility="gone" />
 
@@ -216,7 +216,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
                 android:minHeight="18dp"
-                android:textColor="@color/ink_muted"
+                android:textColor="?attr/walletInkMuted"
                 android:textSize="13sp" />
 
             <LinearLayout
@@ -237,7 +237,7 @@
                     android:minHeight="52dp"
                     android:text="@string/wallet_send"
                     android:textAllCaps="false"
-                    android:textColor="@color/on_brand"
+                    android:textColor="?attr/walletOnBrand"
                     android:textSize="16sp"
                     android:textStyle="bold"
                     app:autoSizeMaxTextSize="16sp"
@@ -257,7 +257,7 @@
                     android:minHeight="52dp"
                     android:text="@string/wallet_refresh"
                     android:textAllCaps="false"
-                    android:textColor="@color/brand"
+                    android:textColor="?attr/walletBrand"
                     android:textSize="15sp"
                     app:autoSizeMaxTextSize="15sp"
                     app:autoSizeMinTextSize="11sp"
@@ -283,7 +283,7 @@
                     android:minHeight="52dp"
                     android:text="@string/wallet_history"
                     android:textAllCaps="false"
-                    android:textColor="@color/brand"
+                    android:textColor="?attr/walletBrand"
                     android:textSize="15sp"
                     app:autoSizeMaxTextSize="15sp"
                     app:autoSizeMinTextSize="11sp"
@@ -302,7 +302,7 @@
                     android:minHeight="52dp"
                     android:text="@string/wallet_addresses"
                     android:textAllCaps="false"
-                    android:textColor="@color/brand"
+                    android:textColor="?attr/walletBrand"
                     android:textSize="15sp"
                     app:autoSizeMaxTextSize="15sp"
                     app:autoSizeMinTextSize="11sp"
@@ -325,7 +325,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="@string/wallet_receive_title"
-                android:textColor="@color/ink"
+                android:textColor="?attr/walletInk"
                 android:textSize="17sp"
                 android:textStyle="bold" />
 
@@ -334,7 +334,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
                 android:text="@string/wallet_receive_hint"
-                android:textColor="@color/ink_muted"
+                android:textColor="?attr/walletInkMuted"
                 android:textSize="14sp" />
 
             <!-- Shown only once pqv2 is active on the chain AND pqv2 descriptors are installed. -->
@@ -362,7 +362,7 @@
                     android:paddingBottom="8dp"
                     android:text="@string/wallet_receive_pq"
                     android:textAllCaps="false"
-                    android:textColor="@color/on_brand"
+                    android:textColor="?attr/walletOnBrand"
                     android:textSize="13sp"
                     app:autoSizeMaxTextSize="13sp"
                     app:autoSizeMinTextSize="10sp"
@@ -385,7 +385,7 @@
                     android:paddingBottom="8dp"
                     android:text="@string/wallet_receive_classic"
                     android:textAllCaps="false"
-                    android:textColor="@color/brand"
+                    android:textColor="?attr/walletBrand"
                     android:textSize="13sp"
                     app:autoSizeMaxTextSize="13sp"
                     app:autoSizeMinTextSize="10sp"
@@ -415,7 +415,7 @@
                 android:background="@drawable/bg_inset"
                 android:fontFamily="monospace"
                 android:padding="14dp"
-                android:textColor="@color/ink"
+                android:textColor="?attr/walletInk"
                 android:textIsSelectable="true"
                 android:textSize="14sp" />
 
@@ -437,7 +437,7 @@
                     android:minHeight="48dp"
                     android:text="@string/wallet_copy"
                     android:textAllCaps="false"
-                    android:textColor="@color/brand"
+                    android:textColor="?attr/walletBrand"
                     android:textSize="15sp"
                     app:autoSizeMaxTextSize="15sp"
                     app:autoSizeMinTextSize="11sp"
@@ -456,7 +456,7 @@
                     android:minHeight="48dp"
                     android:text="@string/wallet_share"
                     android:textAllCaps="false"
-                    android:textColor="@color/brand"
+                    android:textColor="?attr/walletBrand"
                     android:textSize="15sp"
                     app:autoSizeMaxTextSize="15sp"
                     app:autoSizeMinTextSize="11sp"
@@ -485,7 +485,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:text="@string/wallet_pq_upgrade_title"
-                android:textColor="@color/ink"
+                android:textColor="?attr/walletInk"
                 android:textSize="15sp"
                 android:textStyle="bold" />
 
@@ -495,7 +495,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
                 android:text="@string/wallet_pq_upgrade_body"
-                android:textColor="@color/ink_muted"
+                android:textColor="?attr/walletInkMuted"
                 android:textSize="14sp" />
 
             <TextView
@@ -503,7 +503,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
-                android:textColor="@color/ink_muted"
+                android:textColor="?attr/walletInkMuted"
                 android:textSize="13sp"
                 android:visibility="gone" />
 
@@ -516,7 +516,7 @@
                 android:minHeight="48dp"
                 android:text="@string/wallet_pq_upgrade_action"
                 android:textAllCaps="false"
-                android:textColor="@color/on_brand"
+                android:textColor="?attr/walletOnBrand"
                 android:textSize="15sp" />
         </LinearLayout>
 
@@ -537,7 +537,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:text="@string/wallet_backup_title"
-                android:textColor="@color/ink"
+                android:textColor="?attr/walletInk"
                 android:textSize="15sp"
                 android:textStyle="bold" />
 
@@ -547,7 +547,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
                 android:text="@string/wallet_backup_body"
-                android:textColor="@color/ink_muted"
+                android:textColor="?attr/walletInkMuted"
                 android:textSize="14sp" />
 
             <Button
@@ -559,7 +559,7 @@
                 android:minHeight="48dp"
                 android:text="@string/wallet_backup_action"
                 android:textAllCaps="false"
-                android:textColor="@color/brand"
+                android:textColor="?attr/walletBrand"
                 android:textSize="15sp" />
         </LinearLayout>
 
@@ -573,7 +573,7 @@
             android:layout_marginTop="18dp"
             android:layout_marginBottom="8dp"
             android:gravity="center"
-            android:textColor="@color/ink_muted"
+            android:textColor="?attr/walletInkMuted"
             android:textSize="12sp" />
     </LinearLayout>
 </ScrollView>
