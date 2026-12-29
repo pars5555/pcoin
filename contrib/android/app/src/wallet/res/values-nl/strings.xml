@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">Dynamische kleuren</string>
     <string name="set_dynamic_color_subtitle">Afstemmen op de kleuren van je achtergrond (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">Optionele Material You dynamische kleuren op Android 12+ (Instellingen → Weergave)</string>
+    <string name="shortcut_send_short">PCoin sturen</string>
+    <string name="shortcut_send_long">PCoin versturen</string>
+    <string name="shortcut_receive_short">Ontvangen/QR</string>
+    <string name="shortcut_receive_long">Ontvangstadres &amp; QR</string>
+    <string name="shortcut_scan_short">QR scannen</string>
+    <string name="shortcut_scan_long">Scan QR om te betalen</string>
+    <string name="shortcut_disabled">Stel eerst de wallet in</string>
 </resources>

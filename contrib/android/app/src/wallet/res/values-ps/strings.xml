@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">متحرک رنګ</string>
     <string name="set_dynamic_color_subtitle">د خپل والپیپر رنګونو سره سمون ورکړئ (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">په Android 12+ کې اختیاري Material You متحرک رنګ (تنظیمات ← بڼه)</string>
+    <string name="shortcut_send_short">PCoin ولېږئ</string>
+    <string name="shortcut_send_long">PCoin ولېږئ</string>
+    <string name="shortcut_receive_short">ترلاسه / QR</string>
+    <string name="shortcut_receive_long">پته او QR کوډ</string>
+    <string name="shortcut_scan_short">QR سکن</string>
+    <string name="shortcut_scan_long">د تادیې لپاره QR سکن</string>
+    <string name="shortcut_disabled">لومړی بټوه چمتو کړئ</string>
 </resources>

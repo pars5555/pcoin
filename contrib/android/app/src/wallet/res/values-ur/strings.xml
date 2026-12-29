@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">متحرک رنگ</string>
     <string name="set_dynamic_color_subtitle">اپنے وال پیپر کے رنگوں سے ہم آہنگ کریں (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">Android 12+ پر اختیاری Material You متحرک رنگ (ترتیبات ← ظاہری شکل)</string>
+    <string name="shortcut_send_short">PCoin بھیجیں</string>
+    <string name="shortcut_send_long">PCoin بھیجیں</string>
+    <string name="shortcut_receive_short">وصول / QR</string>
+    <string name="shortcut_receive_long">پتہ اور QR کوڈ</string>
+    <string name="shortcut_scan_short">QR اسکین</string>
+    <string name="shortcut_scan_long">ادائیگی کیلئے QR اسکین</string>
+    <string name="shortcut_disabled">پہلے والیٹ سیٹ اپ کریں</string>
 </resources>

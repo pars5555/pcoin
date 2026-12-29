@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">Dynamiczne kolory</string>
     <string name="set_dynamic_color_subtitle">Dopasuj do kolorów tapety (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">Opcjonalne dynamiczne kolory Material You w Androidzie 12+ (Ustawienia → Wygląd)</string>
+    <string name="shortcut_send_short">Wyślij PCoin</string>
+    <string name="shortcut_send_long">Wyślij PCoin</string>
+    <string name="shortcut_receive_short">Odbierz / QR</string>
+    <string name="shortcut_receive_long">Adres odbioru i QR</string>
+    <string name="shortcut_scan_short">Skanuj QR</string>
+    <string name="shortcut_scan_long">Skanuj QR i zapłać</string>
+    <string name="shortcut_disabled">Najpierw skonfiguruj portfel</string>
 </resources>

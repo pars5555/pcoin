@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">Halluu jijjiiramaa</string>
     <string name="set_dynamic_color_subtitle">Halluu suuraa duubaa keetiin wal simsiisi (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">Filannoo Material You Dynamic Color Android 12+ irratti (Qindaa\'ina → Bifa)</string>
+    <string name="shortcut_send_short">PCoin ergi</string>
+    <string name="shortcut_send_long">PCoin ergi</string>
+    <string name="shortcut_receive_short">Fudhu / QR</string>
+    <string name="shortcut_receive_long">Teessoo fi koodii QR</string>
+    <string name="shortcut_scan_short">QR sakatta\'i</string>
+    <string name="shortcut_scan_long">Kaffaluuf QR sakatta\'i</string>
+    <string name="shortcut_disabled">Dura boorsaa qopheessi</string>
 </resources>

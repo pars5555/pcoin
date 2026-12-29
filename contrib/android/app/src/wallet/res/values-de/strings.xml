@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">Dynamische Farben</string>
     <string name="set_dynamic_color_subtitle">An Hintergrundfarben anpassen (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">Optionale Material You Dynamische Farben ab Android 12 (Einstellungen → Darstellung)</string>
+    <string name="shortcut_send_short">PCoin senden</string>
+    <string name="shortcut_send_long">PCoin senden</string>
+    <string name="shortcut_receive_short">Empfangen/QR</string>
+    <string name="shortcut_receive_long">Empfangsadresse &amp; QR</string>
+    <string name="shortcut_scan_short">QR scannen</string>
+    <string name="shortcut_scan_long">QR zum Zahlen scannen</string>
+    <string name="shortcut_disabled">Wallet zuerst einrichten</string>
 </resources>

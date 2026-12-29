@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">Rangi za Kubadilika</string>
     <string name="set_dynamic_color_subtitle">Linganisha na rangi za mandhari yako (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">Rangi za hiari za Material You kwenye Android 12+ (Mipangilio → Mwonekano)</string>
+    <string name="shortcut_send_short">Tuma PCoin</string>
+    <string name="shortcut_send_long">Tuma PCoin</string>
+    <string name="shortcut_receive_short">Pokea / QR</string>
+    <string name="shortcut_receive_long">Anwani na msimbo QR</string>
+    <string name="shortcut_scan_short">Changanua QR</string>
+    <string name="shortcut_scan_long">Changanua QR kulipa</string>
+    <string name="shortcut_disabled">Kamilisha usanidi wa pochi</string>
 </resources>

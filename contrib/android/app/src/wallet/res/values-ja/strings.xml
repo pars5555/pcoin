@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">ダイナミックカラー</string>
     <string name="set_dynamic_color_subtitle">壁紙の色に合わせる（Android 12+）</string>
     <string name="whats_new_0_3_6_dynamic_color">Android 12以降で任意のMaterial Youダイナミックカラーに対応（設定 → 外観）</string>
+    <string name="shortcut_send_short">PCoinを送る</string>
+    <string name="shortcut_send_long">PCoinを送金</string>
+    <string name="shortcut_receive_short">受取 / QR</string>
+    <string name="shortcut_receive_long">受取アドレスとQR</string>
+    <string name="shortcut_scan_short">QRスキャン</string>
+    <string name="shortcut_scan_long">QRスキャンで支払う</string>
+    <string name="shortcut_disabled">先にウォレット設定を完了</string>
 </resources>

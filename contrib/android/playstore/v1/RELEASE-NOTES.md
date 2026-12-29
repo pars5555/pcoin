@@ -1,5 +1,17 @@
 # PCoin Wallet — release notes
 
+## 0.3.7 (versionCode 32) — submitted 2026-12-29
+
+Play copy (en-US; 26-language release notes submitted):
+
+```
+- Added launcher app shortcuts (long-press the app icon): Send PCoin, Receive / QR, and Scan QR.
+- Security preserved: sending still requires full review and device PIN/biometric confirmation.
+- Your recovery phrase, balance, and address book are untouched.
+```
+
+Adds bespoke Android Launcher App Shortcuts (`res/xml/shortcuts.xml` attached via `<meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />` on launcher `.MainActivity`, wallet flavour only) for three real primary actions: **Send PCoin** (`shortcut_send`, opens `SendActivity` with empty fields; Review + `SeedGate` PIN/biometric auth strictly preserved), **Receive / QR** (`shortcut_receive`, scrolls `MainActivity` directly to `receive_card` with address & QR code), and **Scan QR** (`shortcut_scan`, opens non-exported `SendActivity` which launches `ScanActivity` to scan into compose fields while preserving Review + `SeedGate` auth). Handled cleanly in both `onCreate` and `onNewIntent` via `WalletShortcuts.kt` with intent-marker clearing, setup/force-update gate enforcement, non-exported `SendActivity`/`ScanActivity` invariants, 48dp adaptive-safe PCoin-teal vector icons (`ic_shortcut_send.xml`, `ic_shortcut_receive.xml`, `ic_shortcut_scan.xml`), and full 60-locale parity (`short <= 15`, `long <= 25`, including RTL `ar, fa, iw, ps, ur`). Passed full Gradle unit tests (`testWalletDebugUnitTest`: `298/298`, including `5/5` in `WalletShortcutsTest` and `5/5` in `WalletAppearanceTest`; `testMinerDebugUnitTest` untouched/up-to-date), `lintWalletRelease`, `targetSdk 36`, 100% 16 KB ELF alignment (`0x4000` on all 64-bit `.so` libs), miner-free binary check (`0` miner strings), release signing cert (`2dc08424...`), and live Galaxy Z Flip 5 (`SM-F731U`) `install -r` verification (`dumpsys shortcut` verified all 3 shortcuts + cold/warm shortcut launch tests with zero crashes/logcat errors). Signed AAB `PCoinWallet-release-0.3.7-vc32.aab` (`12,309,429` bytes, `SHA-256: 971f83c71027bf6bc2b624b96092a1cadcf667dd974de0b3aa247db9bcb63f9c`), Google Play production edit `18234095661140177005` (26-language release notes), validated and committed via the Publishing API.
+
 ## 0.3.6 (versionCode 31) — submitted 2026-12-29
 
 Play copy (en-US; 26-language release notes submitted):

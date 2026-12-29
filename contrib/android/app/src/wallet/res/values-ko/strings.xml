@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">동적 색상</string>
     <string name="set_dynamic_color_subtitle">배경화면 색상과 맞추기 (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">Android 12+에서 선택형 Material You 동적 색상 지원 (설정 → 화면 스타일)</string>
+    <string name="shortcut_send_short">PCoin 보내기</string>
+    <string name="shortcut_send_long">PCoin 보내기</string>
+    <string name="shortcut_receive_short">받기 / QR</string>
+    <string name="shortcut_receive_long">입금 주소 및 QR 코드</string>
+    <string name="shortcut_scan_short">QR 스캔</string>
+    <string name="shortcut_scan_long">QR 스캔하여 결제</string>
+    <string name="shortcut_disabled">지갑 설정을 먼저 완료하세요</string>
 </resources>

@@ -22,6 +22,15 @@
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
 
     <application android:name=".WalletApplication">
+        <!-- Static Launcher App Shortcuts (wallet flavour only; miner/legacy stay untouched).
+             Merged onto src/main's launcher .MainActivity so SendActivity and ScanActivity
+             remain strictly exported="false" and Send still requires Review + SeedGate auth. -->
+        <activity android:name=".MainActivity">
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
+        </activity>
+
         <!-- Send is reached from the home screen only, never from outside the
              app: no intent-filter, not exported. A payment screen that any other
              app can launch with extras is a phishing surface. -->

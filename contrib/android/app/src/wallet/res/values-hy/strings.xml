@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">Դինամիկ գույներ</string>
     <string name="set_dynamic_color_subtitle">Համապատասխանեցնել պաստառի գույներին (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">Կամընտրական Material You դինամիկ գույներ Android 12+-ում (Կարգավորումներ → Արտաքին տեսք)</string>
+    <string name="shortcut_send_short">Ուղարկել PCN</string>
+    <string name="shortcut_send_long">Ուղարկել PCoin</string>
+    <string name="shortcut_receive_short">Ստանալ / QR</string>
+    <string name="shortcut_receive_long">Ստանալու հասցե և QR</string>
+    <string name="shortcut_scan_short">Սկան QR</string>
+    <string name="shortcut_scan_long">Սկանավորել QR վճարման</string>
+    <string name="shortcut_disabled">Նախ կարգավորեք դրամապանակը</string>
 </resources>

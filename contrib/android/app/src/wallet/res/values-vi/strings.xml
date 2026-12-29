@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">Màu động</string>
     <string name="set_dynamic_color_subtitle">Khớp với màu hình nền của bạn (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">Tùy chọn Màu động Material You trên Android 12+ (Cài đặt → Giao diện)</string>
+    <string name="shortcut_send_short">Gửi PCoin</string>
+    <string name="shortcut_send_long">Gửi PCoin</string>
+    <string name="shortcut_receive_short">Nhận / QR</string>
+    <string name="shortcut_receive_long">Địa chỉ nhận &amp; mã QR</string>
+    <string name="shortcut_scan_short">Quét mã QR</string>
+    <string name="shortcut_scan_long">Quét QR để thanh toán</string>
+    <string name="shortcut_disabled">Hoàn tất thiết lập ví trước</string>
 </resources>

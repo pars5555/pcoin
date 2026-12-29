@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">Launi mai canzawa</string>
     <string name="set_dynamic_color_subtitle">Daidaita da launukan bangon wayarka (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">Zaɓin Material You Dynamic Color akan Android 12+ (Saituna → Kama)</string>
+    <string name="shortcut_send_short">Aika PCoin</string>
+    <string name="shortcut_send_long">Aika PCoin</string>
+    <string name="shortcut_receive_short">Karɓa / QR</string>
+    <string name="shortcut_receive_long">Adireshi da lambar QR</string>
+    <string name="shortcut_scan_short">Duba QR</string>
+    <string name="shortcut_scan_long">Duba QR don biya</string>
+    <string name="shortcut_disabled">Fara saita walat ɗin</string>
 </resources>

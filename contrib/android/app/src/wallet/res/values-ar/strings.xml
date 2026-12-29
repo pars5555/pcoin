@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">الألوان الديناميكية</string>
     <string name="set_dynamic_color_subtitle">مطابقة ألوان خلفية الشاشة (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">دعم اختياري لألوان Material You الديناميكية على Android 12+ (الإعدادات ← المظهر)</string>
+    <string name="shortcut_send_short">إرسال PCoin</string>
+    <string name="shortcut_send_long">إرسال PCoin</string>
+    <string name="shortcut_receive_short">استلام / QR</string>
+    <string name="shortcut_receive_long">عنوان الاستلام وQR</string>
+    <string name="shortcut_scan_short">مسح QR</string>
+    <string name="shortcut_scan_long">امسح QR للدفع</string>
+    <string name="shortcut_disabled">أكمل إعداد المحفظة أولاً</string>
 </resources>

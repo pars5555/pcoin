@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">Динамикалық түстер</string>
     <string name="set_dynamic_color_subtitle">Тұсқағаз түстеріне сәйкестендіру (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">Android 12+ жүйесінде қосымша Material You динамикалық түстері (Баптаулар → Сыртқы түрі)</string>
+    <string name="shortcut_send_short">PCoin жіберу</string>
+    <string name="shortcut_send_long">PCoin жіберу</string>
+    <string name="shortcut_receive_short">Алу / QR</string>
+    <string name="shortcut_receive_long">Мекенжай және QR</string>
+    <string name="shortcut_scan_short">QR сканер</string>
+    <string name="shortcut_scan_long">Төлеу үшін QR сканер</string>
+    <string name="shortcut_disabled">Алдымен әмиянды баптаңыз</string>
 </resources>

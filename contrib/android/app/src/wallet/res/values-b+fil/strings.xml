@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">Dynamic Color</string>
     <string name="set_dynamic_color_subtitle">Itugma sa mga kulay ng iyong wallpaper (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">Opsyonal na Material You Dynamic Color sa Android 12+ (Mga Setting → Hitsura)</string>
+    <string name="shortcut_send_short">Magpadala PCN</string>
+    <string name="shortcut_send_long">Magpadala ng PCoin</string>
+    <string name="shortcut_receive_short">Tumanggap/QR</string>
+    <string name="shortcut_receive_long">Address at QR code</string>
+    <string name="shortcut_scan_short">I-scan QR</string>
+    <string name="shortcut_scan_long">I-scan QR sa bayad</string>
+    <string name="shortcut_disabled">Tapusin muna ang wallet</string>
 </resources>

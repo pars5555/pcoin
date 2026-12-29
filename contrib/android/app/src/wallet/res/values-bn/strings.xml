@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">ডাইনামিক কালার</string>
     <string name="set_dynamic_color_subtitle">আপনার ওয়ালপেপারের রঙের সাথে মিলান (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">Android 12+-এ ঐচ্ছিক Material You ডাইনামিক কালার (সেটিংস → চেহারা)</string>
+    <string name="shortcut_send_short">PCoin পাঠান</string>
+    <string name="shortcut_send_long">PCoin পাঠান</string>
+    <string name="shortcut_receive_short">গ্রহণ / QR</string>
+    <string name="shortcut_receive_long">ঠিকানা ও QR কোড</string>
+    <string name="shortcut_scan_short">QR স্ক্যান</string>
+    <string name="shortcut_scan_long">পে করতে QR স্ক্যান</string>
+    <string name="shortcut_disabled">আগে ওয়ালেট সেটআপ করুন</string>
 </resources>

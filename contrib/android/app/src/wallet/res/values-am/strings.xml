@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">ተለዋዋጭ ቀለም</string>
     <string name="set_dynamic_color_subtitle">ከግድግዳ ወረቀትዎ ቀለሞች ጋር አዛምድ (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">በAndroid 12+ ላይ አማራጭ Material You ተለዋዋጭ ቀለም (ቅንብሮች → መልክ)</string>
+    <string name="shortcut_send_short">PCoin ላክ</string>
+    <string name="shortcut_send_long">PCoin ላክ</string>
+    <string name="shortcut_receive_short">ተቀበል / QR</string>
+    <string name="shortcut_receive_long">አድራሻ እና QR ተቀበል</string>
+    <string name="shortcut_scan_short">QR ስካን</string>
+    <string name="shortcut_scan_long">ለመክፈል QR ስካን</string>
+    <string name="shortcut_disabled">መጀመሪያ ቦርሳውን ያዋቅሩ</string>
 </resources>

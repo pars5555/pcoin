@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">Δυναμικά χρώματα</string>
     <string name="set_dynamic_color_subtitle">Προσαρμογή στα χρώματα της ταπετσαρίας σας (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">Προαιρετικά δυναμικά χρώματα Material You σε Android 12+ (Ρυθμίσεις → Εμφάνιση)</string>
+    <string name="shortcut_send_short">Αποστολή PCN</string>
+    <string name="shortcut_send_long">Αποστολή PCoin</string>
+    <string name="shortcut_receive_short">Λήψη / QR</string>
+    <string name="shortcut_receive_long">Διεύθυνση &amp; QR</string>
+    <string name="shortcut_scan_short">Σάρωση QR</string>
+    <string name="shortcut_scan_long">Σάρωση QR πληρωμής</string>
+    <string name="shortcut_disabled">Ολοκληρώστε το πορτοφόλι</string>
 </resources>

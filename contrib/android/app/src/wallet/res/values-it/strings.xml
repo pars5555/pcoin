@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">Colori dinamici</string>
     <string name="set_dynamic_color_subtitle">Adatta ai colori dello sfondo (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">Colori dinamici Material You opzionali su Android 12+ (Impostazioni → Aspetto)</string>
+    <string name="shortcut_send_short">Invia PCoin</string>
+    <string name="shortcut_send_long">Invia PCoin</string>
+    <string name="shortcut_receive_short">Ricevi / QR</string>
+    <string name="shortcut_receive_long">Indirizzo e codice QR</string>
+    <string name="shortcut_scan_short">Scansiona QR</string>
+    <string name="shortcut_scan_long">Scansiona QR per pagare</string>
+    <string name="shortcut_disabled">Completa prima il wallet</string>
 </resources>

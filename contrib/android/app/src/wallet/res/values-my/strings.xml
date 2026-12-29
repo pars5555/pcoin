@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">ပြောင်းလဲနိုင်သောအရောင်</string>
     <string name="set_dynamic_color_subtitle">သင့်နောက်ခံပုံအရောင်များနှင့် ကိုက်ညီစေပါ (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">Android 12+ တွင် ရွေးချယ်နိုင်သော Material You Dynamic Color (ဆက်တင်များ → အသွင်အပြင်)</string>
+    <string name="shortcut_send_short">PCoin ပို့ရန်</string>
+    <string name="shortcut_send_long">PCoin ပို့ရန်</string>
+    <string name="shortcut_receive_short">လက်ခံ / QR</string>
+    <string name="shortcut_receive_long">လိပ်စာနှင့် QR ကုဒ်</string>
+    <string name="shortcut_scan_short">QR စကန်</string>
+    <string name="shortcut_scan_long">ငွေပေးရန် QR စကန်</string>
+    <string name="shortcut_disabled">ပိုက်ဆံအိတ်အရင်ပြင်ဆင်ပါ</string>
 </resources>

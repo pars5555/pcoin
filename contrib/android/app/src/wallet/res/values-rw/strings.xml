@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">Amabara ahinduka</string>
     <string name="set_dynamic_color_subtitle">Guhuza n\'amabara y\'ifoto y\'inyuma (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">Amabara ya Material You ku bushake kuri Android 12+ (Igenamiterere → Imigaragarire)</string>
+    <string name="shortcut_send_short">Ohereza PCN</string>
+    <string name="shortcut_send_long">Ohereza PCoin</string>
+    <string name="shortcut_receive_short">Akira / QR</string>
+    <string name="shortcut_receive_long">Aderesi na kode QR</string>
+    <string name="shortcut_scan_short">Sikana QR</string>
+    <string name="shortcut_scan_long">Sikana QR wishyure</string>
+    <string name="shortcut_disabled">Banza utegure ikofi</string>
 </resources>

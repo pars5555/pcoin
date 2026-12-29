@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">Cor dinâmica</string>
     <string name="set_dynamic_color_subtitle">Combinar com as cores do papel de parede (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">Cor dinâmica Material You opcional no Android 12+ (Configurações → Aparência)</string>
+    <string name="shortcut_send_short">Enviar PCoin</string>
+    <string name="shortcut_send_long">Enviar PCoin</string>
+    <string name="shortcut_receive_short">Receber / QR</string>
+    <string name="shortcut_receive_long">Endereço e código QR</string>
+    <string name="shortcut_scan_short">Ler QR</string>
+    <string name="shortcut_scan_long">Ler QR para pagar</string>
+    <string name="shortcut_disabled">Configure a carteira antes</string>
 </resources>

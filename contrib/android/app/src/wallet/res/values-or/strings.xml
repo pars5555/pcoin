@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">ଡାଇନାମିକ୍ ରଙ୍ଗ</string>
     <string name="set_dynamic_color_subtitle">ଆପଣଙ୍କ ୱାଲପେପର୍ ରଙ୍ଗ ସହିତ ମେଳାନ୍ତୁ (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">Android 12+ ରେ ବୈକଳ୍ପିକ Material You ଡାଇନାମିକ୍ ରଙ୍ଗ (ସେଟିଂସ୍ → ରୂପ)</string>
+    <string name="shortcut_send_short">PCoin ପଠାନ୍ତୁ</string>
+    <string name="shortcut_send_long">PCoin ପଠାନ୍ତୁ</string>
+    <string name="shortcut_receive_short">ଗ୍ରହଣ / QR</string>
+    <string name="shortcut_receive_long">ଠିକଣା ଓ QR କୋଡ୍</string>
+    <string name="shortcut_scan_short">QR ସ୍କାନ୍</string>
+    <string name="shortcut_scan_long">ଦେବାକୁ QR ସ୍କାନ୍</string>
+    <string name="shortcut_disabled">ପ୍ରଥମେ ୱାଲେଟ୍ ସେଟ୍ କରନ୍ତୁ</string>
 </resources>

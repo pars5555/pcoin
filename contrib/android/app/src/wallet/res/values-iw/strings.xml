@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">צבע דינמי</string>
     <string name="set_dynamic_color_subtitle">התאמה לצבעי הטפט שלך (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">צבע דינמי אופציונלי של Material You ב-Android 12+ (הגדרות ← מראה)</string>
+    <string name="shortcut_send_short">שלח PCoin</string>
+    <string name="shortcut_send_long">שלח PCoin</string>
+    <string name="shortcut_receive_short">קבלה / QR</string>
+    <string name="shortcut_receive_long">כתובת וקוד QR</string>
+    <string name="shortcut_scan_short">סרוק QR</string>
+    <string name="shortcut_scan_long">סרוק QR לתשלום</string>
+    <string name="shortcut_disabled">השלם תחילה הגדרת ארנק</string>
 </resources>

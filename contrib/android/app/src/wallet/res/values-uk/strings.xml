@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">Динамічні кольори</string>
     <string name="set_dynamic_color_subtitle">Підлаштовувати під кольори шпалер (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">Опційні динамічні кольори Material You на Android 12+ (Налаштування → Вигляд)</string>
+    <string name="shortcut_send_short">Надіслати</string>
+    <string name="shortcut_send_long">Надіслати PCoin</string>
+    <string name="shortcut_receive_short">Отримати / QR</string>
+    <string name="shortcut_receive_long">Адреса отримання і QR</string>
+    <string name="shortcut_scan_short">Сканувати QR</string>
+    <string name="shortcut_scan_long">Скан QR для оплати</string>
+    <string name="shortcut_disabled">Спочатку налаштуйте гаманець</string>
 </resources>

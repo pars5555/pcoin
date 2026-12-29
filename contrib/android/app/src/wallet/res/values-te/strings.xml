@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">డైనమిక్ రంగు</string>
     <string name="set_dynamic_color_subtitle">మీ వాల్‌పేపర్ రంగులతో సరిపోల్చండి (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">Android 12+ లో ఐచ్ఛిక Material You డైనమిక్ రంగు (సెట్టింగ్‌లు → రూపం)</string>
+    <string name="shortcut_send_short">PCoin పంపు</string>
+    <string name="shortcut_send_long">PCoin పంపండి</string>
+    <string name="shortcut_receive_short">స్వీకరించు/QR</string>
+    <string name="shortcut_receive_long">చిరునామా &amp; QR కోడ్</string>
+    <string name="shortcut_scan_short">QR స్కాన్</string>
+    <string name="shortcut_scan_long">చెల్లించ QR స్కాన్</string>
+    <string name="shortcut_disabled">ముందుగా వాలెట్ సెట్ చేయండి</string>
 </resources>

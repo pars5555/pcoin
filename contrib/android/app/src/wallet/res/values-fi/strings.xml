@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">Dynaamiset värit</string>
     <string name="set_dynamic_color_subtitle">Mukauta taustakuvasi väreihin (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">Valinnaiset Material You -dynaamiset värit Android 12+ -laitteissa (Asetukset → Ulkoasu)</string>
+    <string name="shortcut_send_short">Lähetä PCoin</string>
+    <string name="shortcut_send_long">Lähetä PCoin</string>
+    <string name="shortcut_receive_short">Vastaanota/QR</string>
+    <string name="shortcut_receive_long">Osoite ja QR-koodi</string>
+    <string name="shortcut_scan_short">Skannaa QR</string>
+    <string name="shortcut_scan_long">Maksa QR-koodilla</string>
+    <string name="shortcut_disabled">Viimeistele lompakko ensin</string>
 </resources>

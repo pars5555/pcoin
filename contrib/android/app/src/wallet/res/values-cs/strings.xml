@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">Dynamické barvy</string>
     <string name="set_dynamic_color_subtitle">Přizpůsobit barvám tapety (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">Volitelné dynamické barvy Material You v systému Android 12+ (Nastavení → Vzhled)</string>
+    <string name="shortcut_send_short">Poslat PCoin</string>
+    <string name="shortcut_send_long">Poslat PCoin</string>
+    <string name="shortcut_receive_short">Přijmout / QR</string>
+    <string name="shortcut_receive_long">Adresa a QR kód</string>
+    <string name="shortcut_scan_short">Skenovat QR</string>
+    <string name="shortcut_scan_long">Skenovat QR k platbě</string>
+    <string name="shortcut_disabled">Nejprve nastavte peněženku</string>
 </resources>

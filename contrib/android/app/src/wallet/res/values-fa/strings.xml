@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">رنگ پویا</string>
     <string name="set_dynamic_color_subtitle">هماهنگی با رنگ‌های تصویر زمینه شما (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">رنگ پویا و اختیاری Material You در Android 12+ (تنظیمات ← ظاهر)</string>
+    <string name="shortcut_send_short">ارسال PCoin</string>
+    <string name="shortcut_send_long">ارسال PCoin</string>
+    <string name="shortcut_receive_short">دریافت / QR</string>
+    <string name="shortcut_receive_long">آدرس دریافت و QR</string>
+    <string name="shortcut_scan_short">اسکن QR</string>
+    <string name="shortcut_scan_long">اسکن QR برای پرداخت</string>
+    <string name="shortcut_disabled">ابتدا کیف پول را تنظیم کنید</string>
 </resources>

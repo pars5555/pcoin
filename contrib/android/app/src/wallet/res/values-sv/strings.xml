@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">Dynamiska färger</string>
     <string name="set_dynamic_color_subtitle">Matcha färgerna i din bakgrundsbild (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">Valfria Material You dynamiska färger på Android 12+ (Inställningar → Utseende)</string>
+    <string name="shortcut_send_short">Skicka PCoin</string>
+    <string name="shortcut_send_long">Skicka PCoin</string>
+    <string name="shortcut_receive_short">Ta emot / QR</string>
+    <string name="shortcut_receive_long">Mottagaradress &amp; QR</string>
+    <string name="shortcut_scan_short">Skanna QR</string>
+    <string name="shortcut_scan_long">Skanna QR för betalning</string>
+    <string name="shortcut_disabled">Slutför plånboksinställning</string>
 </resources>

@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">动态配色</string>
     <string name="set_dynamic_color_subtitle">匹配您的壁纸颜色（Android 12+）</string>
     <string name="whats_new_0_3_6_dynamic_color">在 Android 12+ 上新增可选的 Material You 动态配色（设置 → 外观）</string>
+    <string name="shortcut_send_short">发送 PCoin</string>
+    <string name="shortcut_send_long">发送 PCoin</string>
+    <string name="shortcut_receive_short">收款 / 二维码</string>
+    <string name="shortcut_receive_long">收款地址与二维码</string>
+    <string name="shortcut_scan_short">扫一扫</string>
+    <string name="shortcut_scan_long">扫码付款</string>
+    <string name="shortcut_disabled">请先完成钱包设置</string>
 </resources>

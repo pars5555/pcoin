@@ -452,4 +452,13 @@
     <string name="set_dynamic_color_title">Dynamic Color</string>
     <string name="set_dynamic_color_subtitle">Match your wallpaper colors (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">Optional Material You Dynamic Color on Android 12+ (Settings &#8594; Appearance)</string>
+
+    <!-- Launcher App Shortcuts (long-press quick actions, 60-locale parity). -->
+    <string name="shortcut_send_short">Send PCoin</string>
+    <string name="shortcut_send_long">Send PCoin</string>
+    <string name="shortcut_receive_short">Receive / QR</string>
+    <string name="shortcut_receive_long">Receive Address &amp; QR</string>
+    <string name="shortcut_scan_short">Scan QR</string>
+    <string name="shortcut_scan_long">Scan QR to Pay</string>
+    <string name="shortcut_disabled">Finish wallet setup first</string>
 </resources>

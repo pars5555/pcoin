@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">สีแบบไดนามิก</string>
     <string name="set_dynamic_color_subtitle">ปรับให้เข้ากับสีวอลเปเปอร์ของคุณ (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">สีแบบไดนามิก Material You แบบเลือกเปิดได้บน Android 12+ (การตั้งค่า → รูปลักษณ์)</string>
+    <string name="shortcut_send_short">ส่ง PCoin</string>
+    <string name="shortcut_send_long">ส่ง PCoin</string>
+    <string name="shortcut_receive_short">รับ / QR</string>
+    <string name="shortcut_receive_long">ที่อยู่และคิวอาร์โค้ด</string>
+    <string name="shortcut_scan_short">สแกน QR</string>
+    <string name="shortcut_scan_long">สแกน QR เพื่อจ่าย</string>
+    <string name="shortcut_disabled">ตั้งค่ากระเป๋าเงินก่อน</string>
 </resources>

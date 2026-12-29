@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">Dinamik rang</string>
     <string name="set_dynamic_color_subtitle">Fon rasmi ranglariga moslashtirish (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">Android 12+ uchun ixtiyoriy Material You dinamik rangi (Sozlamalar → Ko\'rinish)</string>
+    <string name="shortcut_send_short">PCoin yuborish</string>
+    <string name="shortcut_send_long">PCoin yuborish</string>
+    <string name="shortcut_receive_short">Qabul / QR</string>
+    <string name="shortcut_receive_long">Qabul manzili va QR</string>
+    <string name="shortcut_scan_short">QR skan</string>
+    <string name="shortcut_scan_long">To\'lash uchun QR skan</string>
+    <string name="shortcut_disabled">Avval hamyonni sozlang</string>
 </resources>

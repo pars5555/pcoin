@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">Динамические цвета</string>
     <string name="set_dynamic_color_subtitle">Подстраивать под цвета обоев (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">Опциональные динамические цвета Material You на Android 12+ (Настройки → Оформление)</string>
+    <string name="shortcut_send_short">Отправить</string>
+    <string name="shortcut_send_long">Отправить PCoin</string>
+    <string name="shortcut_receive_short">Получить / QR</string>
+    <string name="shortcut_receive_long">Адрес получения и QR</string>
+    <string name="shortcut_scan_short">Сканировать</string>
+    <string name="shortcut_scan_long">Скан QR для оплаты</string>
+    <string name="shortcut_disabled">Сначала настройте кошелёк</string>
 </resources>

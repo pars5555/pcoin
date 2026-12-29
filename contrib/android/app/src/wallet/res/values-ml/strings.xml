@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">ഡൈനാമിക് കളർ</string>
     <string name="set_dynamic_color_subtitle">നിങ്ങളുടെ വാൾപേപ്പർ നിറങ്ങളുമായി പൊരുത്തപ്പെടുത്തുക (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">Android 12+-ൽ ഓപ്ഷണൽ Material You ഡൈനാമിക് കളർ (ക്രമീകരണങ്ങൾ → രൂപം)</string>
+    <string name="shortcut_send_short">PCoin അയക്കുക</string>
+    <string name="shortcut_send_long">PCoin അയക്കുക</string>
+    <string name="shortcut_receive_short">സ്വീകരിക്കുക</string>
+    <string name="shortcut_receive_long">വിലാസവും QR കോഡും</string>
+    <string name="shortcut_scan_short">QR സ്കാൻ</string>
+    <string name="shortcut_scan_long">പേ ചെയ്യാൻ QR സ്കാൻ</string>
+    <string name="shortcut_disabled">ആദ്യം വാലറ്റ് സജ്ജമാക്കുക</string>
 </resources>

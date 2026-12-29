@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">டைனமிக் நிறம்</string>
     <string name="set_dynamic_color_subtitle">உங்கள் வால்பேப்பர் நிறங்களுடன் பொருத்துக (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">Android 12+-இல் விருப்ப Material You டைனமிக் நிறம் (அமைப்புகள் → தோற்றம்)</string>
+    <string name="shortcut_send_short">PCoin அனுப்பு</string>
+    <string name="shortcut_send_long">PCoin அனுப்பவும்</string>
+    <string name="shortcut_receive_short">பெறுக / QR</string>
+    <string name="shortcut_receive_long">முகவரி &amp; QR குறியீடு</string>
+    <string name="shortcut_scan_short">QR ஸ்கேன்</string>
+    <string name="shortcut_scan_long">செலுத்த QR ஸ்கேன்</string>
+    <string name="shortcut_disabled">முதலில் வாலட்டை அமைக்கவும்</string>
 </resources>

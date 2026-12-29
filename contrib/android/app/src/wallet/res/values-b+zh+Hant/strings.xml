@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">動態配色</string>
     <string name="set_dynamic_color_subtitle">搭配您的桌布色彩（Android 12+）</string>
     <string name="whats_new_0_3_6_dynamic_color">在 Android 12+ 上新增可選的 Material You 動態配色（設定 → 外觀）</string>
+    <string name="shortcut_send_short">傳送 PCoin</string>
+    <string name="shortcut_send_long">傳送 PCoin</string>
+    <string name="shortcut_receive_short">收款 / QR 碼</string>
+    <string name="shortcut_receive_long">收款地址與 QR 碼</string>
+    <string name="shortcut_scan_short">掃描 QR</string>
+    <string name="shortcut_scan_long">掃描 QR 付款</string>
+    <string name="shortcut_disabled">請先完成錢包設定</string>
 </resources>

@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">Culori dinamice</string>
     <string name="set_dynamic_color_subtitle">Potrivește cu culorile imaginii de fundal (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">Culori dinamice Material You opționale pe Android 12+ (Setări → Aspect)</string>
+    <string name="shortcut_send_short">Trimite PCN</string>
+    <string name="shortcut_send_long">Trimite PCoin</string>
+    <string name="shortcut_receive_short">Primește/QR</string>
+    <string name="shortcut_receive_long">Adresă și cod QR</string>
+    <string name="shortcut_scan_short">Scanează QR</string>
+    <string name="shortcut_scan_long">Scanează QR de plată</string>
+    <string name="shortcut_disabled">Configurați portofelul</string>
 </resources>

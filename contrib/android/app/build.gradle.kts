@@ -326,8 +326,12 @@ android {
             // 0.3.6 (vc 31): Opt-in Material You Dynamic Color on Android 12+ (default OFF,
             // Settings -> Appearance beside System/Light/Dark, instant recreate(), semantic
             // status/incoming/warning/error colors preserved, 60-locale parity). Wallet flavour only.
-            versionCode = 31
-            versionName = "0.3.6"
+            // 0.3.7 (vc 32): Bespoke Android Launcher App Shortcuts (Send PCoin, Receive / QR,
+            // Scan QR) via res/xml/shortcuts.xml on launcher MainActivity, handled in both
+            // onCreate and onNewIntent while preserving non-exported Send/Scan and SeedGate
+            // PIN/biometric auth, adaptive-safe vector icons, and 60-locale parity. Wallet flavour only.
+            versionCode = 32
+            versionName = "0.3.7"
 
             buildConfigField("boolean", "MINING", "false")
             // The ONLY genuine collision between the two apps. bitcoind is

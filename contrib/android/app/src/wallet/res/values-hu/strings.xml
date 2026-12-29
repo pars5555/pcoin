@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">Dinamikus színek</string>
     <string name="set_dynamic_color_subtitle">Igazodás a háttérkép színeihez (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">Opcionális Material You dinamikus színek Android 12+ rendszeren (Beállítások → Megjelenés)</string>
+    <string name="shortcut_send_short">PCoin küldés</string>
+    <string name="shortcut_send_long">PCoin küldése</string>
+    <string name="shortcut_receive_short">Fogadás / QR</string>
+    <string name="shortcut_receive_long">Cím és QR-kód</string>
+    <string name="shortcut_scan_short">QR-beolvasás</string>
+    <string name="shortcut_scan_long">Fizetés QR-kóddal</string>
+    <string name="shortcut_disabled">Előbb állítsa be a tárcát</string>
 </resources>

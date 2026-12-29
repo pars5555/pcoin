@@ -300,6 +300,14 @@ class SendActivity : AppCompatActivity() {
         renderAvailable()
         renderGateNotice()
         reloadBook()
+
+        // Launched from the "Scan QR" launcher shortcut (via MainActivity only;
+        // SendActivity stays exported="false"). Clear the extra before starting
+        // ScanActivity so rotation/recreation never re-opens the camera.
+        if (savedInstanceState == null && intent?.getBooleanExtra(EXTRA_OPEN_SCAN, false) == true) {
+            intent?.removeExtra(EXTRA_OPEN_SCAN)
+            startActivityForResult(ScanActivity.intent(this), REQUEST_SCAN)
+        }
     }
 
     private fun refreshGateState() {
@@ -347,6 +355,12 @@ class SendActivity : AppCompatActivity() {
         // new address quietly throwing away a review the user is reading.
         if (busy || unlockInFlight) return
         if (reviewCard.visibility == View.VISIBLE || resultCard.visibility == View.VISIBLE) return
+        if (intent?.getBooleanExtra(EXTRA_OPEN_SCAN, false) == true) {
+            intent.removeExtra(EXTRA_OPEN_SCAN)
+            showCompose()
+            startActivityForResult(ScanActivity.intent(this), REQUEST_SCAN)
+            return
+        }
         val address = intent?.getStringExtra(EXTRA_ADDRESS)?.trim().orEmpty()
         if (address.isEmpty()) return
         showCompose()
@@ -942,6 +956,9 @@ class SendActivity : AppCompatActivity() {
          */
         private const val EXTRA_AMOUNT_SAT = "org.pcoin.miner.extra.SEND_AMOUNT_SAT"
 
+        /** Internal-only flag set by MainActivity when launched via the "Scan QR" shortcut. */
+        private const val EXTRA_OPEN_SCAN = "org.pcoin.miner.extra.OPEN_SCAN"
+
         /**
          * Distinct from SeedGate's REQUEST_CONFIRM_CREDENTIAL (7241). Both
          * arrive at the same onActivityResult, and a collision would route a
@@ -971,5 +988,14 @@ class SendActivity : AppCompatActivity() {
             Intent(ctx, SendActivity::class.java)
                 .putExtra(EXTRA_ADDRESS, address)
                 .putExtra(EXTRA_AMOUNT_SAT, amountSat)
+
+        /**
+         * Open Send and immediately launch the QR scanner (used by the Scan QR
+         * launcher shortcut). Internal only; scanning fills compose fields and
+         * sends nothing until the user reviews and passes SeedGate auth.
+         */
+        fun intentForScan(ctx: Context): Intent =
+            Intent(ctx, SendActivity::class.java)
+                .putExtra(EXTRA_OPEN_SCAN, true)
     }
 }

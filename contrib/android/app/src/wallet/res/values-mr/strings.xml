@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">डायनॅमिक रंग</string>
     <string name="set_dynamic_color_subtitle">तुमच्या वॉलपेपरच्या रंगांशी जुळवा (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">Android 12+ वर पर्यायी Material You डायनॅमिक रंग (सेटिंग्ज → दिसणे)</string>
+    <string name="shortcut_send_short">PCoin पाठवा</string>
+    <string name="shortcut_send_long">PCoin पाठवा</string>
+    <string name="shortcut_receive_short">प्राप्त / QR</string>
+    <string name="shortcut_receive_long">पत्ता आणि QR कोड</string>
+    <string name="shortcut_scan_short">QR स्कॅन</string>
+    <string name="shortcut_scan_long">देण्यासाठी QR स्कॅन</string>
+    <string name="shortcut_disabled">आधी वॉलेट सेट करा</string>
 </resources>

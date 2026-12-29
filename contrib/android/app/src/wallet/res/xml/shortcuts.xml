@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Bespoke Android Launcher App Shortcuts for PCoin Wallet (am.pc.pcoinwallet).
+
+  All shortcuts target MainActivity (the sole launcher activity) so SendActivity
+  and ScanActivity stay android:exported="false". No shortcut carries payment
+  addresses or amounts, and Send still requires full Review + SeedGate
+  PIN/biometric confirmation before anything can be broadcast.
+-->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    tools:targetApi="n_mr1">
+
+    <shortcut
+        android:shortcutId="shortcut_send"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_send"
+        android:shortcutShortLabel="@string/shortcut_send_short"
+        android:shortcutLongLabel="@string/shortcut_send_long"
+        android:shortcutDisabledMessage="@string/shortcut_disabled">
+        <intent
+            android:action="am.pc.pcoinwallet.action.SHORTCUT_SEND"
+            android:targetPackage="am.pc.pcoinwallet"
+            android:targetClass="org.pcoin.miner.MainActivity">
+            <extra
+                android:name="org.pcoin.miner.extra.SHORTCUT_ACTION"
+                android:value="send" />
+        </intent>
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="shortcut_receive"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_receive"
+        android:shortcutShortLabel="@string/shortcut_receive_short"
+        android:shortcutLongLabel="@string/shortcut_receive_long"
+        android:shortcutDisabledMessage="@string/shortcut_disabled">
+        <intent
+            android:action="am.pc.pcoinwallet.action.SHORTCUT_RECEIVE"
+            android:targetPackage="am.pc.pcoinwallet"
+            android:targetClass="org.pcoin.miner.MainActivity">
+            <extra
+                android:name="org.pcoin.miner.extra.SHORTCUT_ACTION"
+                android:value="receive" />
+        </intent>
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="shortcut_scan"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_scan"
+        android:shortcutShortLabel="@string/shortcut_scan_short"
+        android:shortcutLongLabel="@string/shortcut_scan_long"
+        android:shortcutDisabledMessage="@string/shortcut_disabled">
+        <intent
+            android:action="am.pc.pcoinwallet.action.SHORTCUT_SCAN"
+            android:targetPackage="am.pc.pcoinwallet"
+            android:targetClass="org.pcoin.miner.MainActivity">
+            <extra
+                android:name="org.pcoin.miner.extra.SHORTCUT_ACTION"
+                android:value="scan" />
+        </intent>
+    </shortcut>
+
+</shortcuts>

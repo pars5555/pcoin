@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Adaptive-safe launcher shortcut icon: Send PCoin.
+  48dp circular PCoin brand teal plate with the paper-plane glyph centered
+  inside the safe inner 24x24 zone so it renders crisply in launcher popups
+  and when pinned to any home screen mask (API 25..36+).
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+
+    <path
+        android:fillColor="#0D5C63"
+        android:pathData="M24,2 a22,22 0 1,0 0,44 a22,22 0 1,0 0,-44 z" />
+
+    <group
+        android:translateX="12"
+        android:translateY="12">
+        <path
+            android:fillColor="#FFFFFF"
+            android:fillType="evenOdd"
+            android:pathData="M21.5,2.5 L2.5,10.4 L9.8,13.4 L12.9,21.5 z M10.9,12.4 L17.9,5.4 L8.3,11.1 z" />
+    </group>
+</vector>

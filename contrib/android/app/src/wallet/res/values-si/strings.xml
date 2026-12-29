@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">ගතික වර්ණ</string>
     <string name="set_dynamic_color_subtitle">ඔබේ බිතුපත් වර්ණ සමඟ ගලපන්න (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">Android 12+ හි විකල්ප Material You ගතික වර්ණ (සැකසීම් → පෙනුම)</string>
+    <string name="shortcut_send_short">PCoin යවන්න</string>
+    <string name="shortcut_send_long">PCoin යවන්න</string>
+    <string name="shortcut_receive_short">ලබන්න / QR</string>
+    <string name="shortcut_receive_long">ලිපිනය සහ QR කේතය</string>
+    <string name="shortcut_scan_short">QR ස්කෑන්</string>
+    <string name="shortcut_scan_long">ගෙවීමට QR ස්කෑන්</string>
+    <string name="shortcut_disabled">පළමුව පසුම්බිය සකසන්න</string>
 </resources>

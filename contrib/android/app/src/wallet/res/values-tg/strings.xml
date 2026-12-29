@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">Рангҳои динамикӣ</string>
     <string name="set_dynamic_color_subtitle">Мувофиқат бо рангҳои деворнақш (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">Рангҳои динамикии ихтиёрии Material You дар Android 12+ (Танзимот → Намуди зоҳирӣ)</string>
+    <string name="shortcut_send_short">Ирсоли PCoin</string>
+    <string name="shortcut_send_long">Ирсоли PCoin</string>
+    <string name="shortcut_receive_short">Қабул / QR</string>
+    <string name="shortcut_receive_long">Суроға ва рамзи QR</string>
+    <string name="shortcut_scan_short">Скани QR</string>
+    <string name="shortcut_scan_long">Скани QR барои пардохт</string>
+    <string name="shortcut_disabled">Аввал ҳамёнро танзим кунед</string>
 </resources>

@@ -12,8 +12,10 @@ import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.view.View
+import android.view.accessibility.AccessibilityEvent
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
@@ -65,6 +67,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var gate: SeedGate
     private val ui = Handler(Looper.getMainLooper())
 
+    private lateinit var walletScroll: ScrollView
     private lateinit var nodeDot: View
     private lateinit var nodeStatus: TextView
     private lateinit var appVersion: TextView
@@ -75,6 +78,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var sendButton: Button
     private lateinit var historyButton: Button
     private lateinit var addressesButton: Button
+    private lateinit var receiveCard: LinearLayout
     private lateinit var backupTitle: TextView
     private lateinit var backupBody: TextView
     private lateinit var receiveModeRow: LinearLayout
@@ -128,6 +132,9 @@ class MainActivity : AppCompatActivity() {
     /** True while balanceCheckedAt is showing a refresh failure that must stand. */
     private var showingFailure = false
 
+    /** Pending launcher shortcut captured in onCreate/onNewIntent, dispatched on resume. */
+    private var pendingShortcut: WalletShortcuts.Action? = null
+
     private val tick = object : Runnable {
         override fun run() {
             render(MinerState.snapshot)
@@ -163,6 +170,7 @@ class MainActivity : AppCompatActivity() {
         gate = SeedGate(this)
         pqAddress = prefs.pqAddress
 
+        walletScroll = findViewById(R.id.wallet_scroll)
         nodeDot = findViewById(R.id.node_dot)
         nodeStatus = findViewById(R.id.node_status)
         appVersion = findViewById(R.id.app_version)
@@ -173,6 +181,7 @@ class MainActivity : AppCompatActivity() {
         sendButton = findViewById(R.id.send_button)
         historyButton = findViewById(R.id.history_button)
         addressesButton = findViewById(R.id.addresses_button)
+        receiveCard = findViewById(R.id.receive_card)
         receiveModeRow = findViewById(R.id.receive_mode_row)
         receiveModePq = findViewById(R.id.receive_mode_pq)
         receiveModeClassic = findViewById(R.id.receive_mode_classic)
@@ -226,6 +235,50 @@ class MainActivity : AppCompatActivity() {
         // The wallet must bring its own node up: the node is otherwise only
         // started by the mining flow, which is compiled out here.
         MinerService.prepare(this)
+
+        if (savedInstanceState == null) {
+            captureShortcut(intent)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        captureShortcut(intent)
+    }
+
+    private fun captureShortcut(incoming: Intent?) {
+        val action = WalletShortcuts.resolve(incoming) ?: return
+        WalletShortcuts.clearFromIntent(incoming)
+        pendingShortcut = action
+    }
+
+    private fun dispatchPendingShortcutIfAllowed() {
+        val action = pendingShortcut ?: return
+        pendingShortcut = null
+        if (!WalletShortcuts.shouldDispatch(
+                hasWallet = prefs.payoutAddress != null,
+                updateBlocked = AppUpdateGate.isBlocked(this),
+            )
+        ) {
+            return
+        }
+        when (action) {
+            // Opens ordinary SendActivity with empty fields; Review and
+            // SeedGate PIN/biometric auth remain strictly enforced before broadcast.
+            WalletShortcuts.Action.SEND -> startActivity(Intent(this, SendActivity::class.java))
+            WalletShortcuts.Action.RECEIVE -> {
+                walletScroll.post {
+                    if (isFinishing || isDestroyed) return@post
+                    walletScroll.smoothScrollTo(0, receiveCard.top)
+                    receiveCard.requestFocus()
+                    receiveQr.sendAccessibilityEvent(AccessibilityEvent.TYPE_VIEW_FOCUSED)
+                }
+            }
+            // Opens non-exported SendActivity which immediately starts ScanActivity;
+            // scanned QR only populates fields and still requires Review + SeedGate auth.
+            WalletShortcuts.Action.SCAN -> startActivity(SendActivity.intentForScan(this))
+        }
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -252,6 +305,7 @@ class MainActivity : AppCompatActivity() {
         renderWarnBanner()
         refreshPqState()
         ui.post(tick)
+        dispatchPendingShortcutIfAllowed()
     }
 
     override fun onPause() {

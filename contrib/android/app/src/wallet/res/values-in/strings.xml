@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">Warna Dinamis</string>
     <string name="set_dynamic_color_subtitle">Sesuaikan dengan warna wallpaper Anda (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">Warna Dinamis Material You opsional di Android 12+ (Setelan → Tampilan)</string>
+    <string name="shortcut_send_short">Kirim PCoin</string>
+    <string name="shortcut_send_long">Kirim PCoin</string>
+    <string name="shortcut_receive_short">Terima / QR</string>
+    <string name="shortcut_receive_long">Alamat &amp; kode QR</string>
+    <string name="shortcut_scan_short">Pindai QR</string>
+    <string name="shortcut_scan_long">Pindai QR untuk bayar</string>
+    <string name="shortcut_disabled">Selesaikan setup dompet</string>
 </resources>

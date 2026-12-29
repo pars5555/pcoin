@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">Dinamik rəng</string>
     <string name="set_dynamic_color_subtitle">Divar kağızı rənglərinə uyğunlaşdırın (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">Android 12+ üçün isteğe bağlı Material You Dinamik rəng (Ayarlar → Görünüş)</string>
+    <string name="shortcut_send_short">PCoin göndər</string>
+    <string name="shortcut_send_long">PCoin göndər</string>
+    <string name="shortcut_receive_short">Qəbul / QR</string>
+    <string name="shortcut_receive_long">Qəbul ünvanı və QR</string>
+    <string name="shortcut_scan_short">QR skan</string>
+    <string name="shortcut_scan_long">Ödəmək üçün QR skan</string>
+    <string name="shortcut_disabled">Əvvəl cüzdanı quraşdırın</string>
 </resources>

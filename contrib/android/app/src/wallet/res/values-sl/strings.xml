@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">Dinamične barve</string>
     <string name="set_dynamic_color_subtitle">Prilagodi barvam ozadja (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">Izbirne dinamične barve Material You v sistemu Android 12+ (Nastavitve → Videz)</string>
+    <string name="shortcut_send_short">Pošlji PCoin</string>
+    <string name="shortcut_send_long">Pošlji PCoin</string>
+    <string name="shortcut_receive_short">Prejmi / QR</string>
+    <string name="shortcut_receive_long">Naslov in QR-koda</string>
+    <string name="shortcut_scan_short">Skeniraj QR</string>
+    <string name="shortcut_scan_long">Skeniraj QR za plačilo</string>
+    <string name="shortcut_disabled">Najprej nastavite denarnico</string>
 </resources>

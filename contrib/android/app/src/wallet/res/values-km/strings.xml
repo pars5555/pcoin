@@ -7,4 +7,11 @@
     <string name="set_dynamic_color_title">ពណ៌ថាមវន្ត</string>
     <string name="set_dynamic_color_subtitle">ផ្គូផ្គងពណ៌ផ្ទាំងរូបភាពរបស់អ្នក (Android 12+)</string>
     <string name="whats_new_0_3_6_dynamic_color">ជម្រើសពណ៌ថាមវន្ត Material You លើ Android 12+ (ការកំណត់ → រូបរាង)</string>
+    <string name="shortcut_send_short">ផ្ញើ PCoin</string>
+    <string name="shortcut_send_long">ផ្ញើ PCoin</string>
+    <string name="shortcut_receive_short">ទទួល / QR</string>
+    <string name="shortcut_receive_long">អាសយដ្ឋាន និង QR</string>
+    <string name="shortcut_scan_short">ស្កេន QR</string>
+    <string name="shortcut_scan_long">ស្កេន QR ដើម្បីបង់</string>
+    <string name="shortcut_disabled">សូមដំឡើងកាបូបជាមុន</string>
 </resources>
